@@ -610,7 +610,8 @@
   .th-detail{white-space:normal;padding:8px 2px 4px;width:0;min-width:100%;}   /* width:0 = the open theme never widens the table; its own stock table scrolls inside */
   @media (max-width:700px){
     .th-table .th-x, .th-mini .th-x{display:none;}
-    .th-phone{display:block !important;}
+    .th-sub{display:table-row !important;}
+    .th-table tr.th-row > td, .th-mini tr.th-row > td{border-bottom:none;padding-bottom:3px;}
     .th-mini td, .th-mini th{white-space:normal;} .th-sub-name{min-width:0;}                                  /* phone: name, state, return, vs S&P — the rest is in the open theme */
     .th-table td, .th-table th{white-space:normal;}
   }
@@ -625,7 +626,11 @@
   .th-example{text-align:left;font-size:11px;margin-top:2px;} .th-ph-line{font-size:13px;color:var(--text);margin-bottom:2px;}
   .th-phrase .pf-sub b{color:var(--amber);font-family:'JetBrains Mono',monospace;font-weight:600;margin:0;}
   .th-tag{cursor:pointer;}
-  .th-phone{display:none;font-size:11px;color:var(--text-dim);margin-top:3px;font-weight:400;line-height:1.45;font-family:'Heebo',sans-serif;}
+  .th-sub{display:none;} .th-table tr.th-sub > td{padding-top:0;padding-bottom:9px;}
+  .th-stats{display:flex;flex-wrap:wrap;gap:3px 12px;font-family:'Heebo',sans-serif;font-size:12.5px;line-height:1.5;color:var(--text);white-space:normal;}
+  .th-stat > span{color:var(--text-dim);} .th-stat b{font-family:'JetBrains Mono',monospace;font-weight:600;color:var(--text);}
+  .th-stat b.th-stat-text{font-family:'Heebo',sans-serif;font-weight:600;} .th-mini tr.th-sub > td{padding-top:0;padding-bottom:9px;}
+  .th-spy{font-size:13px;color:var(--text);margin:0 0 8px;}
   .th-axis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--text-dim);direction:ltr;margin-top:2px;}
   .rg-more{font-size:11px;color:var(--amber);cursor:pointer;text-decoration:underline;white-space:nowrap;}
   .rg-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px;}
@@ -10066,37 +10071,41 @@ function renderThemes(){
     const news = t.news ? `${t.news.last7}` : '—';
     const rd = t.reddit ? `${t.reddit.mentions}${t.reddit.ratio != null ? ` <span class="pf-sub">${_themeRatio(t.reddit.ratio)}</span>` : ''}` : '—';
     const key = JSON.stringify(t.key).replace(/"/g, '&quot;');
+    // v80j (owner 28.11: "on the phone the rows are fat, the text tiny and faint; no need for a vs-S&P column on every
+    // theme"): no vs-S&P column (the S&P 500 is said once, above the table and in the open theme); on a phone the hidden
+    // columns are a second row across the whole width, in readable type
+    const stats = [[en ? 'rose' : 'עלו', `${t.up_1w}/${t.n}`], [en ? 'volume' : 'מחזור', _themeRatio(t.vol_ratio)],
+      t.reddit ? [en ? 'Reddit' : 'רדיט', `${t.reddit.mentions}${t.reddit.ratio != null ? ' (' + _themeRatio(t.reddit.ratio) + ')' : ''}`] : null,
+      t.wiki && t.wiki.ratio != null ? [en ? 'Wikipedia' : 'ויקיפדיה', _themeRatio(t.wiki.ratio)] : null,
+      t.news ? [en ? 'headlines' : 'כותרות', String(t.news.last7)] : null].filter(Boolean);
     return `<tr class="th-row${open ? ' th-open' : ''}" onclick="toggleTheme(${key})">
-        <td><span class="th-caret">${open ? '▾' : '▸'}</span> <b>${escH(en ? t.en : t.he)}</b>
-          <div class="th-phone">${[                                           // v80g: the columns a phone hides, as one small line
-            (en ? 'up this week ' : 'עלו השבוע ') + `${t.up_1w}/${t.n}`,
-            (en ? 'volume ' : 'מחזור ') + _themeRatio(t.vol_ratio),
-            t.reddit ? (en ? 'Reddit ' : 'רדיט ') + t.reddit.mentions + (t.reddit.ratio != null ? ` (${_themeRatio(t.reddit.ratio)})` : '') : '',
-            t.wiki && t.wiki.ratio != null ? (en ? 'Wikipedia ' : 'ויקיפדיה ') + _themeRatio(t.wiki.ratio) : '',
-            t.news ? (en ? 'headlines ' : 'כותרות ') + t.news.last7 : ''].filter(Boolean).join(' · ')}</div></td>
+        <td><span class="th-caret">${open ? '▾' : '▸'}</span> <b>${escH(en ? t.en : t.he)}</b></td>
         <td>${_themeChip(t.label, en)} ${changed}</td>
         <td class="mono"><b>${pct(t['r' + p])}</b></td>
-        <td class="mono">${pct(t['rel_' + p])}</td>
         <td class="mono th-x">${t.up_1w}/${t.n}</td>
         <td class="mono th-x">${t.above50}/${t.n}</td>
         <td class="mono th-x">${_themeRatio(t.vol_ratio)}</td>
         <td class="mono th-x">${wiki}</td>
         <td class="mono th-x">${news}</td>
         <td class="mono th-x">${rd}</td>
-      </tr>${open ? `<tr class="th-open"><td colspan="10">${_themeDetail(t, d, en)}</td></tr>` : ''}`;
+      </tr>
+      <tr class="th-sub${open ? ' th-open' : ''}" onclick="toggleTheme(${key})"><td colspan="9"><div class="th-stats">${
+        stats.map(([k, v]) => `<span class="th-stat"><span>${k}</span> <b dir="ltr">${v}</b></span>`).join('')}</div></td></tr>
+      ${open ? `<tr class="th-open"><td colspan="9">${_themeDetail(t, d, en)}</td></tr>` : ''}`;
   }).join('');
   const pName = {'1w': en ? 'week' : 'שבוע', '1m': en ? 'month' : 'חודש', '3m': en ? '3 months' : '3 חודשים'}[p];
   const head = en
-    ? ['Theme', 'State', `Return (${pName})`, 'Vs S&P 500', 'Up this week', 'Above 50-day', 'Volume vs usual', 'Wikipedia views', 'Headlines 7d', 'Reddit 24h']
-    : ['נושא', 'מצב', `תשואה (${pName})`, 'מול S&P 500', 'עלו השבוע', 'מעל ממוצע 50', 'מחזור מול הרגיל', 'צפיות בוויקיפדיה', 'כותרות ב-7 ימים', 'אזכורים ברדיט (24 ש׳)'];
+    ? ['Theme', 'State', `Return (${pName})`, 'Up this week', 'Above 50-day', 'Volume vs usual', 'Wikipedia views', 'Headlines 7d', 'Reddit 24h']
+    : ['נושא', 'מצב', `תשואה (${pName})`, 'עלו השבוע', 'מעל ממוצע 50', 'מחזור מול הרגיל', 'צפיות בוויקיפדיה', 'כותרות ב-7 ימים', 'אזכורים ברדיט (24 ש׳)'];
   const heating = list.filter(t => t.label === 'heating' || t.label === 'hot').map(t => `<b style="color:var(--text)">${escH(en ? t.en : t.he)}</b>`);
   const day = d.day ? `${+d.day.slice(8, 10)}.${+d.day.slice(5, 7)}` : '';
   const R = THEME_LABEL_RULES_TEXT[en ? 'en' : 'he'];
   el.innerHTML = `<div class="hx-card">
       <div class="hx-note" style="margin:0 0 8px">${heating.length
         ? (en ? 'Hot or heating now: ' : 'חמים או מתחממים עכשיו: ') + heating.join(', ')
-        : (en ? 'No theme is hot or heating right now.' : 'אין כרגע נושא חם או מתחמם.')}${spyP != null ? ` · S&amp;P 500 (${pName}): ${pct(spyP)}` : ''}</div>
-      <div style="overflow-x:auto;"><table class="bt-signals-table pf-table th-table"><thead><tr>${head.map((h, i) => `<th${i >= 4 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+        : (en ? 'No theme is hot or heating right now.' : 'אין כרגע נושא חם או מתחמם.')}</div>
+      ${spyP != null ? `<div class="th-spy">${en ? `For comparison — the S&amp;P 500 in the same ${pName}:` : `להשוואה — S&amp;P 500 באותה תקופה (${pName}):`} <b class="mono" dir="ltr">${pct(spyP)}</b></div>` : ''}
+      <div style="overflow-x:auto;"><table class="bt-signals-table pf-table th-table"><thead><tr>${head.map((h, i) => `<th${i >= 3 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
       <div class="hx-note">${R}${en ? ` Data of ${day}, after the close.` : ` נתוני ${day}, אחרי הסגירה.`}</div>
     </div>`;
   renderDiscover();      // v80d
@@ -10165,14 +10174,18 @@ function renderDiscover(){
   const talked = d.talked || [];
   const talkedHtml = talked.length ? `<div style="overflow-x:auto"><table class="bt-signals-table pf-table th-mini"><thead><tr>${
       (en ? ['Stock', 'Mentions 24h', 'Vs usual', 'Day', 'Week', 'Theme'] : ['מניה', 'אזכורים ב-24 ש׳', 'מול הרגיל', 'יום', 'שבוע', 'נושא'])
-        .map((h, i) => `<th${i === 3 || i === 4 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${talked.map(r => `<tr>
-        <td>${tk(r.ticker)}<div class="pf-sub th-name">${escH(r.name || '')}</div>
-          <div class="th-phone">${en ? 'day' : 'יום'} ${pct(r.r1d)} · ${en ? 'week' : 'שבוע'} ${pct(r.r1w)}</div></td>
+        .map((h, i) => `<th${i >= 3 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${talked.map(r => `<tr class="th-row">
+        <td>${tk(r.ticker)}<div class="pf-sub th-name">${escH(r.name || '')}</div></td>
         <td class="mono">${r.mentions}</td>
         <td class="mono">${_themeRatio(r.ratio)}</td>
         <td class="mono th-x">${pct(r.r1d)}</td><td class="mono th-x">${pct(r.r1w)}</td>
-        <td>${(r.themes || []).length ? r.themes.map(k => escH(names[k] || k)).join(', ') : `<span class="pf-sub">${en ? 'not in our themes' : 'לא באף נושא שלנו'}</span>`}</td>
-      </tr>`).join('')}</tbody></table></div>`
+        <td class="th-x">${(r.themes || []).length ? r.themes.map(k => escH(names[k] || k)).join(', ') : `<span class="pf-sub">${en ? 'not in our themes' : 'לא באף נושא שלנו'}</span>`}</td>
+      </tr>
+      <tr class="th-sub"><td colspan="6"><div class="th-stats">
+        <span class="th-stat"><span>${en ? 'day' : 'יום'}</span> <b dir="ltr">${pct(r.r1d)}</b></span>
+        <span class="th-stat"><span>${en ? 'week' : 'שבוע'}</span> <b dir="ltr">${pct(r.r1w)}</b></span>
+        <span class="th-stat"><span>${en ? 'theme' : 'נושא'}</span> ${(r.themes || []).length ? `<b class="th-stat-text">${r.themes.map(k => escH(names[k] || k)).join(', ')}</b>` : `<span>${en ? 'none of ours' : 'לא באף נושא שלנו'}</span>`}</span>
+      </div></td></tr>`).join('')}</tbody></table></div>`
     : `<div class="movers-empty">${d.talked ? (en ? 'No stock jumped on Reddit today.' : 'אף מניה לא קפצה היום ברדיט.') : (en ? 'Reddit counts start with the next run.' : 'ספירת רדיט תתחיל בריצה הבאה.')}</div>`;
   const talkedBase = talked.some(r => r.base_kind === 'usual') ? (en ? 'the average of the last stored days' : 'הממוצע של הימים האחרונים ששמרנו') : (en ? 'the 24 hours before' : '24 השעות שלפני');
   // 2. words rising in headlines
@@ -10186,20 +10199,19 @@ function renderDiscover(){
     : `<div class="movers-empty">${d.phrases ? (en ? 'No phrase jumped in the headlines this week.' : 'אין השבוע צירוף מילים שקפץ בכותרות.') : (en ? 'Starts with the next run.' : 'יתחיל בריצה הבאה.')}</div>`;
   // 3. S&P 500 sub-industries, by the period the themes table is sorted by
   const p = themesPeriod;
-  const subs = (d.subind || []).slice().sort((a, b) => (b['rel_' + p] ?? -999) - (a['rel_' + p] ?? -999));
+  const pName = {'1w': en ? 'week' : 'שבוע', '1m': en ? 'month' : 'חודש', '3m': en ? '3 months' : '3 חודשים'}[p];
+  const subs = (d.subind || []).slice().sort((a, b) => (b['r' + p] ?? -999) - (a['r' + p] ?? -999));
   const subShown = discoverSubAll ? subs : subs.slice(0, 8);
   const subHtml = subs.length ? `<div style="overflow-x:auto"><table class="bt-signals-table pf-table th-mini"><thead><tr>${
-      (en ? ['Group (GICS)', 'Return', 'Vs S&P 500', 'Up this week', 'Stocks'] : ['ענף (GICS)', 'תשואה', 'מול S&P 500', 'עלו השבוע', 'מניות'])
-        .map((h, i) => `<th${i === 1 || i === 3 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${subShown.map(s => `<tr>
-        <td class="th-sub-name">${en ? escH(s.name) : escH(SUBIND_HE[s.name] || s.name)}<div class="pf-sub">${escH(sectorLabel(s.sector || ''))}${!en && SUBIND_HE[s.name] ? ` · <span dir="ltr">${escH(s.name)}</span>` : ''}</div>
-          <div class="th-phone">${en ? 'return' : 'תשואה'} ${pct(s['r' + p])} · ${en ? 'up this week' : 'עלו השבוע'} ${s.up_1w}/${s.n}</div></td>
-        <td class="mono th-x">${pct(s['r' + p])}</td><td class="mono">${pct(s['rel_' + p])}</td>
+      (en ? ['Group (GICS)', `Return (${pName})`, 'Up this week', 'Stocks'] : ['ענף (GICS)', `תשואה (${pName})`, 'עלו השבוע', 'מניות'])
+        .map((h, i) => `<th${i === 2 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${subShown.map(s => `<tr>
+        <td class="th-sub-name">${en ? escH(s.name) : escH(SUBIND_HE[s.name] || s.name)}<div class="pf-sub">${escH(sectorLabel(s.sector || ''))}${!en && SUBIND_HE[s.name] ? ` · <span dir="ltr">${escH(s.name)}</span>` : ''}</div></td>
+        <td class="mono"><b>${pct(s['r' + p])}</b></td>
         <td class="mono th-x">${s.up_1w}/${s.n}</td>
         <td class="th-members">${(s.members || []).slice(0, 6).map(tk).join(' ')}</td>
       </tr>`).join('')}</tbody></table></div>
       ${subs.length > subShown.length ? `<button class="scan-more-btn" onclick="discoverSubAll=true;renderDiscover()">${en ? `Show all ${subs.length}` : `הצג את כל ${subs.length}`}</button>` : ''}`
     : `<div class="movers-empty">${en ? 'Starts with the next run.' : 'יתחיל בריצה הבאה.'}</div>`;
-  const pName = {'1w': en ? 'week' : 'שבוע', '1m': en ? 'month' : 'חודש', '3m': en ? '3 months' : '3 חודשים'}[p];
   el.innerHTML = `<div class="hx-card th-discover">
       <div class="th-disc-h">${en ? 'Jumping on Reddit' : 'קופצות ברדיט'}</div>
       ${talkedHtml}
@@ -10214,8 +10226,8 @@ function renderDiscover(){
       <div class="th-disc-h">${en ? `S&amp;P 500 groups moving together (${pName})` : `ענפים ב-S&amp;P 500 שזזים ביחד (${pName})`}</div>
       ${subHtml}
       <div class="hx-note">${en
-        ? 'Every GICS sub-industry of the S&amp;P 500 with 3+ stocks, equal weight, against the S&amp;P 500 — covers what our theme list does not. Sorted by the period chosen above.'
-        : 'כל תת-ענף (GICS) של S&amp;P 500 עם 3 מניות ומעלה, במשקל שווה, מול S&amp;P 500 — מכסה גם מה שלא ברשימת הנושאים שלנו. ממוין לפי התקופה שנבחרה למעלה.'}</div>
+        ? 'Every GICS sub-industry of the S&amp;P 500 with 3+ stocks, equal weight — covers what our theme list does not. Sorted by the return over the period chosen above.'
+        : 'כל תת-ענף (GICS) של S&amp;P 500 עם 3 מניות ומעלה, במשקל שווה — מכסה גם מה שלא ברשימת הנושאים שלנו. ממוין לפי התשואה בתקופה שנבחרה למעלה.'}</div>
     </div>`;
 }
 

@@ -7904,6 +7904,10 @@ def get_themes():
         row = cur.fetchone()
     data = json.loads(row["payload"])
     data["available"] = True
+    # v80i: the example headlines are copied from macro_news as stored — the translation fixes run on show, as for the news
+    for it in (data.get("phrases") or {}).get("items") or []:
+        if it.get("example_he"):
+            it["example_he"] = fix_he(it["example_he"])
     _themes_last["v"] = (head["updated_at"], data)
     return data
 

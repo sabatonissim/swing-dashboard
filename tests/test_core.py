@@ -4541,3 +4541,27 @@ def test_v80g_headlines_of_28_11():
     for keep in ("Federal Reserve Beige Book Highlights Resilient U.S. Economic Growth And Sticky Inflation",
                  "Wall Street rallies as battered AI stocks rebound"):
         assert not nl.is_unwanted_headline(keep), keep
+
+
+def test_v80i_theme_examples_get_the_translation_fixes(api, monkeypatch):
+    """28.11: "עצרת Nvidia", "הספר בז'" still showed in "words rising in the headlines" — copied from macro_news as stored."""
+    import json as _json
+    payload = {"day": "2026-11-27", "themes": [], "phrases": {"items": [
+        {"phrase": "nvidia rally", "example_he": "עצרת Nvidia נמוגה תוך יום."},
+        {"phrase": "beige book", "example_he": "הספר בז' של הפדרל ריזרב"}, {"phrase": "x", "example_he": None}]}}
+
+    class Cur:
+        def __init__(self): self.q = ""
+        def execute(self, sql, params=None): self.q = sql
+        def fetchone(self):
+            if "updated_at" in self.q:
+                return {"day": "2026-11-27", "updated_at": "t-v80i"}
+            return {"payload": _json.dumps(payload)}
+
+    import contextlib
+    monkeypatch.setattr(api, "_table_exists", lambda cur, name: True)
+    monkeypatch.setattr(api, "db_cursor", lambda dict_cursor=True: contextlib.nullcontext((None, Cur())))
+    api._themes_last.clear()
+    out = api.get_themes.__wrapped__()
+    he = [i["example_he"] for i in out["phrases"]["items"]]
+    assert he[0] == "הראלי של Nvidia דעך תוך יום." and he[1] == "הספר הבז' של הפדרל ריזרב" and he[2] is None
