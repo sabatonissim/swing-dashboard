@@ -10104,7 +10104,7 @@ function renderThemes(){
     const why = themeWhy(t, loud, en);
     return `<tr class="th-row${open ? ' th-open' : ''}${why.length ? ' th-has-why' : ''}" onclick="toggleTheme(${key})">
         <td><span class="th-caret">${open ? '▾' : '▸'}</span> <b>${escH(en ? t.en : t.he)}</b></td>
-        <td>${loud || changed ? _themeChip(t.label, en) + ' ' + changed : ''}</td>
+        <td>${_themeChip(t.label, en)} ${changed}</td>
         <td class="mono"><b>${pct(t['r' + p])}</b></td>
         <td class="mono th-x">${t.up_1w}/${t.n}</td>
         <td class="mono th-x">${t.above50}/${t.n}</td>
