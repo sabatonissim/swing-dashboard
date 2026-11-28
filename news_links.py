@@ -108,6 +108,9 @@ PROMO_RE = re.compile(r"\b(stocks? to (buy|watch|own|bet on)|to bet on|should yo
                       # v77c (26.11.2026): "President Trump Just Hit Stock Market Investors With Bad News at a Bad Time" (written to be clicked)
                       r"\bjust (?:hit|handed|gave|sent|delivered)\b[^.]*\binvestors\b|bad news at a bad time|"
                       r"(?:keeps?|is|are|been) buying this (?:ticker|stock)|"          # v78b (Barchart, also through Yahoo)
+                      # v80g (home page 28.11.2026): "Did Guidance Cut Just Shift Xylem (XYL) Stock's Investment Narrative?",
+                      # "Here's How Big a Position I Think Makes Sense", "Axos Financial (AX) Stock May Still Have Room To Run"
+                      r"investment narrative|how big a position|(?:still )?(?:have|has) room to run|"
                       r"screaming buys?)\b"      # "Tech Sell-Off: Two AI Stocks That Are Screaming Buys Right Now" (11.11.2026)
                       r"|^\s*(?:top\s+)?\d+\s+[\w\s&'-]{0,40}\bstocks?\b"
                       r"|^\s*(?:top\s+)?(?:three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty)\s+(?:[\w&'-]+\s+){0,2}stocks?\b"      # v77b
@@ -285,6 +288,10 @@ _UTILITY_RATE_RE = re.compile(r"\b" + _UTILITY + r"\b.{0,90}\brate (?:hike|incre
 _CENTRAL_BANK_RE = re.compile(r"\b(?:fed|fomc|federal reserve|interest|ecb|boe|boj|boc|rba|central banks?|mortgage|treasur(?:y|ies)|stocks?)\b", re.I)
 
 
+_FISH_RE = re.compile(r"\b(?:fish|fishing|fisheries|fishermen|sole|cod|herring|mackerel|salmon) (?:crisis|stocks?|quotas?|catch(?:es)?)\b"
+                      r"|\bfish(?:ing|eries)?\b[^.]*\bstocks? (?:collapse|recover|decline)", re.I)
+
+
 def is_unwanted_headline(title: str) -> bool:
     """True for promotional listicles, video/Q&A items, too-short meaningless titles and far-away domestic news."""
     t = (title or "").strip()
@@ -303,6 +310,8 @@ def is_unwanted_headline(title: str) -> bool:
     if LOCAL_RE.search(t) and _LOCAL_TAX_RE.search(t):
         return True
     if _FAR_CENTRAL_BANK_RE.search(t) and not _US_RATES_RE.search(t):
+        return True
+    if _FISH_RE.search(t):          # v80g: "France Faces Sole Fish Crisis as Channel Stocks Collapse" (fish stocks, not shares)
         return True
     return bool(LOCAL_RE.search(t)) and not GLOBAL_RE.search(t) and not _LOCAL_MARKET_RE.search(t)
 

@@ -6160,6 +6160,103 @@ MORNING_BRIEF_WINDOW_ET = (8 * 60, 9 * 60 + 25)    # from 08:00 ET; a server tha
 _morning_brief_done = None                         # the ET date the brief went out (v34: one database visit a day)
 
 
+def _brief_moves(tickers: list) -> dict:
+    """v80h: {ticker: % of the latest price (pre-market included) vs the last regular close before today}. Two batched chart
+    downloads (work from Render); a stock with no trade today is left out. Also the index futures (ES=F, NQ=F)."""
+    if not tickers:
+        return {}
+    today = dt.now(_EM_NY).date()
+
+    def frame(df, col="Close"):
+        c = df[col] if df is not None and not df.empty else None
+        if c is not None and isinstance(c, pd.Series):
+            c = c.to_frame(tickers[0])
+        return c
+
+    daily = frame(yf.download(tickers, period="7d", interval="1d", auto_adjust=False, group_by="column", threads=True, progress=False))
+    intra = frame(yf.download(tickers, period="2d", interval="5m", prepost=True, auto_adjust=False, group_by="column",
+                              threads=True, progress=False))
+    out = {}
+    for t in tickers:
+        if daily is None or intra is None or t not in daily.columns or t not in intra.columns:
+            continue
+        d = pd.to_numeric(daily[t], errors="coerce").dropna()
+        d = d[[pd.Timestamp(i).date() < today for i in d.index]]
+        s = pd.to_numeric(intra[t], errors="coerce").dropna()
+        if d.empty or s.empty:
+            continue
+        last_at = pd.Timestamp(s.index[-1])
+        last_at = last_at.tz_convert(_EM_NY) if last_at.tzinfo else last_at.tz_localize("UTC").tz_convert(_EM_NY)
+        if last_at.date() != today:                    # no trade yet today (or a holiday): no move to tell
+            continue
+        prev = float(d.iloc[-1])
+        if prev:
+            out[t] = round((float(s.iloc[-1]) / prev - 1) * 100, 2)
+    return out
+
+
+def _morning_brief_shared(todays: list) -> dict:
+    """v80h: what the morning brief tells everyone — the index futures, the main release's past release days, a market
+    theme that changed state, a stock jumping on Reddit. Each part on its own: a failure leaves only that part out."""
+    shared = {}
+    try:
+        f = _brief_moves(["ES=F", "NQ=F"])
+        shared["futures"] = {"es": f.get("ES=F"), "nq": f.get("NQ=F")}
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] morning brief futures: {type(e).__name__}: {e}")
+    if todays:
+        kind = econ_calendar.HISTORY_KIND.get(todays[0].get("type") or "")
+        if kind:
+            try:
+                todays[0]["hist"] = (event_history().get("kinds") or {}).get(kind)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] morning brief event history: {type(e).__name__}: {e}")
+    try:
+        th = get_themes()
+        if th.get("available"):
+            loud = {"hot", "heating", "cooling"}
+            shared["theme_changes"] = [{"he": t["he"], "en": t["en"], "from": t["label_prev"], "to": t["label"]}
+                                       for t in th.get("themes") or []
+                                       if t.get("label_prev") and t["label_prev"] != t["label"] and (t["label"] in loud or t["label_prev"] in loud)]
+            talked = th.get("talked") or []
+            if talked:
+                shared["talked"] = {"ticker": talked[0]["ticker"], "ratio": talked[0]["ratio"]}
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] morning brief themes: {type(e).__name__}: {e}")
+    return shared
+
+
+# a sentence ends at . ! ? before a capital (or Hebrew) letter — not after "a.m.", "U.S.", "Inc." (the test caught "10:00 a.m.")
+_SENTENCE_RE = re.compile(r"(?<!a\.m\.)(?<!p\.m\.)(?<!U\.S\.)(?<!U\.K\.)(?<!Inc\.)(?<!Corp\.)(?<!vs\.)(?<!St\.)(?<=[.!?])\s+"
+                          r"(?=[A-Zא-ת\"'])")
+
+
+def _morning_story(conn, day) -> dict:
+    """v80h: the first sentence of today's daily summary that is not about the futures (the brief gives their numbers
+    itself) — the summary is written before the open from the night's news (ai_digest.py, checked there)."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT payload FROM ai_daily_digests WHERE day = %s", (day,))
+            row = cur.fetchone()
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        print(f"[warn] morning brief story: {type(e).__name__}: {e}")
+        return {}
+    if not row or not row[0]:
+        return {}
+    p = json.loads(row[0])
+    return {"story_en": morning_sentence(p.get("overview_en"), r"\bfutures\b"),
+            "story_he": morning_sentence(p.get("overview_he"), r"חוזים|החוזים")}
+
+
+def morning_sentence(text: Optional[str], skip: str, max_len: int = 150) -> Optional[str]:
+    for s in _SENTENCE_RE.split(str(text or "").strip()):
+        s = s.strip()
+        if s and not re.search(skip, s, re.I) and len(s) <= max_len:
+            return s
+    return None
+
+
 def _morning_brief_check():
     """v23: the morning brief (push_alerts.notify_morning_brief) on weekdays from 08:00 ET. push_log keeps it to once
     per user per day, so checking every 5 minutes inside the window is safe."""
@@ -6184,11 +6281,14 @@ def _morning_brief_check():
             when = dt.fromisoformat(str(e.get("datetime_utc", "")).replace("Z", "+00:00"))
         except ValueError:
             continue
-        todays.append({"name_he": e.get("name_he"), "name_en": e.get("name_en"), "impact": e.get("impact"), "when": when})
+        todays.append({"name_he": e.get("name_he"), "name_en": e.get("name_en"), "impact": e.get("impact"), "when": when,
+                       "type": e.get("type")})
     todays.sort(key=lambda x: (x["impact"] != "high", x["when"]))
+    shared = _morning_brief_shared(todays)
     conn = get_conn()
     try:
-        push_alerts.notify_morning_brief(conn, now_et.date(), todays)
+        shared.update(_morning_story(conn, now_et.date()))
+        push_alerts.notify_morning_brief(conn, now_et.date(), todays, shared, _brief_moves)
     finally:
         conn.close()
     if not push_alerts.last_unsent:        # v46: a temporary failure for someone = try again in 5 minutes (until 09:25)

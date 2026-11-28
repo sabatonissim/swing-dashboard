@@ -3010,10 +3010,39 @@ def test_morning_brief_text():
     import push_alerts
     when = _dt.datetime(2026, 10, 29, 12, 30, tzinfo=_dt.timezone.utc)
     ev = [{"name_he": "מדד המחירים לצרכן", "name_en": "CPI", "impact": "high", "when": when}]
-    he = push_alerts._morning_payload("he", ev, [("KO", "bmo", True)], 5, 12, ["KO"])
-    en = push_alerts._morning_payload("en", ev, [("KO", "bmo", True)], 5, 12, ["KO"])
-    assert "14:30" in he["body"] and "KO" in he["body"] and "12" in he["body"]   # Israel is UTC+2 after 25.10.2026
-    assert "08:30 ET" in en["body"] and "+4" in en["body"]
+    # v80h: the brief tells the futures and the morning's story, the day's release with its history, the user's watchlist
+    # (pre-market moves with their reason, reports, scan) and the market themes — no more "the last scan: N stocks"
+    ev[0]["hist"] = {"avg_abs": 1.14, "normal_abs": 0.67}
+    brief = {"futures": {"es": 0.8, "nq": 1.24}, "story_en": "Nvidia said it will buy back $50 billion of stock.",
+             "story_he": "Nvidia הודיעה על רכישה עצמית של 50 מיליארד דולר.", "events": ev + [dict(ev[0], name_en="PPI")],
+             "reports": ["CRWD", "KO", "DELL"], "watch_reports": [("KO", "bmo")], "watch_reports_set": {"KO"},
+             "watch_moves": [("AMD", 4.1, {"kind": "up", "firm": "Morgan Stanley"}), ("SNOW", -2.5, None)],
+             "watch_signals": ["MSFT"],
+             "theme_changes": [{"he": "מחשוב קוונטי", "en": "Quantum computing", "from": "quiet", "to": "heating"}],
+             "talked": {"ticker": "RGTI", "ratio": 7.1}}
+    he = push_alerts._morning_payload("he", brief)["body"]
+    en = push_alerts._morning_payload("en", brief)["body"]
+    assert "14:30" in he and "08:30 ET" in en                                       # Israel is UTC+2 after 25.10.2026
+    assert en.startswith("Futures: S&P +0.8%, Nasdaq +1.2%. Nvidia said") and "1.1% on average (a normal day 0.7%)" in en
+    assert "AMD +4.1% (upgrade · Morgan Stanley)" in en and "SNOW −2.5%" in en and "KO reports today before the open" in en
+    assert "Quantum computing: quiet → heating" in en and "RGTI" in en and "+1" in en
+
+    assert "מהרשימה שלך" in he and "העלאת דירוג" in he and "מחשוב קוונטי: שקט → מתחמם" in he
+    assert len(he) <= push_alerts.MORNING_BODY_MAX and len(en) <= push_alerts.MORNING_BODY_MAX
+    assert "\n" in en and not any(ln.endswith("…") for ln in en.split("\n"))        # whole lines only
+    # a quiet morning for someone with no watchlist: only what there is
+    bare = push_alerts._morning_payload("en", {"events": [], "reports": []})["body"]
+    assert bare == "No major US data or reports today."
+    assert "watchlist" not in push_alerts._morning_payload("en", {"events": [], "reports": ["NVDA"]})["body"]
+
+
+def test_v80h_morning_story_sentence(api):
+    en = "S&P 500 futures are up 2.0% before the open. The UMich reading is due at 10:00 a.m. ET. Asia rose."
+    he = "החוזים העתידיים על S&P 500 עולים 2.0% לפני הפתיחה. מדד מישיגן יתפרסם ב-10:00. אסיה עלתה."
+    assert api.morning_sentence(en, r"\bfutures\b") == "The UMich reading is due at 10:00 a.m. ET."
+    assert api.morning_sentence(he, r"חוזים|החוזים") == "מדד מישיגן יתפרסם ב-10:00."
+    assert api.morning_sentence(None, r"x") is None
+    assert api.morning_sentence("futures up. " + "x" * 200 + ".", r"\bfutures\b") is None     # too long for a phone line
 
 
 # ------------------------------------------------------------------ v38: scheduler connections, db meter, sign out other devices
@@ -4467,3 +4496,48 @@ def test_v80e_every_sp500_group_has_a_hebrew_name():
     assert len(names) == len(set(names)) == 126
     for n in ("Semiconductors", "Casinos & Gaming", "Data Center REITs", "Insurance Brokers", "Electric Utilities"):
         assert n in names
+
+
+def test_v80g_headlines_of_28_11():
+    """Bad Hebrew on the home page 28.11.2026: the English is rewritten before Google, and rows already saved are fixed on show."""
+    import translation_fixes as tf
+    import news_links as nl
+    en = {
+        "Federal Reserve Beige Book Highlights Resilient U.S. Economic Growth And Sticky Inflation": "solid U.S. Economic Growth And persistent inflation",
+        "U.S. Core PCE Inflation Hits 3.3% in October, Lifting Odds of December Fed Rate Hike: how 8 outlets framed it": "of December Fed interest rate hike",
+        "The Nvidia Rally Fizzled in a Day.": "Rally fading",              # the older fizzle rule (top of EN_REWRITES)
+        "Analog Devices keeps UBS target despite softer earnings guidance": "weaker profit forecast",
+        "Tech stocks are volatile as AI fears overshadow Huang’s Nvidia return": "Huang's return to Nvidia",
+        "Dollar Tree Just Crushed Earnings Expectations.": "far exceeded Earnings Expectations",
+        "Dollar Holds Above ¥159 as Tokyo Inflation Keeps BOJ Hike in Play": "keeps a BOJ rate hike possible",
+        "Zimbabwe Cuts Rate to 25%": "Cuts interest rate",
+        "Nvidia Stock Has Swung 5% or More in a Single Day": "moved 5%",
+        "helping to keep inflation from skyrocketing – VP Jagdeo": "Vice President Jagdeo",
+        "But Says Nvidia Bull Case Remains Intact": "optimistic case",
+        "Bill Ackman warns further Fed rate hike risks U.S. and global recession": "hike could trigger U.S. and global recession",
+    }
+    for src, want in en.items():
+        got = tf.prep_en(src)
+        assert want.lower() in got.lower(), (src, got)
+    assert not tf.prep_en("Lifting Odds of a Hike: how 8 outlets framed it").endswith("it")
+    assert tf.prep_en("the vp of sales") == "the vp of sales"          # lower-case "vp" is left alone
+    he = {
+        "הספר בז' של הפדרל ריזרב מדגיש את הצמיחה הכלכלית האמינה של ארה\"ב ואת האינפלציה הדביקה":
+            "הספר הבז' של הפדרל ריזרב מדגיש את הצמיחה הכלכלית האיתנה של ארה\"ב ואת האינפלציה העיקשת",
+        "אינפלציית הליבה PCE בארה\"ב הגיעה ל-3.3% באוקטובר: איך 8 נקודות מכירה מסגרו את זה": "אינפלציית הליבה PCE בארה\"ב הגיעה ל-3.3% באוקטובר",
+        "עצרת Nvidia נמוגה תוך יום.": "הראלי של Nvidia דעך תוך יום.",
+        "תחזית דאו ג'ונס: סיכוני התעריפים של טראמפ מעיבים על העצרת מעל 50,000": "תחזית דאו ג'ונס: סיכוני התעריפים של טראמפ מעיבים על הראלי מעל 50,000",
+        "ביל אקמן מזהיר העלאת ריבית נוספת של הפד מסכנת את המיתון בארה\"ב": "ביל אקמן מזהיר העלאת ריבית נוספת של הפד עלולה לגרום למיתון בארה\"ב",
+        "המכונית נעצרת ברמזור": "המכונית נעצרת ברמזור",                   # "stops" is not a rally
+    }
+    for src, want in he.items():
+        assert tf.fix_he(src) == want, (src, tf.fix_he(src))
+        assert tf.fix_he(want) == want                                     # fixes run on every show: must not change twice
+    for junk in ("Did Guidance Cut Just Shift Xylem (XYL) Stock's Investment Narrative?",
+                 "Nvidia Stock Has Swung 5% or More in a Single Day 5 Times in November. Here's How Big a Position I Think Makes Sense.",
+                 "Axos Financial (AX) Stock May Still Have Room To Run On Earnings",
+                 "France Faces Sole Fish Crisis as Channel Stocks Collapse"):
+        assert nl.is_unwanted_headline(junk), junk
+    for keep in ("Federal Reserve Beige Book Highlights Resilient U.S. Economic Growth And Sticky Inflation",
+                 "Wall Street rallies as battered AI stocks rebound"):
+        assert not nl.is_unwanted_headline(keep), keep

@@ -610,6 +610,7 @@
   .th-detail{white-space:normal;padding:8px 2px 4px;width:0;min-width:100%;}   /* width:0 = the open theme never widens the table; its own stock table scrolls inside */
   @media (max-width:700px){
     .th-table .th-x, .th-mini .th-x{display:none;}
+    .th-phone{display:block !important;}
     .th-mini td, .th-mini th{white-space:normal;} .th-sub-name{min-width:0;}                                  /* phone: name, state, return, vs S&P — the rest is in the open theme */
     .th-table td, .th-table th{white-space:normal;}
   }
@@ -624,6 +625,7 @@
   .th-example{text-align:left;font-size:11px;margin-top:2px;} .th-ph-line{font-size:13px;color:var(--text);margin-bottom:2px;}
   .th-phrase .pf-sub b{color:var(--amber);font-family:'JetBrains Mono',monospace;font-weight:600;margin:0;}
   .th-tag{cursor:pointer;}
+  .th-phone{display:none;font-size:11px;color:var(--text-dim);margin-top:3px;font-weight:400;line-height:1.45;font-family:'Heebo',sans-serif;}
   .th-axis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--text-dim);direction:ltr;margin-top:2px;}
   .rg-more{font-size:11px;color:var(--amber);cursor:pointer;text-decoration:underline;white-space:nowrap;}
   .rg-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px;}
@@ -10065,7 +10067,13 @@ function renderThemes(){
     const rd = t.reddit ? `${t.reddit.mentions}${t.reddit.ratio != null ? ` <span class="pf-sub">${_themeRatio(t.reddit.ratio)}</span>` : ''}` : '—';
     const key = JSON.stringify(t.key).replace(/"/g, '&quot;');
     return `<tr class="th-row${open ? ' th-open' : ''}" onclick="toggleTheme(${key})">
-        <td><span class="th-caret">${open ? '▾' : '▸'}</span> <b>${escH(en ? t.en : t.he)}</b></td>
+        <td><span class="th-caret">${open ? '▾' : '▸'}</span> <b>${escH(en ? t.en : t.he)}</b>
+          <div class="th-phone">${[                                           // v80g: the columns a phone hides, as one small line
+            (en ? 'up this week ' : 'עלו השבוע ') + `${t.up_1w}/${t.n}`,
+            (en ? 'volume ' : 'מחזור ') + _themeRatio(t.vol_ratio),
+            t.reddit ? (en ? 'Reddit ' : 'רדיט ') + t.reddit.mentions + (t.reddit.ratio != null ? ` (${_themeRatio(t.reddit.ratio)})` : '') : '',
+            t.wiki && t.wiki.ratio != null ? (en ? 'Wikipedia ' : 'ויקיפדיה ') + _themeRatio(t.wiki.ratio) : '',
+            t.news ? (en ? 'headlines ' : 'כותרות ') + t.news.last7 : ''].filter(Boolean).join(' · ')}</div></td>
         <td>${_themeChip(t.label, en)} ${changed}</td>
         <td class="mono"><b>${pct(t['r' + p])}</b></td>
         <td class="mono">${pct(t['rel_' + p])}</td>
@@ -10158,7 +10166,8 @@ function renderDiscover(){
   const talkedHtml = talked.length ? `<div style="overflow-x:auto"><table class="bt-signals-table pf-table th-mini"><thead><tr>${
       (en ? ['Stock', 'Mentions 24h', 'Vs usual', 'Day', 'Week', 'Theme'] : ['מניה', 'אזכורים ב-24 ש׳', 'מול הרגיל', 'יום', 'שבוע', 'נושא'])
         .map((h, i) => `<th${i === 3 || i === 4 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${talked.map(r => `<tr>
-        <td>${tk(r.ticker)}<div class="pf-sub th-name">${escH(r.name || '')}</div></td>
+        <td>${tk(r.ticker)}<div class="pf-sub th-name">${escH(r.name || '')}</div>
+          <div class="th-phone">${en ? 'day' : 'יום'} ${pct(r.r1d)} · ${en ? 'week' : 'שבוע'} ${pct(r.r1w)}</div></td>
         <td class="mono">${r.mentions}</td>
         <td class="mono">${_themeRatio(r.ratio)}</td>
         <td class="mono th-x">${pct(r.r1d)}</td><td class="mono th-x">${pct(r.r1w)}</td>
@@ -10182,7 +10191,8 @@ function renderDiscover(){
   const subHtml = subs.length ? `<div style="overflow-x:auto"><table class="bt-signals-table pf-table th-mini"><thead><tr>${
       (en ? ['Group (GICS)', 'Return', 'Vs S&P 500', 'Up this week', 'Stocks'] : ['ענף (GICS)', 'תשואה', 'מול S&P 500', 'עלו השבוע', 'מניות'])
         .map((h, i) => `<th${i === 1 || i === 3 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${subShown.map(s => `<tr>
-        <td class="th-sub-name">${en ? escH(s.name) : escH(SUBIND_HE[s.name] || s.name)}<div class="pf-sub">${escH(sectorLabel(s.sector || ''))}${!en && SUBIND_HE[s.name] ? ` · <span dir="ltr">${escH(s.name)}</span>` : ''}</div></td>
+        <td class="th-sub-name">${en ? escH(s.name) : escH(SUBIND_HE[s.name] || s.name)}<div class="pf-sub">${escH(sectorLabel(s.sector || ''))}${!en && SUBIND_HE[s.name] ? ` · <span dir="ltr">${escH(s.name)}</span>` : ''}</div>
+          <div class="th-phone">${en ? 'return' : 'תשואה'} ${pct(s['r' + p])} · ${en ? 'up this week' : 'עלו השבוע'} ${s.up_1w}/${s.n}</div></td>
         <td class="mono th-x">${pct(s['r' + p])}</td><td class="mono">${pct(s['rel_' + p])}</td>
         <td class="mono th-x">${s.up_1w}/${s.n}</td>
         <td class="th-members">${(s.members || []).slice(0, 6).map(tk).join(' ')}</td>
@@ -11818,8 +11828,8 @@ async function renderAlertsPanel(){
       <span>${en?'Major US economic data (rates, inflation, jobs, GDP) — about 40 minutes before the release'
                  :'נתונים כלכליים חשובים בארה"ב (ריבית, אינפלציה, תעסוקה, תוצר) — כ-40 דקות לפני הפרסום'}</span></label>
     <label class="al-check"><input type="checkbox" ${data && data.watch_morning ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchMorning(this.checked)">
-      <span>${en?'Morning brief (weekdays, 08:00 New York time): today\'s economic data, today\'s earnings reports (your watchlist first) and the last scan\'s signals'
-                 :'תדריך בוקר (בימי מסחר, 08:00 שעון ניו יורק — אחר הצהריים בישראל): הנתונים הכלכליים של היום, הדוחות של היום (קודם מרשימת המעקב שלך) והמניות מהסריקה האחרונה'}</span></label>
+      <span>${en?'Morning brief (weekdays, 08:00 New York time): the index futures and the story of the morning, today\'s main data with how the market moved on its past release days, your watchlist\'s pre-market moves and their reason, reports and scans, and a market theme that changed'
+                 :'תדריך בוקר (בימי מסחר, 08:00 שעון ניו יורק — אחר הצהריים בישראל): החוזים והסיפור של הבוקר, הנתון החשוב של היום ואיך השוק זז בפעמים הקודמות, המניות מרשימת המעקב שלך שזזות לפני הפתיחה ולמה, דוחות וסריקות שלהן, ונושא בשוק ששינה מצב'}</span></label>
     <div class="al-sec">${en?'Price alerts':'התראות מחיר'}</div>
     <div class="al-form">
       <input id="al-ticker" class="search-input mono" placeholder="${en?'Ticker':'טיקר'}" value="${escH(d.ticker||'')}" maxlength="12">

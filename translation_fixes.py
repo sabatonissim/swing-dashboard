@@ -245,6 +245,24 @@ EN_REWRITES = [
     # v78c (clients5): "BoE Rate Hike Bets Rise" -> "העלאת הריבית של BoE ההימורים עולים"; "as the Dollar Pauses" -> "כשהדולר פוסק"
     (r"\b(Fed|ECB|BoE|BOJ|BoC|RBA) (?:interest )?rate[- ]hike bets (?:rise|grow|increase|climb|jump)\b", r"traders raise bets on a \1 interest rate hike"),
     (r"\bas the dollar pauses\b", "as the dollar pauses"),
+    # v80g (home page 28.11.2026; each checked against clients5 from home): "Resilient ... Sticky Inflation" -> "האמינה ... הדביקה";
+    # ": how 8 outlets framed it" -> "איך 8 נקודות מכירה מסגרו"; "softer earnings guidance" -> "רכה";
+    # "Huang's Nvidia return" -> "החזרת Nvidia של הואנג"; "Crushed Earnings Expectations" -> "מחצה"; "Keeps BOJ Hike in Play" ->
+    # "שומרת על עליית BOJ במשחק"; "just-in-time is losing its grip" -> "ובדיוק בזמן מאבד"; "Cuts Rate" -> "השיעור"; "Has Swung 5%"
+    # -> "עלתה"; "VP Jagdeo" -> "סמנכ"ל"; "Bull Case" -> "המקרה של Nvidia Bull"; "rate hike risks U.S. ... recession" -> "מסכנת את המיתון"
+    (r"\bresilient\b", "solid"),
+    (r"\bsticky inflation\b", "persistent inflation"),
+    (r":\s*how \d+ outlets framed it\s*$", ""),
+    (r"\bsofter (?:earnings|profit) (?:guidance|outlook)\b", "weaker profit forecast"),     # an older rule turns guidance into outlook
+    (r"\bHuang['’]s Nvidia return\b", "Huang's return to Nvidia"),
+    (r"\bcrush(?:ed|es) ((?:earnings |sales |revenue |profit )?)(expectations|estimates|forecasts)\b", r"far exceeded \1\2"),
+    (r"\bkeeps (BOJ|BoJ|BOE|BoE|ECB|Fed|RBA|BoC) (?:rate )?hike in play\b", r"keeps a \1 rate hike possible"),
+    (r"\bjust-in-time is\b", "the just-in-time inventory model is"),
+    (r"\bcuts rate\b", "cuts interest rate"),
+    (r"\bswung\b", "moved"),
+    (r"(?-i:\bVP\b)(?=\s+(?-i:[A-Z][a-z]))", "Vice President"),
+    (r"\bbull case\b", "optimistic case"),
+    (r"\b(hikes?|cuts?|tariffs?|shutdown|war) risks ((?:[\w.]+ ){0,3}?)recession\b", r"\1 could trigger \2recession"),
 ]
 
 HE_FIXES = [
@@ -350,6 +368,16 @@ HE_FIXES = [
     ("Sterling Steady כמו הפסקות דולרים", "הפאונד הבריטי יציב כשהדולר עוצר"), ("השקעה חיה בסשן אירופאי", "סיכום המסחר באירופה"),
     # v78c
     ("העלאת הריבית של BoE ההימורים עולים", "סוחרים מעלים הימורים על העלאת ריבית של BoE"), ("כשהדולר פוסק", "כשהדולר עוצר"),
+    # v80g (home page 28.11.2026): rows saved before the EN_REWRITES above, and words no English wording fixes
+    ("הספר בז'", "הספר הבז'"), ("דו\"ח ספר בז'", "דו\"ח הספר הבז'"), ("האינפלציה הדביקה", "האינפלציה העיקשת"),
+    ("אינפלציה דביקה", "אינפלציה עיקשת"), ("הצמיחה הכלכלית האמינה", "הצמיחה הכלכלית האיתנה"), ("תחזית רווחים רכה", "תחזית רווחים חלשה"),
+    ("החזרת Nvidia של הואנג", "חזרתו של הואנג ל-Nvidia"), ("מחצה את ציפיות", "עקפה בהרבה את ציפיות"), ("מחץ את ציפיות", "עקף בהרבה את ציפיות"),
+    ("שומרת על עליית BOJ במשחק", "משאירה על השולחן העלאת ריבית של BOJ"), ("ובדיוק בזמן מאבד את אחיזתו", "ושיטת המלאי 'בדיוק בזמן' מאבדת את אחיזתה"),
+    ("מורידה את השיעור ל-", "מורידה את הריבית ל-"), ("מוריד את השיעור ל-", "מוריד את הריבית ל-"),
+    ("עלתה ב-5% או יותר ביום אחד", "זזה 5% או יותר ביום אחד"), ("המקרה של Nvidia Bull נשאר שלם", "התרחיש האופטימי ל-Nvidia נשאר בתוקף"),
+    ("מסכנת את המיתון", "עלולה לגרום למיתון"), ("מסכן את המיתון", "עלול לגרום למיתון"), ("מקום לרוץ על רווחים", "מקום לעלות בזכות הרווחים"),
+    ("עצרת Nvidia נמוגה תוך יום", "הראלי של Nvidia דעך תוך יום"),
+    ("הליבה מואצת", "הליבה מאיצה"), ("האינפלציה מואצת", "האינפלציה מאיצה"), ("נמוגה תוך יום", "דעכה תוך יום"),
 ]
 
 # v38c: company names that are ordinary English words, which Google translates ("Ball" -> "כדור", "Visa slips" -> "תלושי ויזה",
@@ -450,6 +478,11 @@ def fix_he(text: str) -> str:
     text = re.sub(r"^(\s*)שמן (?!(?:זית|דקלים|קנולה|בישול|סויה)\b)", r"\1הנפט ", text)
     text = text.replace("מחירי השמן", "מחירי הנפט")
     text = re.sub(r"אנתרופי(?=[\s,.:;!?״\"']|$)", "אנתרופיק", text)
+    # v80g: "rally" comes out "עצרת" (an assembly) in every English wording tried — the market word is "ראלי". Whole words only:
+    # "נעצרת" (stops) is not touched.
+    text = re.sub(r"(?<![א-ת])([הבלמו]?)עצרת(?![א-ת])", r"\1ראלי", text)
+    # v80g: ": how 8 outlets framed it" in rows saved before the rewrite
+    text = re.sub(r":\s*איך \d+ (?:נקודות מכירה|כלי תקשורת|מקורות) מסגרו את זה\s*$", "", text)
     # v68: Reuters' labels, in rows saved before EN_REWRITES dropped them ("תצוגה מיידית: נאסד"ק צוללת")
     text = re.sub(r"^\s*(?:תצוגה מיידית|תיבת עובדות|מסביר)\s*:\s*", "", text)
     text = _NAME_BACK.sub(r"\1", text)          # v38c: "Ball Inc" -> "Ball" (keep_company_names added the suffix)
