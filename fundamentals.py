@@ -284,10 +284,15 @@ def last_price(ticker: str) -> Optional[float]:
     return p if p > 0 else None
 
 
+# v80o: Yahoo keeps EPS actual vs estimate back to ~2015 (checked 29.11.2026, AAPL); 12 rows (a few of them future dates)
+# showed ~2 years. 24 = ~5 years, like the other charts of the tab.
+ANALYST_EPS_ROWS = 24
+
+
 def _analyst_eps(ticker: str):
     """(labels, actual, estimate, surprise %) from Yahoo's earnings dates — SEC has no estimates."""
     labels, actual, estimate, surprise = [], [], [], []
-    ed = yf.Ticker(ticker).get_earnings_dates(limit=12)
+    ed = yf.Ticker(ticker).get_earnings_dates(limit=ANALYST_EPS_ROWS)
     if ed is not None and not ed.empty:
         ed = ed.dropna(subset=["Reported EPS"]).sort_index()
         for idx, row in ed.iterrows():

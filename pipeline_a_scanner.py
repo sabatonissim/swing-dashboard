@@ -2212,6 +2212,10 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     except Exception as e:
         print(f"[warn] saving stock estimates failed: {type(e).__name__}: {e}")
     try:
+        backfill_estimate_trend(estimate_rows)
+    except Exception as e:
+        print(f"[warn] estimate history backfill failed: {type(e).__name__}: {e}")
+    try:
         save_stock_leaders(leader_rows, rs_ratings)
     except Exception as e:
         print(f"[warn] saving stock leaders failed: {type(e).__name__}: {e}")
@@ -2427,6 +2431,108 @@ def _estimates_row(ticker, info):
             bool(info.get("isEarningsDateEstimate")))
 
 
+# v80o: stock_estimates holds only today's consensus, so the forward P/E of past days could not be drawn. Every full scan
+# also keeps the day's figures here (the server computes the NTM P/E of any day from them, like today's). Daily rows are
+# kept ESTIMATE_DAILY_KEEP_DAYS days, then one a week (Friday): ~900 rows a day, ~4MB a year.
+ESTIMATE_DAILY_KEEP_DAYS = 60
+ESTIMATE_HISTORY_DDL = """CREATE TABLE IF NOT EXISTS estimate_history (
+    ticker TEXT NOT NULL, day DATE NOT NULL, eps_cur_fy REAL, eps_next_fy REAL, fy_end DATE,
+    source TEXT NOT NULL DEFAULT 'daily', PRIMARY KEY (ticker, day))"""
+
+
+def save_estimate_history(cur, rows: List[tuple], today: Optional[date] = None):
+    today = today or datetime.now(timezone.utc).date()
+    cur.execute(ESTIMATE_HISTORY_DDL)
+    n = 0
+    for r in rows:
+        ticker, eps_cur, eps_next, fy_end = r[0], r[1], r[2], r[3]
+        if eps_cur is None and eps_next is None:
+            continue
+        cur.execute("""INSERT INTO estimate_history (ticker, day, eps_cur_fy, eps_next_fy, fy_end, source)
+                       VALUES (%s, %s, %s, %s, %s, 'daily')
+                       ON CONFLICT (ticker, day) DO UPDATE SET eps_cur_fy = EXCLUDED.eps_cur_fy,
+                           eps_next_fy = EXCLUDED.eps_next_fy, fy_end = EXCLUDED.fy_end, source = 'daily'""",
+                    (ticker, today, eps_cur, eps_next, fy_end))
+        n += 1
+    cur.execute("""DELETE FROM estimate_history WHERE source = 'daily' AND day < %s AND EXTRACT(ISODOW FROM day) <> 5""",
+                (today - timedelta(days=ESTIMATE_DAILY_KEEP_DAYS),))
+    print(f"[info] estimate history: {n} stock(s) saved for {today}.")
+
+
+# v80o: the past 90 days at once instead of waiting for them — Yahoo's EPS trend gives the consensus of the current and the
+# next fiscal year as it was 7, 30, 60 and 90 days ago. A day before the start of the current fiscal year is left out: its
+# "current year" was the previous one, which the trend does not give. Runs only in the first weeks (then the daily rows
+# have the history), at most TREND_BACKFILL_PER_RUN stocks a run.
+TREND_POINTS = (("7daysAgo", 7), ("30daysAgo", 30), ("60daysAgo", 60), ("90daysAgo", 90))
+TREND_BACKFILL_UNTIL = date(2026, 12, 20)
+TREND_BACKFILL_PER_RUN = 300
+
+
+def _trend_value(trend, period: str, col: str):
+    try:
+        v = trend.loc[period, col]
+    except Exception:
+        return None
+    return _native(v) if v is not None and pd.notna(v) else None
+
+
+def trend_history_rows(ticker: str, trend, fy_end, today: date) -> List[tuple]:
+    """[(ticker, day, eps_cur_fy, eps_next_fy, fy_end)] from yfinance's eps_trend table (index 0y/+1y, columns 7daysAgo...)."""
+    if trend is None or getattr(trend, "empty", True) or not fy_end:
+        return []
+    fy = fy_end if isinstance(fy_end, date) else date.fromisoformat(str(fy_end)[:10])
+    out = []
+    for col, back in TREND_POINTS:
+        day = today - timedelta(days=back)
+        if day <= fy - timedelta(days=365):
+            continue
+        cur_v, next_v = _trend_value(trend, "0y", col), _trend_value(trend, "+1y", col)
+        if cur_v is None and next_v is None:
+            continue
+        out.append((ticker, day, cur_v, next_v, fy))
+    return out
+
+
+def backfill_estimate_trend(rows: List[tuple]):
+    today = datetime.now(timezone.utc).date()
+    if today > TREND_BACKFILL_UNTIL:
+        return
+    fy_of = {r[0]: r[3] for r in rows if r[3] and (r[1] is not None or r[2] is not None)}
+    if not fy_of:
+        return
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(ESTIMATE_HISTORY_DDL)
+    cur.execute("SELECT DISTINCT ticker FROM estimate_history WHERE source = 'trend'")
+    done = {r[0] for r in cur.fetchall()}
+    conn.commit()
+    cur.close()
+    conn.close()                                   # Yahoo takes minutes: no open connection meanwhile (Neon)
+    todo = sorted(t for t in fy_of if t not in done)[:TREND_BACKFILL_PER_RUN]
+    if not todo:
+        return
+    found, failed, empty = [], [], []
+    for t in todo:
+        try:
+            got = trend_history_rows(t, yf.Ticker(t).eps_trend, fy_of[t], today)
+        except Exception as e:
+            failed.append(f"{t} ({type(e).__name__})")
+            continue
+        (found.extend(got) if got else empty.append(t))
+    if found:
+        conn = get_conn()
+        cur = conn.cursor()
+        for row in found:
+            cur.execute("""INSERT INTO estimate_history (ticker, day, eps_cur_fy, eps_next_fy, fy_end, source)
+                           VALUES (%s, %s, %s, %s, %s, 'trend') ON CONFLICT (ticker, day) DO NOTHING""", row)
+        conn.commit()
+        cur.close()
+        conn.close()
+    print(f"[info] estimate history: past 90 days from the EPS trend for {len(todo) - len(failed) - len(empty)} of "
+          f"{len(todo)} stock(s), {len(found)} row(s); {len(fy_of) - len(done) - len(todo)} left for the next runs"
+          + (f"; no trend: {', '.join(empty[:30])}" if empty else "") + (f"; failed: {', '.join(failed[:30])}" if failed else ""))
+
+
 def save_stock_estimates(rows: List[tuple]):
     if not rows:
         print("[info] stock estimates: nothing to save (no .info estimate fields came back).")
@@ -2463,6 +2569,13 @@ def save_stock_estimates(rows: List[tuple]):
              int(n_an) if n_an is not None else None, s_pct, s_ratio, s_sh, s_prior, s_date, ex_div, div_rate, last_div,
              next_report, next_est),
         )
+    cur.execute("SAVEPOINT estimate_history")      # a failed snapshot must not lose the estimates written above
+    try:
+        save_estimate_history(cur, rows)
+        cur.execute("RELEASE SAVEPOINT estimate_history")
+    except Exception as e:
+        cur.execute("ROLLBACK TO SAVEPOINT estimate_history")
+        print(f"[warn] estimate history: snapshot failed: {type(e).__name__}: {e}")
     conn.commit()
     cur.close()
     conn.close()
@@ -3398,6 +3511,34 @@ def _drop_moved_reports(cur, listed_keys, stored_keys, window_start, window_end)
         print("[info] earnings calendar: moved to another day: " + ", ".join(f"{t} {old} -> {new}" for t, old, new in moved))
 
 
+# v80o: earnings_calendar keeps only the last EARNINGS_CALENDAR_WINDOW_PAST_DAYS days (older rows are deleted above), and no
+# free source keeps a history of revenue ESTIMATES (Yahoo, Nasdaq: EPS only, checked 29.11.2026) — so every report with
+# results is copied here, and this table is never trimmed. "Sales vs estimate" over the quarters is built from it.
+# One INSERT ... SELECT inside the database: nothing comes back over the network. While a row is still in the calendar its
+# copy follows it (a corrected or removed figure, recheck_release_eps); only a row that changed is written.
+EARNINGS_HISTORY_COLUMNS = ("session", "market_cap", "eps_estimate", "eps_actual", "eps_from_release",
+                            "revenue_estimate", "revenue_actual", "revenue_period_end")
+
+
+def archive_reported_earnings(cur):
+    cur.execute("""CREATE TABLE IF NOT EXISTS earnings_history (
+                       ticker TEXT NOT NULL, report_date DATE NOT NULL, session TEXT, market_cap REAL,
+                       eps_estimate REAL, eps_actual REAL, eps_from_release BOOLEAN,
+                       revenue_estimate REAL, revenue_actual REAL, revenue_period_end DATE,
+                       saved_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (ticker, report_date))""")
+    cols = ", ".join(EARNINGS_HISTORY_COLUMNS)                 # fixed names, not input
+    new = ", ".join(f"EXCLUDED.{c}" for c in EARNINGS_HISTORY_COLUMNS)
+    old = ", ".join(f"earnings_history.{c}" for c in EARNINGS_HISTORY_COLUMNS)
+    cur.execute(f"""INSERT INTO earnings_history (ticker, report_date, {cols}, saved_at)
+                    SELECT ticker, report_date, session, market_cap, eps_estimate, eps_actual, COALESCE(eps_from_release, FALSE),
+                           revenue_estimate, revenue_actual, revenue_period_end, NOW()
+                    FROM earnings_calendar
+                    WHERE report_date <= CURRENT_DATE AND (eps_actual IS NOT NULL OR revenue_actual IS NOT NULL)
+                    ON CONFLICT (ticker, report_date) DO UPDATE SET ({cols}, saved_at) = ({new}, NOW())
+                    WHERE ({old}) IS DISTINCT FROM ({new})""")
+    print(f"[info] earnings history: {cur.rowcount} report(s) saved or updated.")
+
+
 def update_earnings_calendar(earnings_candidates: List[tuple]):
     """earnings_candidates: (ticker, market_cap, earnings_timestamp) from the scan; v27: plus Nasdaq's calendar."""
     earnings_candidates = earnings_candidates or []
@@ -3606,6 +3747,13 @@ def update_earnings_calendar(earnings_candidates: List[tuple]):
         """,
         (window_start.isoformat(), window_end.isoformat()),
     )
+    cur.execute("SAVEPOINT earnings_history")      # a failed copy must not lose the calendar written above
+    try:
+        archive_reported_earnings(cur)
+        cur.execute("RELEASE SAVEPOINT earnings_history")
+    except Exception as e:
+        cur.execute("ROLLBACK TO SAVEPOINT earnings_history")
+        print(f"[warn] earnings history: copy failed: {type(e).__name__}: {e}")
     conn.commit()
     cur.close()
     conn.close()

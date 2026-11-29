@@ -914,6 +914,12 @@ def test_employee_count():
     assert n("no number here") is None
     # v36: AES's report (6.11.2026). The slash hid the real figure, and a smaller one elsewhere was shown: 100
     assert n("the Company and its subsidiaries had 8,336 full time/permanent employees. We have 100 employees in Ohio") == 8336
+    # v80n: RGA's 10-K (27.11.2026: "50 employees" at $18B). "team" counts the staff; "countries with more than 50" does not
+    assert n("The Company's global team of approximately 4,300 employees as of December 31, 2025, consistently develop "
+             "innovative solutions. The study analyzed the pay practices of all U.S. and non-U.S. employees in countries "
+             "with more than 50 employees, representing approximately 95.6% of the Company's employees worldwide") == 4300
+    assert n("The study analyzed the pay of all employees in countries with more than 50 employees") is None
+    assert n("we employ 12,000 people in more than 40 countries") == 12000
 
 
 def test_business_heading_in_small_caps():
@@ -3592,6 +3598,51 @@ def test_v75_pe_history():
     assert len(gap["dates"]) < len(band["dates"]) and "2026-02-02" not in gap["dates"] and set(gap["values"]) == {25.0}
     assert f.compute_pe_band_sec("X", ends, [1.0] * len(ends), None) is None
     assert f.compute_pe_band_sec("X", ends[:3], [1.0] * 3, hist) is None
+
+
+def test_v80n_market_cap_line_says_which_side():
+    import data_health as dh
+    from datetime import datetime, timezone
+    r = {"ticker": "CVNA", "fund": 170e9, "ref": 77.3e9, "src": None,
+         "built_at": datetime(2026, 11, 27, 10, 3, tzinfo=timezone.utc), "updated_at": datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)}
+    s = dh.market_cap_detail(r)
+    assert s.startswith("CVNA (2.20x: page $170.0B sec built 27.11 10:03Z") and "scanner $77.3B stored 27.11 15:00Z" in s
+    assert "stored built ?" in dh.market_cap_detail({**r, "src": "stored", "built_at": None})
+
+
+def test_v80o_estimate_trend_rows():
+    import pipeline_a_scanner as sc
+    from datetime import date
+    cols = ["current", "7daysAgo", "30daysAgo", "60daysAgo", "90daysAgo"]
+    trend = pd.DataFrame([[2.9, 2.9, 2.89, 2.90, 2.91], [1.0, 1.0, 1.0, 1.0, 1.0], [8.4, 8.4, 8.3, 8.2, 8.1], [9.1, 9.0, 8.9, 8.8, np.nan]],
+                         index=["0q", "+1q", "0y", "+1y"], columns=cols)
+    today = date(2026, 11, 29)
+    rows = sc.trend_history_rows("AAPL", trend, "2027-09-26", today)      # the year began 27.9.2026: 90 days ago (31.8) was the year before
+    assert [r[1] for r in rows] == [date(2026, 11, 22), date(2026, 10, 30), date(2026, 9, 30)]
+    assert rows[0] == ("AAPL", date(2026, 11, 22), 8.4, 9.0, date(2027, 9, 26))
+    rows = sc.trend_history_rows("KO", trend, "2026-12-31", today)
+    assert len(rows) == 4 and rows[-1][2:4] == (8.1, None)                 # a missing figure stays empty, not 0
+    assert sc.trend_history_rows("X", None, "2026-12-31", today) == [] and sc.trend_history_rows("X", trend, None, today) == []
+
+
+def test_v80o_history_tables_are_never_trimmed_by_the_calendar():
+    import pipeline_a_scanner as sc
+    import inspect
+    src = inspect.getsource(sc.update_earnings_calendar)
+    assert src.index("archive_reported_earnings(cur)") < src.index("conn.commit()", src.index("archive_reported_earnings"))
+    assert "DELETE FROM earnings_history" not in inspect.getsource(sc)
+    assert set(sc.EARNINGS_HISTORY_COLUMNS) <= {"session", "market_cap", "eps_estimate", "eps_actual", "eps_from_release",
+                                                 "revenue_estimate", "revenue_actual", "revenue_period_end"}
+
+
+def test_v80o_health_history_line():
+    import data_health as dh
+    from datetime import date
+    r = {"reports": 120, "companies": 118, "first_report": date(2026, 11, 23), "last_report": date(2026, 11, 30),
+         "last_day": date(2026, 11, 30), "last_day_n": 870, "trend_n": 300}
+    assert dh.history_line(r, date(2026, 12, 1))["status"] == "ok"
+    assert dh.history_line(r, date(2026, 12, 4))["status"] == "warn"
+    assert dh.history_line({**r, "last_day": None}, date(2026, 12, 1))["status"] == "warn"
 
 
 def test_v75_health_eps_splits():

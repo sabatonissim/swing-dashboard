@@ -410,17 +410,27 @@ def check_guidance(cur, now: datetime) -> List[dict]:
                   + (f"; comparison not shown: {', '.join(hidden[:8])}" if hidden else ""), len(odd))]
 
 
+def market_cap_detail(r: dict) -> str:
+    def when(t):
+        return t.strftime("%d.%m %H:%MZ") if t else "?"
+    return (f"{r['ticker']} ({r['fund'] / r['ref']:.2f}x: page ${r['fund'] / 1e9:.1f}B {r.get('src') or 'sec'} built {when(r.get('built_at'))}, "
+            f"scanner ${r['ref'] / 1e9:.1f}B stored {when(r.get('updated_at'))})")
+
+
 def check_market_caps(cur) -> List[dict]:
     """v34: the market cap on the stock page (fundamentals_cache, from SEC share counts) next to the scanner's (Yahoo).
     Far apart = a wrong share count got through, and the P/E computed from it is wrong too."""
-    cur.execute("""SELECT f.ticker, (f.data->>'market_cap')::float8 AS fund, e.market_cap AS ref
+    cur.execute("""SELECT f.ticker, (f.data->>'market_cap')::float8 AS fund, e.market_cap AS ref,
+                          f.data->>'market_cap_source' AS src, f.built_at, e.updated_at
                    FROM fundamentals_cache f JOIN stock_estimates e ON e.ticker = f.ticker
                    WHERE f.data->>'market_cap' IS NOT NULL AND e.market_cap > 0
                      AND f.built_at > NOW() - INTERVAL '3 days' AND e.updated_at > NOW() - INTERVAL '3 days'
                      AND (f.data->>'market_cap')::float8 / e.market_cap NOT BETWEEN %s AND %s""",
                 (1 / FUND_MCAP_MAX_RATIO, FUND_MCAP_MAX_RATIO))
     odd = cur.fetchall()
-    detail = ", ".join(f"{r['ticker']} ({r['fund'] / r['ref']:.2f}x)" for r in odd[:20])
+    # v80n: CVNA 27.11.2026 said only "2.20x", and by the next look both had changed: which side was wrong was lost. So both
+    # figures, where the page's came from (SEC count or the stored one) and when each was written.
+    detail = ", ".join(market_cap_detail(r) for r in odd[:20])
     return [_line("value.market_cap", "warn" if odd else "ok", detail or "the stock page's market caps agree with the scanner's", len(odd))]
 
 
@@ -501,6 +511,36 @@ def theme_sources_problems(p: dict) -> List[str]:
     if not p.get("subind"):
         odd.append("no S&P 500 sub-industries")
     return odd
+
+
+HISTORY_MAX_WEEKDAYS = 2     # the estimates snapshot is written by every full scan
+
+
+def history_line(r: dict, today: date) -> dict:
+    """v80o: earnings_history (reports, never trimmed) and estimate_history (the day's consensus, for the forward P/E)."""
+    text = (f"reports kept {r['reports']} ({r['companies']} companies, {r['first_report']} .. {r['last_report']}); "
+            f"estimates: last day {r['last_day']}, {r['last_day_n']} stocks, {r['trend_n']} filled from the 90-day trend")
+    if not r["last_day"]:
+        return _line("value.history", "warn", "estimate_history has no row — " + text)
+    age = weekdays_since(r["last_day"], today)
+    return _line("value.history", "ok" if age <= HISTORY_MAX_WEEKDAYS else "warn", text, age)
+
+
+def check_history(cur, today: date) -> List[dict]:
+    cur.execute("SELECT to_regclass('earnings_history') IS NOT NULL AS e, to_regclass('estimate_history') IS NOT NULL AS s")
+    have = cur.fetchone()
+    if not (have["e"] and have["s"]):
+        return [_line("value.history", "info", "no table yet (pipeline_a_scanner.py: from its first run)")]
+    cur.execute("""SELECT (SELECT COUNT(*) FROM earnings_history) AS reports,
+                          (SELECT COUNT(DISTINCT ticker) FROM earnings_history) AS companies,
+                          (SELECT MIN(report_date) FROM earnings_history) AS first_report,
+                          (SELECT MAX(report_date) FROM earnings_history) AS last_report,
+                          (SELECT MAX(day) FROM estimate_history WHERE source = 'daily') AS last_day,
+                          (SELECT COUNT(DISTINCT ticker) FROM estimate_history WHERE source = 'trend') AS trend_n""")
+    r = dict(cur.fetchone())
+    cur.execute("SELECT COUNT(*) AS n FROM estimate_history WHERE day = %s", (r["last_day"],))
+    r["last_day_n"] = cur.fetchone()["n"]
+    return [history_line(r, today)]
 
 
 def check_themes(cur) -> List[dict]:
@@ -590,6 +630,7 @@ def main() -> int:
                           ("eps splits", lambda: check_eps_splits(cur)),
                           ("profiles", lambda: check_profiles(cur)), ("digest", lambda: check_digest(cur)),
                           ("ratings", lambda: check_ratings(cur, now)), ("themes", lambda: check_themes(cur)),
+                          ("history", lambda: check_history(cur, now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:
                 results += run()

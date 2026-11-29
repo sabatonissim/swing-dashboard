@@ -46,7 +46,7 @@ LLM_CALL_BUDGET_SEC = "100"        # per AI request, across its fallback models 
 PROFILE_VERSION = 2                # stored as profile["v"]; profiles of an older version are written again
 HEBREW_VERSION = 2                 # profile["hv"]; an older Hebrew is translated again from the saved English (v30d)
 SOURCE_VERSION = 2                 # profile["sv"]; v35: Wikipedia profiles from before the article was checked are redone
-FACTS_VERSION = 3                  # facts["fv"]; v35: the employee count is read again from the report (no AI needed); v36: AES
+FACTS_VERSION = 4                  # facts["fv"]; v35: the employee count is read again from the report (no AI needed); v36: AES; v80n: RGA
 FIELD_MAX = {"summary": 300, "what": 600, "revenue": 650, "products": 500, "customers": 500}
 FIELDS = list(FIELD_MAX)
 REQUIRED = ("summary", "what", "revenue")
@@ -242,8 +242,11 @@ _HEADCOUNT = re.compile(
     r"(?<![\d,.$])(\d{1,3}(?:,\d{3})+|\d{2,7}|\d+(?:\.\d+)?\s+million)(?:\s+and\s+\d[\d,.]*(?:\s+million)?)?\s+"
     r"(?:(?:(?:full|part)[- ]time|seasonal|temporary|equivalent|fte|regular|global|worldwide|total|permanent|active|and|or)(?:,?\s+|/)){0,5}"
     r"(employees|associates|team\s*members|teammates|colleagues|workers|persons|people)\b", re.I)
-_HEADCOUNT_CUE = re.compile(r"\b(employ\w*|had|have|has|workforce|headcount|staff|total of|comprised|consisted|grew|increased)\b", re.I)
+_HEADCOUNT_CUE = re.compile(r"\b(employ\w*|had|have|has|workforce|headcount|staff|team|total of|comprised|consisted|grew|increased)\b", re.I)
 _NOT_HEADCOUNT = re.compile(r"\b(cover\w*|represented|unions?|bargaining|councils?|contracts?)\b", re.I)
+# v80n: RGA (27.11.2026) showed "50 employees" at $18B: "global team of approximately 4,300 employees" had no cue word, and
+# "a pay study of ... countries with more than 50 employees" was taken. A threshold is not a headcount.
+_HEADCOUNT_THRESHOLD = re.compile(r"\b(?:with|of|having)\s+(?:more|fewer|less|over|under|at\s+least)\s+(?:than\s+)?(?:approximately\s+)?$", re.I)
 
 
 def employees_from(text):
@@ -255,6 +258,8 @@ def employees_from(text):
         before = text[max(0, m.start() - 120):m.start()].rsplit(". ", 1)[-1]      # the same sentence only
         after = text[m.end():m.end() + 80].split(". ", 1)[0]
         if not _HEADCOUNT_CUE.search(before) or _NOT_HEADCOUNT.search(before) or _NOT_HEADCOUNT.search(after):
+            continue
+        if _HEADCOUNT_THRESHOLD.search(before):
             continue
         if m.group(2).lower() == "people" and not re.search(r"\b(employ|workforce|staff)", before, re.I):
             continue                                       # "we have reached 5,000,000 people" is not the staff
