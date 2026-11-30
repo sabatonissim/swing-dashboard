@@ -2042,7 +2042,7 @@ function loadMoveReasons(){
   if(_moveReasonsBusy || Date.now() - _moveReasonsAt < 10 * 60000) return;
   _moveReasonsBusy = true;
   _moveReasonsAt = Date.now();
-  fetchWithTimeout(`${API_BASE}/api/move-reasons`, 45000).then(r => r.ok ? r.json() : null).then(d => {
+  homeGate().then(() => fetchWithTimeout(`${API_BASE}/api/move-reasons`, 45000)).then(r => r.ok ? r.json() : null).then(d => {
     if(d && d.items){ moveReasons = d.items; if(moversPanelMode !== 'watchlist' && chartMode !== 'sectors') renderMovers(); }
   }).catch(() => { _moveReasonsAt = Date.now() - 8 * 60000; }).finally(() => { _moveReasonsBusy = false; });
 }
@@ -2806,6 +2806,20 @@ function nextReportCard(r){
   return `<div class="dd-stat-card"><div class="k">${title}</div><div class="v">${when}</div><div class="s">${parts}</div></div>`;
 }
 
+// v80q: on a visit that STARTS on a stock page (/stock/NVDA, /he/stock/NVDA, ?ticker=), the home page's requests wait
+// until the stock's first two steps are done (at most 6 s), so the free server answers the stock first. `var`: these are
+// read by code that may run before this point of the script.
+var _ddBusyUntil = 0;
+var _ddFirstDone = null;
+var _ddFirstP = new Promise(r => { _ddFirstDone = r; });
+var _homeGate = null;
+function homeGate(){
+  if(!_homeGate){
+    const onStock = /^\/(he\/)?stock\/[^/]+/i.test(location.pathname) || /[?&]ticker=/i.test(location.search);
+    _homeGate = onStock ? Promise.race([_ddFirstP, new Promise(r => setTimeout(r, 6000))]) : Promise.resolve();
+  }
+  return _homeGate;
+}
 async function loadDeepDive(){
   const input = document.getElementById('dd-ticker-input');
   const ticker = canonTicker(input.value);
@@ -2839,23 +2853,41 @@ async function loadDeepDive(){
   // v79: what the search window already started loading for this stock (ddPrefetch) is taken over, not asked again
   const pre = ddTakePrefetch(ticker);
   if(!window.__isBot) tkRemember(ticker);
-  const sectorP = fetchWithTimeout(`${API_BASE}/api/sector-comparison/${ticker}?period=${ddSectorPeriod}`, 30000).then(r => r.ok ? r.json() : Promise.reject());
-  const setupP = pre ? pre.setup : fetchWithTimeout(`${API_BASE}/api/technical-setup/${ticker}`, 20000).then(r => r.ok ? r.json() : Promise.reject());
-  const fundP = fetchFundamentalsData(ticker);
-  const insiderP = fetchWithTimeout(`${API_BASE}/api/insider/${ticker}`, 20000).then(r => r.ok ? r.json() : Promise.reject());   // v22
-  const streetP = fetchWithTimeout(`${API_BASE}/api/street/${ticker}`, 20000).then(r => r.ok ? r.json() : Promise.reject());     // v23
-  const aiNoteP = fetchWithTimeout(`${API_BASE}/api/ai-note/${ticker}`, 20000).then(r => r.ok ? r.json() : Promise.reject());   // v25
-  const profileP = fetchWithTimeout(`${API_BASE}/api/company-profile/${ticker}`, 20000).then(r => r.ok ? r.json() : Promise.reject());   // v30
+  // v80q (owner 30.11.2026, approved after a drawing): the free server answers one request after another, and all ~11 of
+  // this page's requests (plus ~11 of the home page on a direct visit) used to be sent at the same moment — the price
+  // waited ~4 s and the technical setup ~6.5 s behind things nobody was looking at yet. Now in three steps:
+  //   1. at once: the price (lookup), the scan history and the technical setup — what the page shows first;
+  //   2. when the price is here: fundamentals, about the company, AI note, analysts, insiders, news;
+  //   3. when step 2 is done (or 3 s after the price): the sector comparison (the slowest) and the funds.
+  // The home page's data waits for step 3 on a visit that starts on a stock page (homeGate), and the 5-minute refresh
+  // does not start in the middle (_ddBusyUntil).
+  _ddBusyUntil = Date.now() + 10000;
+  const J = r => r.ok ? r.json() : Promise.reject();
+  const quiet = p => { p.catch(() => {}); return p; };      // handled below; avoids "unhandled rejection" noise
+  const lookupP = quiet(pre ? pre.lookup : fetch(`${API_BASE}/api/lookup/${ticker}`).then(r => r.ok ? r.json() : Promise.reject(r.status)));
+  const signalsP = quiet(pre ? pre.signals : fetch(`${API_BASE}/api/signal-history/${ticker}`).then(J));
+  const setupP = quiet(pre ? pre.setup : fetchWithTimeout(`${API_BASE}/api/technical-setup/${ticker}`, 20000).then(J));
+  const priceIn = lookupP.then(() => true, () => false);
+  const step2 = f => quiet(priceIn.then(ok => ok && loadId === _ddLoadId ? f() : Promise.reject()));
+  const fundP = step2(() => fetchFundamentalsData(ticker));
+  const insiderP = step2(() => fetchWithTimeout(`${API_BASE}/api/insider/${ticker}`, 20000).then(J));   // v22
+  const streetP = step2(() => fetchWithTimeout(`${API_BASE}/api/street/${ticker}`, 20000).then(J));     // v23
+  const aiNoteP = step2(() => fetchWithTimeout(`${API_BASE}/api/ai-note/${ticker}`, 20000).then(J));   // v25
+  const profileP = step2(() => fetchWithTimeout(`${API_BASE}/api/company-profile/${ticker}`, 20000).then(J));   // v30
   // v34: the news too (BRK-B 4.11: the page stayed on "Loading..." for 12 s while 8 headlines were being translated)
   const newsLang = lang;
-  const newsP = fetch(`${API_BASE}/api/stock-news/${ticker}?lang=${lang}&limit=${STOCK_NEWS_LIMIT}`).then(r => r.ok ? r.json() : Promise.reject());
-  [sectorP, setupP, fundP, insiderP, streetP, aiNoteP, profileP, newsP].forEach(p => p.catch(() => {}));   // handled below; avoids "unhandled rejection" noise
+  const newsP = step2(() => fetch(`${API_BASE}/api/stock-news/${ticker}?lang=${newsLang}&limit=${STOCK_NEWS_LIMIT}`).then(J));
+  const step3 = priceIn.then(ok => ok ? Promise.race([
+    Promise.allSettled([fundP, insiderP, streetP, aiNoteP, profileP, newsP]),
+    new Promise(r => setTimeout(r, 3000)),
+  ]) : null);
+  step3.then(() => { _ddBusyUntil = 0; if(_ddFirstDone) _ddFirstDone(); });
+  const sectorP = quiet(step3.then(() => loadId === _ddLoadId
+    ? fetchWithTimeout(`${API_BASE}/api/sector-comparison/${ticker}?period=${ddSectorPeriod}`, 30000).then(J)
+    : Promise.reject()));
 
   try {
-    const [lookupRes, signalsRes] = await Promise.allSettled([
-      pre ? pre.lookup : fetch(`${API_BASE}/api/lookup/${ticker}`).then(r => r.ok ? r.json() : Promise.reject(r.status)),
-      pre ? pre.signals : fetch(`${API_BASE}/api/signal-history/${ticker}`).then(r => r.ok ? r.json() : Promise.reject()),
-    ]);
+    const [lookupRes, signalsRes] = await Promise.allSettled([lookupP, signalsP]);
     if(lookupRes.status === 'fulfilled' && !pre) ddMap()[ticker] = {at: Date.now(), lookup: Promise.resolve(lookupRes.value),
       signals: signalsRes.status === 'fulfilled' ? Promise.resolve(signalsRes.value) : Promise.reject(), setup: setupP};   // back to it soon = at once
     if(ddMap()[ticker] && ddMap()[ticker].signals) ddMap()[ticker].signals.catch(() => {});
@@ -2934,7 +2966,7 @@ async function loadDeepDive(){
       if(d && d.available) renderCompanyProfile(quote, d);
     });
     _ddFundsData = null;
-    loadDdFunds(quote.ticker);                        // v25: hidden unless a tracked fund holds it
+    step3.then(() => { if(current()) loadDdFunds(quote.ticker); });   // v25: hidden unless a tracked fund holds it (v80q: step 3)
 
     // The lookup endpoint's own market_cap/pe_ratio depend on yfinance's
     // often-blocked .info — fundamentals computes both more reliably from
@@ -4750,7 +4782,7 @@ function loadEventHistory(){
     if(c && c.day === today && c.data && c.data.kinds){ eventHistory = c.data; return; }
   } catch(e){}
   _evHistLoading = true;
-  fetchWithTimeout(`${API_BASE}/api/event-history`, 30000).then(r => r.ok ? r.json() : null).then(d => {
+  homeGate().then(() => fetchWithTimeout(`${API_BASE}/api/event-history`, 30000)).then(r => r.ok ? r.json() : null).then(d => {
     if(!d || !d.kinds) return;
     eventHistory = d;
     try { localStorage.setItem('swing_evhist', JSON.stringify({day: today, data: d})); } catch(e){}
@@ -9621,6 +9653,7 @@ async function loadV22Data(force){
   if(v22Busy || (!force && (now - v22LoadedAt < 10*60000 || now < v22NextTry))) return;
   v22Busy = true;
   try {
+    await homeGate();                              // v80q: a visit that starts on a stock page asks for the stock first
     const [b, ib, fc, td] = await Promise.allSettled([
       fetchWithTimeout(`${API_BASE}/api/market-breadth`, 20000).then(r => r.ok ? r.json() : Promise.reject(r.status)),
       fetchWithTimeout(`${API_BASE}/api/insider-buys?days=30`, 20000).then(r => r.ok ? r.json() : Promise.reject(r.status)),
@@ -11549,12 +11582,13 @@ restoreSnapshot();          // v20c: draw the last saved data at once, then refr
 // data that changes every 30 minutes at most — and that alone kept the database awake (its monthly compute hours are limited).
 // Now every 5 minutes, only while the tab is on the screen; coming back to the tab after a while refreshes at once.
 const POLL_MAIN_MS = 5 * 60000, POLL_MOVERS_MS = 3 * 60000, POLL_TICKER_MS = 90000;
-loadFromApi();
-setInterval(() => { if(!document.hidden) loadFromApi(); }, POLL_MAIN_MS);
-loadMarketMovers();
-setInterval(() => { if(!document.hidden) loadMarketMovers(); }, POLL_MOVERS_MS);
-loadMarketTicker();
-setInterval(() => { if(!document.hidden) loadMarketTicker(); }, POLL_TICKER_MS);
+// v80q: a visit that starts on a stock page asks for the home page's data after the stock's first steps (homeGate);
+// a refresh that falls in the middle of a stock's loading waits 15 s (_ddBusyUntil).
+function whenStockIdle(f){ if(Date.now() < _ddBusyUntil) setTimeout(() => whenStockIdle(f), 15000); else f(); }
+homeGate().then(() => { loadFromApi(); loadMarketMovers(); loadMarketTicker(); });
+setInterval(() => { if(!document.hidden) whenStockIdle(loadFromApi); }, POLL_MAIN_MS);
+setInterval(() => { if(!document.hidden) whenStockIdle(loadMarketMovers); }, POLL_MOVERS_MS);
+setInterval(() => { if(!document.hidden) whenStockIdle(loadMarketTicker); }, POLL_TICKER_MS);
 document.addEventListener('visibilitychange', () => {
   if(!document.hidden){ touchVisit(); renderSince(); }       // v54
   if(document.hidden || Date.now() - _apiLoadedAt < 2 * 60000) return;
@@ -11565,8 +11599,10 @@ document.addEventListener('visibilitychange', () => {
 const econViewActive = () => currentPage==='pulse' && pulseView==='events';
 setInterval(()=>{ if(!document.hidden && econLoaded && econViewActive()) loadEconActive(); }, 300000);
 setInterval(()=>{ if(!document.hidden && econLoaded && econViewActive()) renderEconActive(); }, 60000);
-refreshWatchlistData().then(() => { if(moversPanelMode === 'watchlist') renderWatchlistPanel(); renderSince(); });
-loadPatternStats();
+homeGate().then(() => {
+  refreshWatchlistData().then(() => { if(moversPanelMode === 'watchlist') renderWatchlistPanel(); renderSince(); });
+  loadPatternStats();
+});
 
 window.addEventListener('load', ()=>{
   applyLang();
