@@ -41,6 +41,7 @@ MAX_COUNT_ITEMS = 150          # steps in one message
 MAX_COUNT_KEYS = 1_500         # different lines waiting in memory: nobody can fill the table with made-up labels
 MAX_COUNT_PER_IP_HOUR = 600    # (the address is only in memory, for this count)
 COUNT_TYPED = {"news_search", "search_none"}        # what a person typed is never kept in the totals
+MAX_SCREEN_SECONDS = 1800      # v80s: one look at a screen counts at most 30 minutes (a tab left open is not reading)
 IL, ET = ZoneInfo("Asia/Jerusalem"), ZoneInfo("America/New_York")
 
 # the steps the site sends (index.html, track()); anything else is dropped
@@ -95,7 +96,12 @@ def parse(body: bytes, now: datetime = None) -> dict | None:
     if isinstance(d.get("c"), list):
         items = []
         for e in d["c"][:MAX_COUNT_ITEMS]:
-            if isinstance(e, list) and 1 <= len(e) <= 2 and isinstance(e[0], str) and (e[0] in EVENTS or e[0] in COUNT_HE):
+            if isinstance(e, list) and len(e) == 3 and e[0] == "time" and isinstance(e[1], str):     # v80s: seconds on a screen
+                secs = _int(e[2], 0, MAX_SCREEN_SECONDS)
+                if secs >= 2:
+                    items.append(("time", _text(e[1], 60), secs))
+            elif (isinstance(e, list) and 1 <= len(e) <= 2 and isinstance(e[0], str) and e[0] != "time"
+                  and (e[0] in EVENTS or e[0] in COUNT_HE)):
                 label = _text(e[1], 60) if len(e) == 2 and e[0] not in COUNT_TYPED else ""
                 items.append((e[0], label))
         return {"counts": items} if items else None
@@ -107,9 +113,11 @@ def parse(body: bytes, now: datetime = None) -> dict | None:
     ago = _int(d.get("ago"), 0, 12 * 3600)        # seconds since the visit began, by the visitor's own clock differences
     events = []
     for e in d["ev"][:MAX_EVENTS]:
-        if not (isinstance(e, list) and 2 <= len(e) <= 3 and isinstance(e[1], str) and e[1] in EVENTS):
+        if not (isinstance(e, list) and 2 <= len(e) <= 4 and isinstance(e[1], str) and e[1] in EVENTS):
             continue
-        events.append([_int(e[0], 0, 12 * 3600), e[1], _text(e[2], 80) if len(e) == 3 else ""])
+        # v80s: a 4th number = seconds since the visit began, by the clock (the 1st counts only time really looked at)
+        events.append([_int(e[0], 0, 12 * 3600), e[1], _text(e[2], 80) if len(e) >= 3 else "",
+                       _int(e[3], 0, 12 * 3600) if len(e) == 4 else None])
     if not events:
         return None
     return {"v": d["v"], "p": d["p"], "started": now - timedelta(seconds=ago), "seconds": _int(d.get("w"), 0, 12 * 3600),
@@ -129,27 +137,34 @@ class Log:
         self.day, self.new_today = None, 0
         self.ip_hour, self.ip_new = None, Counter()
         self.flushed_at = 0.0
-        self.counts = Counter()        # v72: (day, action, detail) -> times, not written yet
+        self.counts = Counter()        # v72: (day, hour, action, detail) -> times, not written yet
+        self.secs = Counter()          # v80s: the same key -> seconds on the screen (only the "time on a screen" lines)
         self.views_done = False
         self.count_hour, self.count_ip = None, Counter()
         self.written, self.last_write = 0, None      # since the server started
         self.failed = 0                # writes that failed in a row (/api/data-health -> live.visits)
 
     def add_counts(self, items: list, country: str, ip: str, now: datetime) -> bool:
-        """The anonymous totals: every step is added to its own line, and the message is forgotten."""
-        day = now.astimezone(IL).date()
+        """The anonymous totals: every step is added to its own line, and the message is forgotten.
+        v80s (owner, 30.11): a line per HOUR of the day in Israel ("14:00"), so the day can be read in order. Still a total:
+        no id, nothing that links two steps."""
+        local = now.astimezone(IL)
+        day, hour = local.date(), f"{local.hour:02d}:00"
         with self.lock:
             if self.count_hour != (now.date(), now.hour):
                 self.count_hour, self.count_ip = (now.date(), now.hour), Counter()
             if self.count_ip[ip] + len(items) > MAX_COUNT_PER_IP_HOUR:
                 return False
             self.count_ip[ip] += len(items)
-            if any(k == "visit" for k, _ in items) and re.match(r"^[A-Z]{2}$", country or ""):
+            if any(it[0] == "visit" for it in items) and re.match(r"^[A-Z]{2}$", country or ""):
                 items = items + [("country", country)]
-            for kind, label in items:
-                key = (day, *count_words(kind, label))
+            for kind, label, *secs in items:
+                # time on a screen: a line per DAY, no hour (owner, 30.11) — it never says when, or in what order
+                key = (day, "" if kind == "time" else hour, *count_words(kind, label))
                 if key in self.counts or len(self.counts) < MAX_COUNT_KEYS:
                     self.counts[key] += 1
+                    if secs:
+                        self.secs[key] += secs[0]
         return True
 
     def add(self, visit: dict | None, country: str = "", ip: str = "", now: datetime = None, ua: str = "") -> bool:
@@ -207,7 +222,7 @@ class Log:
         with self.lock:
             ids, forget = set(self.changed), set(self.forget)
             rows = [dict(self.waiting[i]) for i in ids if i in self.waiting]
-            counts = dict(self.counts)
+            counts, secs = dict(self.counts), dict(self.secs)
         self.flushed_at = time.time()
         self.failed += 1               # back to 0 below, once it is written
         if not rows and not forget and not counts:
@@ -224,7 +239,7 @@ class Log:
             prune(cur)
             conn.commit()
             if counts:                 # on its own: a problem with the totals never holds up the visits
-                save_counts(cur, counts)
+                save_counts(cur, counts, secs)
                 conn.commit()
             if not self.views_done:    # once per start of the server; a problem here never holds up the writing
                 self.views_done = True
@@ -240,6 +255,8 @@ class Log:
         with self.lock:
             self.counts.subtract(counts)
             self.counts = Counter({k: n for k, n in self.counts.items() if n > 0})
+            self.secs.subtract(secs)
+            self.secs = Counter({k: n for k, n in self.secs.items() if n > 0})
         self.last_write = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self.lock:
             for r in rows:
@@ -294,7 +311,7 @@ TAPS_HE = {"setThemesPeriod": "נושאים חמים: תקופה", "toggleTheme"
            "setWatchMacro": "התראות מאקרו", "setWatchMorning": "תדריך בוקר", "homeGo": "קיצור בדף הבית", "nudgeGo": "הצעה בדף הבית: כן",
            "nudgeOff": "הצעה בדף הבית: לא עכשיו", "endTour": "סגירת הסיור", "openRiskCalc": "מחשבון סיכון"}
 # v72: steps that are only in the totals
-COUNT_HE = {"visit": "כניסה לאתר", "from": "הגיעו מ", "banner": "באנר ההסכמה", "country": "מדינה"}
+COUNT_HE = {"visit": "כניסה לאתר", "from": "הגיעו מ", "banner": "באנר ההסכמה", "country": "מדינה", "time": "זמן במסך"}
 BANNER_HE = {"shown": "הוצג", "yes": "אישרו", "no": "סירבו"}
 DEV_HE = {"phone": "טלפון", "tablet": "טאבלט", "desktop": "מחשב"}
 COUNTRY_HE = {"IL": "ישראל", "US": "ארה״ב", "GB": "בריטניה", "DE": "גרמניה", "FR": "צרפת", "CA": "קנדה", "IN": "הודו",
@@ -335,6 +352,8 @@ def count_words(kind: str, label: str) -> tuple:
         return action, BANNER_HE.get(label, "")
     if kind == "country":
         return action, COUNTRY_HE.get(label, label)
+    if kind == "time":
+        return action, screen_he(label)
     said = event_he(kind, label)
     detail = said[len(action):] if said.startswith(action) else said
     return action, detail.strip().lstrip("=+-@ ")[:80]
@@ -387,7 +406,11 @@ def row(r: dict) -> tuple:
     st = steps(r)
     stocks = _joined([lb[6:] if k == "screen" else lb for k, lb, _ in st
                       if (k == "screen" and lb.startswith("stock/")) or k in ("view_stock", "search_stock")], 300)
-    told = " | ".join(event_he(k, lb) + (f" ({dur(s)})" if s is not None else "") for k, lb, s in st)[:MAX_STEPS_TEXT]
+    # v80s (owner, 30.11): the clock time of each step, "14:03 דף הבית (0:40)" (a step from an older page has none)
+    clocks = [(r["started"] + timedelta(seconds=e[3])).astimezone(IL).strftime("%H:%M ") if len(e) > 3 and e[3] is not None else ""
+              for e in (r.get("ev") or [])]
+    told = " | ".join(at + event_he(k, lb) + (f" ({dur(s)})" if s is not None else "")
+                      for at, (k, lb, s) in zip(clocks, st))[:MAX_STEPS_TEXT]
     out = (r["started"].astimezone(IL).strftime("%Y-%m-%d %H:%M"), r["p"][:6], r.get("n") or 1, place_he(r),
            DEV_HE.get(r.get("dev"), "") + (" (אפליקציה)" if r.get("pwa") else ""), r.get("browser") or "", source_he(r),
            dur(r.get("seconds")), r.get("ld") or None, stocks, told,
@@ -406,8 +429,17 @@ def ensure_tables(cur) -> None:
                    not_found TEXT, errors TEXT, signed_in TEXT, lang TEXT, landing TEXT, started_at TIMESTAMPTZ NOT NULL, seconds INTEGER, n_events INTEGER, visitor_id TEXT NOT NULL,
                    visit_id TEXT PRIMARY KEY)""")
     cur.execute("CREATE INDEX IF NOT EXISTS visits_started_idx ON visits (started_at)")
-    cur.execute("""CREATE TABLE IF NOT EXISTS daily_counts (day DATE NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL,
-                   times INTEGER NOT NULL, PRIMARY KEY (day, action, detail))""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS daily_counts (day DATE NOT NULL, hour TEXT NOT NULL DEFAULT '', action TEXT NOT NULL,
+                   detail TEXT NOT NULL, times INTEGER NOT NULL, PRIMARY KEY (day, hour, action, detail))""")
+    # v80s: the table made before v80s has no hour (its rows keep '' = "not known") and a key without it; changed once
+    cur.execute("ALTER TABLE daily_counts ADD COLUMN IF NOT EXISTS hour TEXT NOT NULL DEFAULT ''")
+    cur.execute("ALTER TABLE daily_counts ADD COLUMN IF NOT EXISTS seconds INTEGER NOT NULL DEFAULT 0")     # v80s: time on a screen
+    cur.execute("""SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                   WHERE conname = 'daily_counts_pkey' AND conrelid = 'daily_counts'::regclass""")
+    key = cur.fetchone()
+    if key and "hour" not in str(key[0]):
+        cur.execute("ALTER TABLE daily_counts DROP CONSTRAINT daily_counts_pkey")
+        cur.execute("ALTER TABLE daily_counts ADD PRIMARY KEY (day, hour, action, detail)")
 
 
 def ensure_views(cur) -> None:
@@ -427,6 +459,12 @@ def ensure_views(cur) -> None:
         SELECT s.stock, count(DISTINCT v.visitor_id) AS people, count(*) AS visits, max(left(v.time_il, 10)) AS last_day
         FROM visits v CROSS JOIN LATERAL unnest(string_to_array(v.stocks, ', ')) AS s(stock)
         WHERE s.stock <> '' GROUP BY s.stock ORDER BY people DESC, visits DESC""")
+    # v80s: how long screens were looked at, by everybody (a line per day and screen; no hour, no person)
+    cur.execute("""CREATE OR REPLACE VIEW screen_time AS
+        SELECT day, detail AS screen, sum(times) AS looks, round(sum(seconds) / 60.0, 1) AS minutes_total,
+               round(sum(seconds)::numeric / NULLIF(sum(times), 0)) AS seconds_average
+        FROM daily_counts WHERE action = 'זמן במסך' GROUP BY day, detail
+        ORDER BY day DESC, sum(seconds) DESC""")
 
 
 def save(cur, r: dict) -> None:
@@ -436,12 +474,14 @@ def save(cur, r: dict) -> None:
                     WHERE visits.visitor_id = EXCLUDED.visitor_id AND visits.n_events <= EXCLUDED.n_events""", row(r))
 
 
-def save_counts(cur, counts: dict) -> None:
-    keys = sorted(counts)
-    cur.execute("""INSERT INTO daily_counts (day, action, detail, times)
-                   SELECT * FROM unnest(%s::date[], %s::text[], %s::text[], %s::int[])
-                   ON CONFLICT (day, action, detail) DO UPDATE SET times = daily_counts.times + EXCLUDED.times""",
-                ([k[0].isoformat() for k in keys], [k[1] for k in keys], [k[2] for k in keys], [counts[k] for k in keys]))
+def save_counts(cur, counts: dict, secs: dict = None) -> None:
+    keys, secs = sorted(counts), secs or {}
+    cur.execute("""INSERT INTO daily_counts (day, hour, action, detail, times, seconds)
+                   SELECT * FROM unnest(%s::date[], %s::text[], %s::text[], %s::text[], %s::int[], %s::int[])
+                   ON CONFLICT (day, hour, action, detail) DO UPDATE SET times = daily_counts.times + EXCLUDED.times,
+                                                                         seconds = daily_counts.seconds + EXCLUDED.seconds""",
+                ([k[0].isoformat() for k in keys], [k[1] for k in keys], [k[2] for k in keys], [k[3] for k in keys],
+                 [counts[k] for k in keys], [secs.get(k, 0) for k in keys]))
 
 
 def prune(cur) -> None:

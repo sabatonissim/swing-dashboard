@@ -104,7 +104,26 @@ def ensure_tables(cur):
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS label_he TEXT;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS label_en TEXT;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS ma_days INTEGER;
+        CREATE TABLE IF NOT EXISTS push_sent (
+            id BIGSERIAL PRIMARY KEY,
+            sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            time_il TEXT,
+            user_id INTEGER NOT NULL,
+            kind TEXT,
+            title TEXT,
+            body TEXT,
+            url TEXT,
+            result TEXT,
+            devices INTEGER,
+            delivered INTEGER,
+            ref TEXT
+        );
+        CREATE INDEX IF NOT EXISTS push_sent_at ON push_sent (sent_at);
     """)
+    # v80s: the owner reads what was sent in Neon, like people_per_day (a view holds no data of its own)
+    cur.execute("""CREATE OR REPLACE VIEW notifications_sent AS
+        SELECT s.time_il, s.kind, u.email AS person, s.title, s.body, s.result, s.delivered, s.devices, s.url, s.ref
+        FROM push_sent s LEFT JOIN users u ON u.id = s.user_id ORDER BY s.sent_at DESC""")
     # v27: a "touch" alert (the price trades AT the level, from either side) — the table made before v27 only allowed
     # above/below; its CHECK is replaced once
     cur.execute("""SELECT pg_get_constraintdef(oid) FROM pg_constraint
@@ -154,18 +173,58 @@ def _send_one(sub: dict, payload: dict) -> str:
     return "retry"
 
 
+KIND_HE = {"sig": "סריקה על מניה במעקב", "earn": "דוח של מניה במעקב", "ins": "בעלי עניין במניה במעקב",
+           "macro": "נתון כלכלי", "morning": "תדריך בוקר", "price": "התראת מחיר / קו", "test": "התראת ניסיון"}
+RESULT_HE = {"ok": "נשלח", "retry": "נכשל זמנית (ינסו שוב)", "error": "נדחה", "gone": "המכשיר כבר לא רשום"}
+SENT_KEEP_DAYS = PUSH_LOG_KEEP_DAYS = 200      # (push_log: the insider sweep goes back 6 months; nothing older comes up again)
+
+
+def kind_of(ref: str) -> str:
+    """"earn-before:KO:2026-11-30" -> "דוח של מניה במעקב"."""
+    head = (ref or "").split(":", 1)[0]
+    return KIND_HE.get(head.split("-", 1)[0], head)
+
+
+def _log_sent(cur, user_id: int, kind: str, ref: str, payload: dict, results: list) -> None:
+    """v80s (owner, 30.11: "we should know which notifications we send"): one row per notification and person, with the text
+    and what happened, read in Neon as the view notifications_sent. Its own savepoint: a problem here never stops a send
+    or the job around it."""
+    if not results:
+        return
+    best = next((r for r in ("ok", "retry", "error", "gone") if r in results), results[0])
+    try:
+        cur.execute("SAVEPOINT push_sent_row")
+        cur.execute("""INSERT INTO push_sent (time_il, user_id, kind, title, body, url, result, devices, delivered, ref)
+                       VALUES (to_char(NOW() AT TIME ZONE 'Asia/Jerusalem', 'YYYY-MM-DD HH24:MI'), %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (user_id, kind or kind_of(ref), str(payload.get("title") or "")[:300], str(payload.get("body") or "")[:1000],
+                     str(payload.get("url") or "")[:300], RESULT_HE.get(best, best), len(results), results.count("ok"), ref or None))
+        cur.execute("RELEASE SAVEPOINT push_sent_row")
+    except Exception as e:  # noqa: BLE001
+        print(f"[push] the log row was not written: {type(e).__name__}: {str(e)[:160]}")
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT push_sent_row")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _send_all(cur, user_id: int, make_payload, only_signals: bool = False, only_macro: bool = False,
-              only_insider: bool = False, only_morning: bool = False) -> tuple:
-    """Sends to every device of one user. Returns (delivered, devices that failed temporarily). The caller commits."""
+              only_insider: bool = False, only_morning: bool = False, ref: str = "", kind: str = "") -> tuple:
+    """Sends to every device of one user. Returns (delivered, devices that failed temporarily). The caller commits.
+    ref / kind = what the row in push_sent says (kind is taken from ref when not given)."""
     cur.execute("""SELECT id, endpoint, p256dh, auth, lang, watch_signals, COALESCE(watch_macro, FALSE),
                           COALESCE(watch_insider, TRUE), COALESCE(watch_morning, FALSE)
                    FROM push_subscriptions WHERE user_id = %s""", (user_id,))
     sent = waiting = 0
+    results, shown = [], None
     for sid, endpoint, p256dh, auth, lang, watch_signals, watch_macro, watch_insider, watch_morning in cur.fetchall():
         if ((only_signals and not watch_signals) or (only_macro and not watch_macro) or (only_insider and not watch_insider)
                 or (only_morning and not watch_morning)):
             continue
-        res = _send_one({"endpoint": endpoint, "p256dh": p256dh, "auth": auth}, make_payload(lang or "he"))
+        payload = make_payload(lang or "he")
+        if shown is None or (lang or "he") == "he":     # the row keeps the Hebrew text when there is one
+            shown = payload
+        res = _send_one({"endpoint": endpoint, "p256dh": p256dh, "auth": auth}, payload)
+        results.append(res)
         if res == "ok":
             sent += 1
             cur.execute("UPDATE push_subscriptions SET last_ok = NOW(), fails = 0 WHERE id = %s", (sid,))
@@ -175,14 +234,15 @@ def _send_all(cur, user_id: int, make_payload, only_signals: bool = False, only_
             waiting += res == "retry"
             cur.execute("UPDATE push_subscriptions SET fails = fails + 1 WHERE id = %s", (sid,))
             cur.execute("DELETE FROM push_subscriptions WHERE id = %s AND fails >= 20", (sid,))
+    _log_sent(cur, user_id, kind, ref, shown or {}, results)
     return sent, waiting
 
 
 def send_to_user(cur, user_id: int, make_payload, only_signals: bool = False, only_macro: bool = False,
-                 only_insider: bool = False, only_morning: bool = False) -> int:
+                 only_insider: bool = False, only_morning: bool = False, kind: str = "") -> int:
     """Sends to every device of one user. make_payload(lang) -> {title, body, url, tag}. Returns the number delivered.
     only_signals / only_macro / only_insider / only_morning = only devices with that switch on. The caller commits."""
-    return _send_all(cur, user_id, make_payload, only_signals, only_macro, only_insider, only_morning)[0]
+    return _send_all(cur, user_id, make_payload, only_signals, only_macro, only_insider, only_morning, kind=kind)[0]
 
 
 def _first_time(cur, user_id: int, ref: str) -> bool:
@@ -202,7 +262,7 @@ last_unsent = 0                # how many notifications the last notify_* call t
 
 def _send_or_release(cur, user_id: int, ref: str, make_payload, **only) -> int:
     global last_unsent
-    sent, waiting = _send_all(cur, user_id, make_payload, **only)
+    sent, waiting = _send_all(cur, user_id, make_payload, ref=ref, **only)
     if not sent and waiting:
         cur.execute("DELETE FROM push_log WHERE user_id = %s AND ref = %s", (user_id, ref))
         last_unsent += 1
@@ -217,13 +277,25 @@ def _push_once(cur, user_id: int, ref: str, make_payload, **only) -> int:
     return _send_or_release(cur, user_id, ref, make_payload, **only)
 
 
-PUSH_LOG_KEEP_DAYS = 200       # the insider sweep goes back 6 months; nothing older can come up again
-
-
 def prune_log(cur) -> int:
     """push_log was never cleaned (review 10.11, D4). Called once per full scan, on the connection that is open anyway."""
     cur.execute("DELETE FROM push_log WHERE sent_at < NOW() - make_interval(days => %s)", (PUSH_LOG_KEEP_DAYS,))
-    return cur.rowcount
+    n = cur.rowcount
+    _prune_sent(cur)
+    return n
+
+
+def _prune_sent(cur) -> None:
+    try:
+        cur.execute("SAVEPOINT push_sent_prune")
+        cur.execute("DELETE FROM push_sent WHERE sent_at < NOW() - make_interval(days => %s)", (SENT_KEEP_DAYS,))
+        cur.execute("RELEASE SAVEPOINT push_sent_prune")
+    except Exception as e:  # noqa: BLE001 — the table is made by the server; before that there is nothing to clean
+        print(f"[push] push_sent not cleaned: {type(e).__name__}")
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT push_sent_prune")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def notify_watchlist_signals(conn, signals: list) -> int:
@@ -810,7 +882,7 @@ def check_price_alerts(conn, prices: dict, bars: dict = None, sessions: dict = N
         # v46: the alert used to be closed before the send. A temporary failure on every device now leaves it open, and
         # the next quick refresh (~20 minutes) tries again. Push not configured / no device = closed as before: the
         # site still shows it as triggered.
-        sent, failed = _send_all(cur, user_id, payload) if ready() else (0, 0)
+        sent, failed = _send_all(cur, user_id, payload, ref=f"price:{aid}", kind=KIND_HE["price"]) if ready() else (0, 0)
         if failed and not sent:
             waiting += 1
             continue

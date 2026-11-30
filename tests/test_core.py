@@ -525,7 +525,7 @@ def test_line_alerts_follow_the_line():
     old_send, old_ready = push_alerts._send_all, push_alerts.ready
     try:
         push_alerts.ready = lambda: True
-        push_alerts._send_all = lambda cur, uid, payload: (sent.append((payload("he"), payload("en"))) or (1, 0))
+        push_alerts._send_all = lambda cur, uid, payload, **kw: (sent.append((payload("he"), payload("en"))) or (1, 0))
         conn = Conn(rows)
         n = push_alerts.check_price_alerts(conn, {"KO": 95.5}, {"KO": above + [(t0 + 2 * five, 95.5, 96.4, five)]}, {"KO": ses})
     finally:
@@ -549,7 +549,7 @@ def test_line_alerts_follow_the_line():
     try:
         push_alerts.MA_DAYS = (5,)
         push_alerts.ready = lambda: True
-        push_alerts._send_all = lambda cur, uid, payload: (sent.append((payload("he"), payload("en"))) or (1, 0))
+        push_alerts._send_all = lambda cur, uid, payload, **kw: (sent.append((payload("he"), payload("en"))) or (1, 0))
         conn = Conn(ma_rows)
         bars27 = [(t0, 98.0, 99.0, five), (t0 + five, 96.5, 98.2, five)]                  # under 100 all day: no touch
         n = push_alerts.check_price_alerts(conn, {"KO": 97.0}, {"KO": bars27}, {"KO": [d for d, _ in closes]}, {"KO": closes})
@@ -712,6 +712,32 @@ def test_push_not_lost_on_temporary_failure():
         assert run("error") == (0, False, 0)
     finally:
         push_alerts._send_one = old
+
+    # v80s: every notification leaves a row in push_sent with its text and what happened, inside its own savepoint
+    cur = Cur()
+    try:
+        push_alerts._send_one = lambda sub, payload: "ok"
+        push_alerts._push_once(cur, 7, "earn-after:KO:2026-11-30", lambda lang: {"title": "KO דיווחה", "body": "EPS 0.71"})
+    finally:
+        push_alerts._send_one = old
+    i = next(n for n, s in enumerate(cur.sql) if s.startswith("INSERT INTO push_sent"))
+    assert cur.sql[i - 1] == "SAVEPOINT push_sent_row" and cur.sql[i + 1] == "RELEASE SAVEPOINT push_sent_row"
+    assert push_alerts.kind_of("earn-after:KO:2026-11-30") == "דוח של מניה במעקב"
+    assert push_alerts.kind_of("morning:2026-11-30") == "תדריך בוקר" and push_alerts.kind_of("sig:KO:x") == "סריקה על מניה במעקב"
+    assert set(push_alerts.RESULT_HE) == {"ok", "retry", "error", "gone"}
+
+    class Broken(Cur):
+        def execute(self, q, params=None):
+            super().execute(q, params)
+            if q.startswith("INSERT INTO push_sent"):
+                raise RuntimeError("no table")
+    cur = Broken()
+    try:
+        push_alerts._send_one = lambda sub, payload: "ok"
+        assert push_alerts._push_once(cur, 7, "sig:KO:2026-11-30", lambda lang: {"title": "t"}) == 1   # still sent
+    finally:
+        push_alerts._send_one = old
+    assert "ROLLBACK TO SAVEPOINT push_sent_row" in cur.sql
 
     # one failed attempt with no answer, then success = delivered, after exactly two attempts
     calls = []
@@ -2802,6 +2828,7 @@ class _VisitCursor:
         if self.fail:
             raise RuntimeError("database down")
         self.sql.append((q, a))
+    def fetchone(self): return None
 
 
 class _VisitConn:
@@ -2843,6 +2870,12 @@ def test_visit_row_is_readable_in_neon():
     assert r["steps"].startswith("דף הבית (0:40) | ראה סריקות | ניתוח NVDA (2:40) | לשונית פונדמנטלס")
     assert r["duration"] == "3:20" and r["source"] == "HYPERLINK(1)"          # an exported table runs nothing
     assert v["p"].startswith(r["visitor"]) and r["visitor_id"] == v["p"]
+    # v80s: the 4th number = seconds by the clock since the visit began (13:59:00 here) -> the time of each step
+    timed = visits.parse(_visit_msg(ev=[[0, "screen", "home", 0], [40, "screen", "stock/NVDA", 330], [41, "chart", "", 331],
+                                        [42, "tap", "x", "bad"]]), now)
+    told = dict(zip(visits.COLUMNS, visits.row(timed)))["steps"]
+    assert told.startswith("13:59 דף הבית (0:40) | 14:04 ניתוח NVDA") and "14:04 השתמש בגרף TradingView" in told, told
+    assert "| 13:59 לחץ על x" in told                                  # a bad number = 0
     long = visits.parse(_visit_msg(ev=[[i, "search_none", f"{i}" + "x" * 50] for i in range(120)]), now)
     assert len(dict(zip(visits.COLUMNS, visits.row(long)))["steps"]) <= visits.MAX_STEPS_TEXT
     cur = _VisitCursor(False)
@@ -2866,7 +2899,8 @@ def test_what_waits_is_written_when_the_server_goes_down(api, monkeypatch):
     assert conn.done and conn.closed and not log.changed
     assert api.app.router.lifespan_context is not None
     made = [q for q, _ in conn.cur.sql if "CREATE OR REPLACE VIEW" in q]
-    assert len(made) == 2 and all(q.count("(") == q.count(")") and q.count(chr(39)) % 2 == 0 for q in made)
+    assert len(made) == 3 and all(q.count("(") == q.count(")") and q.count(chr(39)) % 2 == 0 for q in made)
+    assert chr(39) + visits.COUNT_HE["time"] + chr(39) in made[2]                     # screen_time reads the same words
     for word in ("באנר ההסכמה", "אישרו", "סירבו", "כניסה לאתר"):                # the same words the totals are written with
         assert chr(39) + word + chr(39) in made[0]
         assert word in set(visits.COUNT_HE.values()) | set(visits.BANNER_HE.values())
@@ -2883,7 +2917,7 @@ def test_anonymous_totals_know_nothing_about_a_person():
     want = {("כניסה לאתר", "טלפון"): 1, ("הגיעו מ", "google.com"): 1, ("מסך", "ניתוח NVDA"): 2, ("מסך", "דף הבית"): 1,
             ("חיפש ולא מצא", ""): 1, ("חיפש בחדשות", ""): 1, ("לחץ על", "גרף מדד QQQ"): 1, ("באנר ההסכמה", "סירבו"): 1,
             ("גלל", "עד הסוף"): 1, ("יצא לקישור", "cmd.com"): 1, ("מדינה", "ישראל"): 1}
-    assert dict(log.counts) == {(day, *k): n for k, n in want.items()}
+    assert dict(log.counts) == {(day, "00:00", *k): n for k, n in want.items()}     # 00:30 in Israel -> "00:00"
     assert not log.waiting and not log.changed                       # nothing of a visit is kept
     bad = _VisitConn(fail=True)
     with pytest.raises(RuntimeError):
@@ -2893,7 +2927,22 @@ def test_anonymous_totals_know_nothing_about_a_person():
     log.flush(lambda: good)
     assert not log.counts                                            # ...and a good one is not counted twice
     q, a = next(x for x in good.cur.sql if "INSERT INTO daily_counts" in x[0])
-    assert q.count("%s") == len(a) == 4 and sum(a[3]) == 12 and len(set(zip(*a[:3]))) == len(a[0])
+    assert q.count("%s") == len(a) == 6 and sum(a[4]) == 12 and len(set(zip(*a[:4]))) == len(a[0]) and set(a[1]) == {"00:00"}
+    assert set(a[5]) == {0}                                          # no time on a screen was sent
+    # v80s: seconds on a screen = a line per day WITHOUT an hour; a look is at most 30 minutes; a bad number is dropped
+    t = visits.Log()
+    t.add(msg([["time", "stock/NVDA", 90], ["time", "stock/NVDA", 99999], ["time", "home", "x"], ["time", "home"], ["time", "home", 1]]), "", "2", now)
+    t.add(msg([["time", "stock/NVDA", 30]]), "", "2", now + _vdt.timedelta(hours=14))
+    key = (day, "", "זמן במסך", "ניתוח NVDA")
+    assert dict(t.counts) == {key: 3} and dict(t.secs) == {key: 90 + 1800 + 30}
+    good = _VisitConn()
+    t.flush(lambda: good)
+    q, a = next(x for x in good.cur.sql if "INSERT INTO daily_counts" in x[0])
+    assert a[5] == [1920] and "seconds = daily_counts.seconds + EXCLUDED.seconds" in q and not t.secs and not t.counts
+    later = visits.Log()                                             # v80s: another hour of the same day = its own line
+    later.add(msg([["screen", "home"]]), "", "1", now)
+    later.add(msg([["screen", "home"]]), "", "1", now + _vdt.timedelta(hours=14))
+    assert sorted(k[1] for k in later.counts) == ["00:00", "14:00"] and len({k[0] for k in later.counts}) == 1
     for i in range(50):
         log.add(msg([["tap", f"made_up_{i}_{j}"] for j in range(100)]), "US", f"10.0.0.{i}", now)
     assert len(log.counts) <= visits.MAX_COUNT_KEYS

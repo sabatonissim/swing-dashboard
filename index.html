@@ -8554,9 +8554,27 @@ var visitLog = (function(){
     try { if(navigator.sendBeacon && navigator.sendBeacon(`${API_BASE}/api/track`, msg)) return; } catch(e){}
     try { fetch(`${API_BASE}/api/track`, {method: 'POST', mode: 'no-cors', keepalive: true, body: msg}).catch(() => {}); } catch(e){}
   }
+  // v80s (owner, 30.11: "how long people look at each thing"): the time a screen was really looked at (tab visible, someone
+  // touched the page in the last minute), sent when the screen changes or the tab is left: ['time', screen, seconds]. In the
+  // totals it is a line per day without an hour, so it never tells when, or in what order.
+  let anonSince = 0, anonSecs = 0;
+  function anonTick(){
+    const now = Date.now();
+    if(anonOn && anonSince && !document.hidden && now - lastInput < 60000) anonSecs += Math.min(now - anonSince, 15000) / 1000;
+    anonSince = now;
+  }
+  function countTime(){
+    anonTick();
+    const secs = Math.min(1800, Math.round(anonSecs));
+    anonSecs = 0;
+    if(!anonOn || window.__noCount || anonScreen == null || secs < 2 || anonSent >= 300) return;
+    anonSent++;
+    anonBox.push(['time', anonScreen, secs]);
+  }
   function countStart(){
     if(anonOn || window.__noCount) return;
     anonOn = true;
+    anonSince = Date.now();
     count('visit', device());
     count('from', source());
     screenNow();
@@ -8575,13 +8593,13 @@ var visitLog = (function(){
     if(prev && prev[1] === kind && (prev[2] || '') === label) return;
     if(st.ev.length >= MAX_STEPS || (st.chars || 0) > MAX_TEXT) return;
     st.chars = (st.chars || 0) + label.length;
-    st.ev.push(label ? [Math.round(st.w), kind, label] : [Math.round(st.w), kind]);
+    st.ev.push([Math.round(st.w), kind, label, Math.round((now - st.began) / 1000)]);    // v80s: + seconds since the visit began = the clock time in Neon
     dirty = true;
     save();
   }
   function screenNow(){
     const label = _routePath().replace(/^\//, '') || 'home';
-    if(anonOn && anonScreen !== label){ anonScreen = label; deep = 0; chartUsed = false; count('screen', label); }
+    if(anonOn && anonScreen !== label){ countTime(); anonScreen = label; deep = 0; chartUsed = false; count('screen', label); }
     if(!started) return;
     if(add.screen === label) return;
     add.screen = label;
@@ -8627,11 +8645,11 @@ var visitLog = (function(){
     for(const k in parts){ const el = document.querySelector(parts[k]); if(el){ el.__part = k; io.observe(el); } }
   }
   ['pointerdown', 'keydown', 'scroll', 'pointermove', 'touchstart'].forEach(e =>
-    window.addEventListener(e, () => { const now = Date.now(); if(now - lastInput > 1000){ tick(); lastInput = now; } }, {passive: true, capture: true}));
-  setInterval(() => { tick(); if(st && st.w - (st.sent || 0) >= 30){ st.sent = st.w; dirty = true; } }, 10000);
+    window.addEventListener(e, () => { const now = Date.now(); if(now - lastInput > 1000){ tick(); anonTick(); lastInput = now; } }, {passive: true, capture: true}));
+  setInterval(() => { tick(); anonTick(); if(st && st.w - (st.sent || 0) >= 30){ st.sent = st.w; dirty = true; } }, 10000);
   setInterval(() => { if(!document.hidden){ send(); sendCounts(); } }, 60000);
-  document.addEventListener('visibilitychange', () => { tick(); if(document.hidden){ if(st && started) dirty = true; send(); sendCounts(); } });
-  window.addEventListener('pagehide', () => { if(st && started) dirty = true; send(); sendCounts(); });
+  document.addEventListener('visibilitychange', () => { tick(); if(document.hidden){ countTime(); if(st && started) dirty = true; send(); sendCounts(); } else anonTick(); });
+  window.addEventListener('pagehide', () => { countTime(); if(st && started) dirty = true; send(); sendCounts(); });
   // what went wrong in front of the visitor (our own code only; at most 5 a visit)
   let errors = 0;
   function fail(text){ if(!/ResizeObserver|^Script error/.test(text) && errors++ < 5) add('error', text); }

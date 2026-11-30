@@ -822,7 +822,11 @@ def auth_export(user_id: int = Depends(current_user_id)):
         cur.execute("""SELECT ticker, side, opened_on, entry_price, shares, stop, target, setup, note, closed_on,
                               exit_price, fees, created_at FROM trades WHERE user_id = %s ORDER BY opened_on, id""", (user_id,))
         trades = [dict(r) for r in cur.fetchall()]                                       # v24
+        cur.execute("""SELECT sent_at, kind, title, body, result FROM push_sent WHERE user_id = %s
+                       ORDER BY sent_at DESC LIMIT 500""", (user_id,))
+        sent = [dict(r) for r in cur.fetchall()]                                         # v80s
     return {"user": dict(u), "watchlist": wl, "price_alerts": alerts, "notification_devices": devices, "trades": trades,
+            "notifications_sent": sent,
             "note": "Anonymous usage statistics are currently not linked to your account and are not included."}
 
 
@@ -831,7 +835,7 @@ def auth_delete_me(user_id: int = Depends(current_user_id)):
     """Permanently delete the account and its personal data (privacy: right to erasure)."""
     with db_cursor() as (conn, cur):
         cur.execute("DELETE FROM watchlist WHERE user_id = %s", (user_id,))
-        for table in ("push_subscriptions", "price_alerts", "push_log", "trades"):   # v19 alerts, v24 trades (fixed names)
+        for table in ("push_subscriptions", "price_alerts", "push_log", "push_sent", "trades"):   # v19 alerts, v24 trades, v80s (fixed names)
             cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
         cur.execute("DELETE FROM users WHERE id = %s", (user_id,))
         conn.commit()
@@ -6006,7 +6010,7 @@ def push_test(user_id: int = Depends(current_user_id)):
                 if lang == "en" else
                 {"title": "Swing Desk", "body": "ההתראות פועלות במכשיר הזה.", "url": "/", "tag": "test"})
     with db_cursor() as (conn, cur):
-        sent = push_alerts.send_to_user(cur, user_id, payload)
+        sent = push_alerts.send_to_user(cur, user_id, payload, kind=push_alerts.KIND_HE["test"])
         conn.commit()
     return {"sent": sent}
 
