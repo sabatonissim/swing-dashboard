@@ -5424,12 +5424,14 @@ function _earnDetailHtml(it, todayStr){
   if(f && f.has_fundamentals){
     const n = Array.isArray(f.eps_labels) ? f.eps_labels.length : 0;
     const hist = [];
-    for(let i = Math.max(0, n - 4); i < n; i++){
-      if(f.eps_actual?.[i] == null) continue;
+    // v80o: the list can end with the next report (an estimate, no actual yet) — the last four REPORTED quarters
+    const done = [];
+    for(let i = 0; i < n; i++) if(f.eps_actual?.[i] != null) done.push(i);
+    for(const i of done.slice(-4)){
       hist.push(`<div><div class="q">${escH(f.eps_labels[i])}</div><div class="mono" style="font-size:12.5px;font-weight:600">${_earnUsd(f.eps_actual[i])}</div>${f.eps_surprise_pct?.[i] != null ? _earnSurpriseChip(f.eps_surprise_pct[i]) : ''}</div>`);
     }
     if(hist.length){
-      const withEst = f.eps_surprise_pct ? f.eps_surprise_pct.slice(-4).filter(v => v != null) : [];
+      const withEst = f.eps_surprise_pct ? done.slice(-4).map(i => f.eps_surprise_pct[i]).filter(v => v != null) : [];
       const beats = withEst.filter(v => v > 0).length;
       const summary = withEst.length ? `<div class="earn-note">${en ? `Above the estimate in ${beats} of the last ${withEst.length} quarters.` : `מעל הצפי ב-${beats} מתוך ${withEst.length} הרבעונים האחרונים.`}</div>` : '';
       out.push(`<div class="earn-dsec"><div class="earn-dsec-t">${en ? 'EPS — last quarters vs estimate' : 'EPS ברבעונים האחרונים מול הצפי'}</div><div class="earn-hist">${hist.join('')}</div>${summary}</div>`);
@@ -6722,6 +6724,29 @@ function fundLineOptions(valueFormatter){
 // (very wide) canvas coordinate space, so in a horizontally-scrolling +
 // RTL layout it ends up positioned off-screen until scrolled to just the
 // right spot. This is always visible regardless of scroll position.
+// v80o: estimates in the existing charts (fundamentals.py: estimates_ahead, revenue_estimates, forward_pe_hist)
+var FUND_EST_COLOR = '#f0a020', FUND_FWD_PE_COLOR = '#9b7bea';   // var: a stored copy can be drawn before this line ran
+function fundMonthLabel(iso){       // the same "Dec 2026" as the Python labels (strftime "%b %Y")
+  return new Date(iso + 'T00:00:00Z').toLocaleString('en-US', {month:'short', year:'numeric', timeZone:'UTC'});
+}
+function fundRevAhead(data){ return (data.estimates_ahead || []).filter(x => x && x.revenue > 0 && x.end); }
+function fundVsPct(actual, est){
+  const p = (actual - est) / est * 100;
+  return `${p >= 0 ? '+' : '−'}${Math.abs(p).toFixed(1)}%`;
+}
+function fundEstMarks(est){         // a short line across each bar of the first dataset, at what was expected
+  return {id:'fundEstMarks', afterDatasetsDraw(chart){
+    const meta = chart.getDatasetMeta(0), y = chart.scales.y, c = chart.ctx;
+    c.save(); c.strokeStyle = FUND_EST_COLOR; c.lineWidth = 2.5;
+    (est || []).forEach((v, i) => {
+      const bar = meta.data[i];
+      if(v == null || !bar) return;
+      const py = y.getPixelForValue(v), w = (bar.width || 10) / 2 + 3;
+      c.beginPath(); c.moveTo(bar.x - w, py); c.lineTo(bar.x + w, py); c.stroke();
+    });
+    c.restore();
+  }};
+}
 function fundLegendHtml(items){
   return `<div class="fund-legend">${items.map(it=>
     `<span class="fund-legend-item"><span class="fund-legend-dot" style="background:${it.color}"></span>${it.label}</span>`
@@ -7537,6 +7562,8 @@ function renderFundamentals(data, containerId){
     {color:'#5b8def', label:t?'Revenue':'הכנסות'},
     {color:'#3ecf7e', label:t?'Net Income':'רווח נקי'},
     {color:'#e8a33d', label:'FCF'},
+    ...((data.revenue_estimates||[]).some(v=>v!=null) ? [{color:FUND_EST_COLOR, label:t?'Expected before the report':'הצפי לפני הדוח'}] : []),
+    ...(fundRevAhead(data).length ? [{color:'rgba(91,141,239,.35)', label:t?'Estimate, coming quarters':'צפי לרבעונים הבאים'}] : []),
   ])}
   ${(data.revenue_ltm!=null || data.net_income_ltm!=null || data.fcf_ltm!=null) ? `
     <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--text-dim);margin-bottom:6px;">
@@ -7603,13 +7630,18 @@ function renderFundamentals(data, containerId){
     // reported diluted EPS trend (from SEC filings) rather than nothing.
     html += `<div class="${fundCardClass(data.diluted_eps_labels.length)}"><div class="fund-card-title">${t?'Diluted EPS (reported)':'EPS מדולל (מדווח)'}${fundInfoIcon('eps_actual')}</div>${fundChartCanvas('chart-eps-actual-only')}</div>`;
   }
-  if(data.pe_band){
+  const fwd = data.forward_pe_hist && (data.forward_pe_hist.dates||[]).length ? data.forward_pe_hist : null;
+  if(data.pe_band || fwd){
     html += `<div class="fund-card fund-wide"><div class="fund-card-title">${t?'P/E History (vs mean ±1 std)':'מכפיל P/E היסטורי (מול ממוצע ±סטיית תקן)'}${fundInfoIcon('pe_band')}</div>${fundLegendHtml([
-      {color:'#e8a33d', label:'P/E'},
-      {color:'#8a93a3', label:t?'Mean':'ממוצע'},
-      {color:'rgba(239,91,91,.8)', label:'+1σ'},
-      {color:'rgba(62,207,126,.8)', label:'-1σ'},
-    ])}${fundChartCanvas('chart-pe')}</div>`;
+      ...(data.pe_band ? [{color:'#e8a33d', label:t?'P/E (LTM)':'P/E לפי הרווח שהיה (LTM)'}] : []),
+      ...(fwd ? [{color:FUND_FWD_PE_COLOR, label:t?'P/E (NTM, forward)':'P/E לפי הרווח הצפוי (NTM)'}] : []),
+      ...(data.pe_band ? [
+        {color:'#8a93a3', label:t?'Mean':'ממוצע'},
+        {color:'rgba(239,91,91,.8)', label:'+1σ'},
+        {color:'rgba(62,207,126,.8)', label:'-1σ'}] : []),
+    ])}${fundChartCanvas('chart-pe')}${fwd ? `<div style="font-size:10px;color:var(--text-dim);margin-top:4px;">${t
+      ? `The forward line starts on ${fwd.dates[0]}: the analysts' past estimates are kept from November 2026 (with 90 days before it), so it grows every day.`
+      : `הקו של הרווח הצפוי מתחיל ב-${fwd.dates[0].split('-').reverse().join('.')}: הצפי של האנליסטים נשמר מנובמבר 2026 (עם 90 יום לפני כן), ולכן הקו מתארך כל יום.`}</div>` : ''}</div>`;
   }
   html += `</div>`;
 
@@ -7643,15 +7675,31 @@ function renderFundamentals(data, containerId){
 
   const revCtx = fundCanvas('chart-rev-ni-fcf');
   if(revCtx){
-    revCtx.width = fundCanvasWidth(revCtx, n); revCtx.height = 150;
+    // v80o: like Koyfin — the coming quarters' consensus as light bars after the reported ones, and what was expected
+    // before each report as a mark on its bar
+    const ahead = fundRevAhead(data), est = data.revenue_estimates || [];
+    const labels = data.income_labels.concat(ahead.map(x=>fundMonthLabel(x.end)));
+    const pad = arr => (arr||[]).concat(ahead.map(()=>null));
+    const revVals = (data.revenue||[]).concat(ahead.map(x=>x.revenue));
+    const opts = fundBarOptions(fmtCompactMoney);
+    opts.plugins.tooltip = { callbacks:{ label:(ctx)=>{
+      const i = ctx.dataIndex, v = fmtCompactMoney(ctx.parsed.y);
+      if(ctx.datasetIndex !== 0) return `${ctx.dataset.label}: ${v}`;
+      if(i >= n) return `${t?'Analysts\' estimate':'צפי האנליסטים'}: ${v}`;
+      const e = est[i];
+      return `${ctx.dataset.label}: ${v}` + (e ? ` · ${t?'expected':'צפי'} ${fmtCompactMoney(e)} (${fundVsPct(ctx.parsed.y, e)})` : '');
+    } } };
+    revCtx.width = fundCanvasWidth(revCtx, labels.length); revCtx.height = 150;
     safeChart(revCtx, {
       type:'bar',
-      data:{ labels:data.income_labels, datasets:[
-        {label:t?'Revenue':'הכנסות', data:data.revenue, backgroundColor:'#5b8def'},
-        {label:t?'Net Income':'רווח נקי', data:data.net_income, backgroundColor:'#3ecf7e'},
-        {label:'FCF', data:data.fcf, backgroundColor:'#e8a33d'},
+      data:{ labels, datasets:[
+        {label:t?'Revenue':'הכנסות', data:revVals, backgroundColor:revVals.map((_,i)=>i<n?'#5b8def':'rgba(91,141,239,.22)'),
+         borderColor:'#5b8def', borderWidth:revVals.map((_,i)=>i<n?0:1.2)},
+        {label:t?'Net Income':'רווח נקי', data:pad(data.net_income), backgroundColor:'#3ecf7e'},
+        {label:'FCF', data:pad(data.fcf), backgroundColor:'#e8a33d'},
       ]},
-      options: fundBarOptions(fmtCompactMoney)
+      options: opts,
+      plugins: [fundEstMarks(est)]
     });
     scrollFundChartToEnd(revCtx);
   }
@@ -7711,17 +7759,22 @@ function renderFundamentals(data, containerId){
   }
 
   const peCtx = fundCanvas('chart-pe');
-  if(peCtx && data.pe_band){
+  if(peCtx && (data.pe_band || fwd)){
     const pb = data.pe_band;
-    peCtx.width = Math.max(pb.dates.length * 4, 280); peCtx.height = 150;
+    // v80o: both lines on one weekly axis (fundamentals.py builds both from the same weeks)
+    const dates = Array.from(new Set([...(pb ? pb.dates : []), ...(fwd ? fwd.dates : [])])).sort();
+    const at = (src) => { const m = new Map(src.dates.map((d, i) => [d, src.values[i]])); return dates.map(d => m.has(d) ? m.get(d) : null); };
+    const sets = [];
+    if(pb) sets.push(
+      {label:t?'P/E (LTM)':'P/E (LTM)', data:at(pb), borderColor:'#e8a33d', borderWidth:1.5, pointRadius:0, tension:.1, spanGaps:true},
+      {label:t?'Mean':'ממוצע', data:dates.map(()=>pb.mean), borderColor:'#8a93a3', borderDash:[4,4], borderWidth:1, pointRadius:0},
+      {label:'+1σ', data:dates.map(()=>pb.std1_upper), borderColor:'rgba(239,91,91,.6)', borderDash:[2,3], borderWidth:1, pointRadius:0},
+      {label:'-1σ', data:dates.map(()=>pb.std1_lower), borderColor:'rgba(62,207,126,.6)', borderDash:[2,3], borderWidth:1, pointRadius:0});
+    if(fwd) sets.push({label:t?'P/E (NTM)':'P/E צפוי (NTM)', data:at(fwd), borderColor:FUND_FWD_PE_COLOR, borderWidth:2, pointRadius:0, tension:.1});
+    peCtx.width = Math.max(dates.length * 4, 280); peCtx.height = 150;
     safeChart(peCtx, {
       type:'line',
-      data:{ labels:pb.dates, datasets:[
-        {label:'P/E', data:pb.values, borderColor:'#e8a33d', borderWidth:1.5, pointRadius:0, tension:.1},
-        {label:t?'Mean':'ממוצע', data:pb.dates.map(()=>pb.mean), borderColor:'#8a93a3', borderDash:[4,4], borderWidth:1, pointRadius:0},
-        {label:'+1σ', data:pb.dates.map(()=>pb.std1_upper), borderColor:'rgba(239,91,91,.6)', borderDash:[2,3], borderWidth:1, pointRadius:0},
-        {label:'-1σ', data:pb.dates.map(()=>pb.std1_lower), borderColor:'rgba(62,207,126,.6)', borderDash:[2,3], borderWidth:1, pointRadius:0},
-      ]},
+      data:{ labels:dates, datasets:sets },
       options: fundLineOptions(v=>v.toFixed(1))
     });
     scrollFundChartToEnd(peCtx);

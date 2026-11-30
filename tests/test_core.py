@@ -3635,6 +3635,62 @@ def test_v80o_history_tables_are_never_trimmed_by_the_calendar():
                                                  "revenue_estimate", "revenue_actual", "revenue_period_end"}
 
 
+def test_v80o_estimates_in_the_existing_charts():
+    import fundamentals as f
+    from datetime import date
+    # the next report stays (an estimate bar), only one, and not one that is already past without a figure
+    idx = pd.to_datetime(["2026-04-30 20:30", "2026-07-30 20:30", "2026-11-02 21:30", "2027-01-29 21:30", "2027-04-30 20:30"], utc=True)
+    ed = pd.DataFrame({"EPS Estimate": [1.9, 1.88, 1.98, 2.9, 2.1], "Reported EPS": [2.01, 1.91, 2.05, np.nan, np.nan],
+                       "Surprise(%)": [4.7, 1.6, 3.5, np.nan, np.nan]}, index=idx[::-1].sort_values())
+    rows = f.analyst_eps_rows(ed, pd.Timestamp("2026-11-29", tz="UTC"))
+    assert len(rows) == 4 and pd.isna(rows["Reported EPS"].iloc[-1]) and rows["EPS Estimate"].iloc[-1] == 2.9
+    assert len(f.analyst_eps_rows(ed, pd.Timestamp("2027-02-15", tz="UTC"))) == 4      # 29.1 passed with no figure: left out
+
+    js = {"quoteSummary": {"result": [{"earningsTrend": {"trend": [
+        {"period": "0q", "endDate": "2026-12-31", "earningsEstimate": {"avg": {"raw": 2.91173}, "earningsCurrency": "USD"},
+         "revenueEstimate": {"avg": {"raw": 156429989490}, "revenueCurrency": "USD"}},
+        {"period": "+1q", "endDate": "2027-03-31", "earningsEstimate": {"avg": {"raw": 2.15}},
+         "revenueEstimate": {"avg": {"raw": 5e11}, "revenueCurrency": "TWD"}},
+        {"period": "0y", "endDate": "2027-09-30", "earningsEstimate": {"avg": {"raw": 9.1}}}]}}]}}
+    ahead = f.estimates_ahead_from_json(js)
+    assert ahead == [{"period": "0q", "end": "2026-12-31", "revenue": 156429989490.0, "eps": 2.9117},
+                     {"period": "+1q", "end": "2027-03-31", "revenue": None, "eps": 2.15}]     # another currency = no revenue
+    assert f.estimates_ahead_from_json({"quoteSummary": {"result": None}}) == []
+    assert [x["period"] for x in f.ahead_after(ahead, "2026-09-27")] == ["0q", "+1q"]
+    assert [x["period"] for x in f.ahead_after(ahead, "2026-12-27")] == ["+1q"]     # Yahoo had not rolled 0q yet
+
+    # KO on 26.10.2026 (the forward P/E of apply_stock_estimates): 66 days left -> 0.18*3.31 + 0.82*3.53
+    assert abs(f.ntm_eps(3.31, 3.53, date(2026, 12, 31), date(2026, 10, 26)) - 3.4902) < 0.001
+    assert f.ntm_eps(None, 3.5, None, date(2026, 10, 26)) == 3.5 and f.ntm_eps(None, None, None, date(2026, 10, 26)) is None
+
+    weekly = {"dates": ["2026-08-24", "2026-08-31", "2026-09-07", "2026-10-26", "2026-11-23"], "close": [90.0, 91.0, 92.0, 100.0, 50.0]}
+    est = [(date(2026, 9, 1), 4.0, 4.0, date(2026, 12, 31), "trend"),
+           (date(2026, 10, 27), 4.0, 5.0, date(2026, 12, 31), "daily"),
+           (date(2026, 11, 24), 2.0, 2.5, date(2026, 12, 31), "daily")]
+    s = f.forward_pe_series(weekly, est, [("2026-11-20", 2.0)])
+    # no estimate before the week of 31.8; 7.9 week uses 1.9; 26.10 week the 27.10 row, split 2:1 on 20.11 halves it
+    assert s["dates"] == ["2026-08-31", "2026-09-07", "2026-10-26", "2026-11-23"]
+    assert s["values"][:2] == [22.75, 23.0]
+    assert abs(s["values"][2] - round(100 / (f.ntm_eps(4.0, 5.0, date(2026, 12, 31), date(2026, 10, 27)) / 2), 2)) < 0.01
+    assert s["values"][3] == round(50 / f.ntm_eps(2.0, 2.5, date(2026, 12, 31), date(2026, 11, 24)), 2)
+    assert f.forward_pe_series(weekly, [(date(2026, 9, 1), -1.0, -1.0, None, "trend")], []) is None    # a loss: no line
+    assert f.forward_pe_series(None, est, []) is None
+
+    dates = ["2026-03-28", "2026-06-27", "2026-09-27"]
+    rows = [(date(2026, 7, 30), 89.5e9, date(2026, 6, 27)),       # AAPL-like: the quarter that ended before the report
+            (date(2026, 10, 30), 1.0e9, None),                    # another quarter / currency: far from what came out
+            (date(2025, 1, 30), 120e9, None)]                     # before the first quarter shown
+    assert f.revenue_estimates_for(dates, [95e9, 94e9, 102e9], rows) == [None, 89.5e9, None]
+
+    d = {"has_fundamentals": True, "_income_dates": dates, "_weekly": weekly, "_splits": []}
+    f.finalize(d)
+    assert not any(k.startswith("_") for k in d)                  # never stored, never sent
+    new, old = {"has_fundamentals": True, "_income_dates": dates}, {"has_fundamentals": True, "estimates_ahead": ahead}
+    f.carry_over_extras(new, old)
+    assert [x["period"] for x in new["estimates_ahead"]] == ["0q", "+1q"]
+    assert "estimates_ahead" in f._CARRIED_KEYS
+
+
 def test_v80o_health_history_line():
     import data_health as dh
     from datetime import date

@@ -32,7 +32,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import contextmanager
-from datetime import date, datetime as dt, timezone
+from datetime import date, datetime as dt, timedelta, timezone
 from typing import Callable, List, Optional
 
 import pandas as pd
@@ -289,12 +289,60 @@ def last_price(ticker: str) -> Optional[float]:
 ANALYST_EPS_ROWS = 24
 
 
+def analyst_eps_rows(ed, now):
+    """v80o: the reported quarters, plus the next report that has an estimate (drawn as an estimate bar only)."""
+    ed = ed.sort_index()
+    idx = ed.index if getattr(ed.index, "tz", None) is not None else ed.index.tz_localize("UTC")
+    done = ed["Reported EPS"].notna()
+    ahead = ed[(~done) & ed["EPS Estimate"].notna() & (idx > now)].head(1)
+    return pd.concat([ed[done], ahead]).sort_index()
+
+
+# v80o: the analysts' consensus for the coming quarters (Koyfin draws them after the reported bars). Yahoo's earningsTrend
+# (the same request as .info: from Render often blocked — the stored copy keeps the last one, carry_over_extras).
+def estimates_ahead_from_json(js) -> list:
+    """[{"period": "0q"/"+1q", "end": "YYYY-MM-DD", "revenue": float|None, "eps": float|None}] — USD only."""
+    try:
+        trend = js["quoteSummary"]["result"][0]["earningsTrend"]["trend"]
+    except (KeyError, IndexError, TypeError):
+        return []
+    out = []
+    for item in trend or []:
+        if item.get("period") not in ("0q", "+1q") or not item.get("endDate"):
+            continue
+        rev, eps = item.get("revenueEstimate") or {}, item.get("earningsEstimate") or {}
+        r = (rev.get("avg") or {}).get("raw") if rev.get("revenueCurrency", "USD") == "USD" else None
+        e = (eps.get("avg") or {}).get("raw") if eps.get("earningsCurrency", "USD") == "USD" else None
+        if r is None and e is None:
+            continue
+        out.append({"period": item["period"], "end": str(item["endDate"])[:10],
+                    "revenue": round(float(r), 2) if r else None, "eps": round(float(e), 4) if e is not None else None})
+    return out
+
+
+AHEAD_MIN_DAYS_AFTER_LAST = 45   # Yahoo's "0q" ends 31.12 for a quarter SEC dates 27.12: the same quarter, not the next
+
+
+def ahead_after(ahead: list, last_quarter_end: Optional[str]) -> list:
+    """Only quarters after the last reported one (Yahoo rolls 0q a day or two after the report)."""
+    if not last_quarter_end:
+        return list(ahead)
+    last = date.fromisoformat(last_quarter_end)
+    return [x for x in ahead if (date.fromisoformat(x["end"]) - last).days >= AHEAD_MIN_DAYS_AFTER_LAST]
+
+
+def _estimates_ahead(ticker: str) -> list:
+    from yfinance.data import YfData
+    return estimates_ahead_from_json(YfData().get_raw_json(
+        f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{ticker}", params={"modules": "earningsTrend", "symbol": ticker}))
+
+
 def _analyst_eps(ticker: str):
     """(labels, actual, estimate, surprise %) from Yahoo's earnings dates — SEC has no estimates."""
     labels, actual, estimate, surprise = [], [], [], []
     ed = yf.Ticker(ticker).get_earnings_dates(limit=ANALYST_EPS_ROWS)
     if ed is not None and not ed.empty:
-        ed = ed.dropna(subset=["Reported EPS"]).sort_index()
+        ed = analyst_eps_rows(ed, pd.Timestamp.now(tz="UTC"))
         for idx, row in ed.iterrows():
             labels.append(idx.strftime("%b %Y"))
             actual.append(round(float(row.get("Reported EPS")), 2) if pd.notna(row.get("Reported EPS")) else None)
@@ -365,6 +413,113 @@ def compute_pe_band_sec(ticker: str, dates_sorted: List[str], diluted_eps: List[
     except Exception as e:
         print(f"[warn] P/E band calc failed for {ticker}: {e}")
         return None
+
+# ------------------------------------------------------------------ v80o: history of estimates (pipeline_a_scanner stores it)
+FORWARD_PE_WEEKS = 110           # estimate_history starts 11.2026 (with 90 days from Yahoo's EPS trend) and grows
+FORWARD_EST_MAX_AGE_DAYS = 35    # the trend points are 7/30/60/90 days apart: an estimate holds until the next one
+REPORT_MAX_DAYS_AFTER_QUARTER = 100
+
+
+def weekly_closes(hist, weeks: int):
+    """{"dates": [...], "close": [...]} by week, exactly like the P/E band (so the two lines share their dates)."""
+    if hist is None or getattr(hist, "empty", True):
+        return None
+    close = hist["Close"].dropna()
+    if getattr(close.index, "tz", None) is not None:
+        close.index = close.index.tz_localize(None)
+    weekly = close.resample("W-MON", label="left", closed="left").last().dropna().tail(weeks)
+    return {"dates": [d.strftime("%Y-%m-%d") for d in weekly.index], "close": [round(float(v), 4) for v in weekly.values]}
+
+
+def ntm_eps(eps_cur, eps_next, fy_end, day: date) -> Optional[float]:
+    """f = days left in the current fiscal year / 365; NTM = f * EPS(current FY) + (1 - f) * EPS(next FY)."""
+    if eps_next is None and eps_cur is None:
+        return None
+    if eps_next is None:
+        return float(eps_cur)
+    if eps_cur is None:
+        return float(eps_next)
+    f = min(max((fy_end - day).days, 0), 365) / 365.0 if fy_end else 0.0
+    return f * float(eps_cur) + (1 - f) * float(eps_next)
+
+
+def forward_pe_series(weekly: Optional[dict], est_rows: list, splits: list) -> Optional[dict]:
+    """Forward (NTM) P/E per week: the week's close / the newest stored estimate of that week (estimate_history rows
+    (day, eps_cur_fy, eps_next_fy, fy_end, source), oldest first). A stored daily figure is per the share of its day: a
+    split after it divides it (prices are split-adjusted). Loss or above PE_NM_ABOVE = no point."""
+    if not weekly or not est_rows:
+        return None
+    dates, values = [], []
+    j = -1
+    for d, c in zip(weekly["dates"], weekly["close"]):
+        end = date.fromisoformat(d) + timedelta(days=6)
+        while j + 1 < len(est_rows) and est_rows[j + 1][0] <= end:
+            j += 1
+        if j < 0 or (end - est_rows[j][0]).days > FORWARD_EST_MAX_AGE_DAYS + 6:
+            if values:
+                dates.append(d)
+                values.append(None)
+            continue
+        day, cur, nxt, fy_end, source = est_rows[j]
+        eps = ntm_eps(cur, nxt, fy_end, day)
+        if eps is not None and source == "daily":
+            for sd, ratio in splits or []:
+                if date.fromisoformat(sd) > day and ratio > 0:
+                    eps /= ratio
+        pe = c / eps if eps and eps > 0 else None
+        if not values and pe is None:
+            continue
+        dates.append(d)
+        values.append(round(pe, 2) if pe is not None and pe <= PE_NM_ABOVE else None)
+    while values and values[-1] is None:
+        dates.pop()
+        values.pop()
+    return {"dates": dates, "values": values} if any(v is not None for v in values) else None
+
+
+def revenue_estimates_for(income_dates: list, revenue: list, rows: list) -> list:
+    """The estimate before each report (earnings_history rows (report_date, revenue_estimate, revenue_period_end)) on the
+    quarter it was for: the last quarter that ended before the report. Another currency or another quarter (the
+    estimate not within half to double of what came out) = left out."""
+    out = [None] * len(income_dates)
+    ends = [date.fromisoformat(d) for d in income_dates]
+    for report_date, est, period_end in rows:
+        if not est or est <= 0:
+            continue
+        cands = [i for i, e in enumerate(ends) if 0 <= (report_date - e).days <= REPORT_MAX_DAYS_AFTER_QUARTER]
+        if not cands:
+            continue
+        i = cands[-1]
+        if period_end and abs((period_end - ends[i]).days) > 10:
+            continue
+        a = revenue[i] if i < len(revenue) else None
+        if a is None or not (0.5 <= a / est <= 2):
+            continue
+        out[i] = round(float(est), 2)
+    return out
+
+
+def apply_history(data: dict, ticker: str, cursor_ctx) -> None:
+    """v80o: past revenue estimates and the forward P/E line, from the two history tables (~5KB a stock)."""
+    dates = data.get("_income_dates") or []
+    with cursor_ctx(dict_cursor=True) as (conn, cur):
+        cur.execute("SELECT to_regclass('earnings_history') IS NOT NULL AS e, to_regclass('estimate_history') IS NOT NULL AS s")
+        have = cur.fetchone()
+        rev_rows, est_rows = [], []
+        if have["e"] and dates:
+            cur.execute("""SELECT report_date, revenue_estimate, revenue_period_end FROM earnings_history
+                           WHERE ticker = %s AND revenue_estimate > 0 AND report_date >= %s ORDER BY report_date""",
+                        (ticker, dates[0]))
+            rev_rows = [(r["report_date"], r["revenue_estimate"], r["revenue_period_end"]) for r in cur.fetchall()]
+        if have["s"] and data.get("_weekly"):
+            cur.execute("""SELECT day, eps_cur_fy, eps_next_fy, fy_end, source FROM estimate_history
+                           WHERE ticker = %s AND day >= %s ORDER BY day""", (ticker, data["_weekly"]["dates"][0]))
+            est_rows = [(r["day"], r["eps_cur_fy"], r["eps_next_fy"], r["fy_end"], r["source"]) for r in cur.fetchall()]
+    if rev_rows:
+        est = revenue_estimates_for(dates, data.get("revenue") or [], rev_rows)
+        data["revenue_estimates"] = est if any(v is not None for v in est) else None
+    data["forward_pe_hist"] = forward_pe_series(data.get("_weekly"), est_rows, data.get("_splits"))
+
 
 def _run_side_calls(calls: dict, budget_sec: float) -> dict:
     """Runs {name: zero-arg function} in parallel; returns {name: result} for the ones that finished in time
@@ -786,6 +941,7 @@ def build_fundamentals(ticker: str, cik_map: dict, info_getter: Optional[Callabl
         "prices": lambda: price_history(ticker),
         "analyst_eps": lambda: _analyst_eps(ticker),
         "price": lambda: last_price(ticker),
+        "ahead": lambda: _estimates_ahead(ticker),
     }
     if info_getter:
         calls["info"] = lambda: info_getter(yf.Ticker(ticker), ticker) or {}
@@ -867,6 +1023,11 @@ def build_fundamentals(ticker: str, cik_map: dict, info_getter: Optional[Callabl
         "pe_band": pe_band,
         "trailing_pe": trailing_pe,
         "forward_pe": info.get("forwardPE"),
+        # v80o: the coming quarters' consensus (revenue chart), and what apply_history needs (taken out in finalize)
+        "estimates_ahead": ahead_after(side.get("ahead") or [], income_dates[-1] if income_dates else None),
+        "_income_dates": income_dates,
+        "_weekly": weekly_closes(hist, FORWARD_PE_WEEKS),
+        "_splits": splits_of(hist),
     })
 
 
@@ -884,6 +1045,10 @@ def apply_stock_estimates(data: dict, ticker: str, cursor_ctx) -> None:
     (conn, cur) — api_server.db_cursor or the warm-up job's own."""
     if not isinstance(data, dict) or not data.get("has_fundamentals"):
         return
+    try:
+        apply_history(data, ticker, cursor_ctx)
+    except Exception as e:
+        print(f"[warn] fundamentals({ticker}): estimate history not applied: {type(e).__name__}: {e}")
     with cursor_ctx(dict_cursor=True) as (conn, cur):
         cur.execute("SELECT to_regclass('stock_estimates') IS NOT NULL AS ok")
         if not cur.fetchone()["ok"]:
@@ -958,10 +1123,15 @@ def carry_over_extras(new: dict, old: Optional[dict]) -> None:
             new[k] = old.get(k) or []
     if not new.get("pe_band") and old.get("pe_band") and new.get("data_source") == "sec_edgar":
         new["pe_band"] = old["pe_band"]
+    if not new.get("estimates_ahead") and old.get("estimates_ahead"):          # v80o: blocked from Render
+        last = (new.get("_income_dates") or [None])[-1]
+        new["estimates_ahead"] = ahead_after(old["estimates_ahead"], last)
 
 
 def finalize(data: dict) -> dict:
     """Stamp + P/E sanity. Call after apply_stock_estimates."""
+    for k in PRIVATE_KEYS:
+        data.pop(k, None)
     if data.get("has_fundamentals"):
         mark_pe(data)
         data["built_at"] = dt.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1027,7 +1197,9 @@ def db_load(cur, ticker: str):
     return data, float(age)
 
 
-_CARRIED_KEYS = ("has_fundamentals", "eps_labels", "eps_actual", "eps_estimate", "eps_surprise_pct", "pe_band")
+_CARRIED_KEYS = ("has_fundamentals", "eps_labels", "eps_actual", "eps_estimate", "eps_surprise_pct", "pe_band",
+                 "estimates_ahead")
+PRIVATE_KEYS = ("_income_dates", "_weekly", "_splits")     # only for apply_history, never stored or sent
 
 
 def db_load_extras(cur, ticker: str):
@@ -1165,6 +1337,7 @@ def warm_main() -> int:
                 return
             apply_stock_estimates(data, t, cursor_ctx)
             old = None
+            # (v80o: not for estimates_ahead — Yahoo answers here at night, so an empty one = a company with no estimates)
             if not data.get("eps_labels") or not data.get("pe_band"):   # v48: the old copy only when something is missing,
                 with cursor_ctx(dict_cursor=True) as (conn, cur):       # and only the fields that can be carried over
                     old = db_load_extras(cur, t)
