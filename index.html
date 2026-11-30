@@ -3808,6 +3808,7 @@ function computeTreemap(items, width, height){
 
 let heatmapResizeObserver = null;
 let lastHeatmapStocks = null;
+let heatmapDrawnWidth = 0;
 
 function renderHeatmap(stocks){
   const el = document.getElementById('heatmap-grid');
@@ -3898,15 +3899,18 @@ function renderHeatmap(stocks){
   // rotation) instead of leaving stale pixel positions from a different
   // width — a treemap with absolute px coordinates doesn't reflow on its
   // own the way the old CSS grid did.
-  if(heatmapResizeObserver) heatmapResizeObserver.disconnect();
-  if(window.ResizeObserver){
-    let lastWidth = width;
+  // v80q (owner 30.11.2026: "moving between pages is stuck, the index strip is not smooth"): this used to make a NEW
+  // observer on every drawing. While the map is hidden (another page / tab) its width is 0, the drawing used the 900
+  // fallback, and every new observer reports its first size (0) at once: 0 vs 900 = "resized" = draw again = a new
+  // observer... about 15 drawings of 503 tiles a second, forever, on every page (the site ran at ~10 frames a second
+  // after the market page had been opened once). Now ONE observer, and a hidden map (width 0) is never drawn again —
+  // when it is shown, its real width differs from the drawn one and it is drawn once.
+  heatmapDrawnWidth = width;
+  if(window.ResizeObserver && !heatmapResizeObserver){
     heatmapResizeObserver = new ResizeObserver(entries => {
       const newWidth = entries[0].contentRect.width;
-      if(Math.abs(newWidth - lastWidth) > 20 && lastHeatmapStocks){
-        lastWidth = newWidth;
-        renderHeatmap(lastHeatmapStocks);
-      }
+      if(newWidth < 50 || !lastHeatmapStocks) return;                 // hidden: nothing to fit
+      if(Math.abs(newWidth - heatmapDrawnWidth) > 20) renderHeatmap(lastHeatmapStocks);
     });
     heatmapResizeObserver.observe(el);
   }
@@ -4088,6 +4092,7 @@ function renderMarketTicker(){
   segB.innerHTML = html;
 
   // The movement itself is driven by tickerEngine below (auto-scroll + finger drag).
+  tickerEngine.read();                    // where the running animation is now, before its width changes
   tickerEngine.segWidth = segWidth;
   tickerEngine.wrap();
   tickerEngine.apply();
@@ -4097,29 +4102,59 @@ function renderMarketTicker(){
 // ---- Market strip movement: slow auto-scroll, and you can drag it with a finger / mouse ----
 // Both segments are identical, so the position is simply "how many pixels we are into one
 // segment" (offset) and it wraps around at segWidth — the loop never runs out of content.
+// v80q (owner 30.11.2026: "the index strip is not smooth"): the steady movement is a browser animation (Web
+// Animations API), which the browser runs on its own drawing thread — it no longer waits for our page's work (drawing
+// lists, data refreshes), the way a requestAnimationFrame loop did. Our code only takes over while the strip is
+// dragged or gliding after a flick, then hands the position back to the animation.
 const tickerEngine = {
   offset:0, segWidth:0, dragging:false, hover:false, vel:0,
   lastX:0, lastT:0, resumeAt:0, lastFrame:0, started:false, track:null,
+  anim:null, animWidth:0, gliding:false, resumeTimer:null,
   PX_PER_SEC:55,        // auto-scroll speed (same as before)
   RESUME_MS:1500,       // after you let go, auto-scroll continues after this pause
   wrap(){ const w=this.segWidth; if(w>0) this.offset=((this.offset%w)+w)%w; },
-  apply(){ if(this.track) this.track.style.transform=`translate3d(${-this.offset}px,0,0)`; },
-  frame(ts){
+  dur(){ return this.segWidth / this.PX_PER_SEC * 1000; },
+  // where the animation is now, in pixels into one segment
+  read(){
+    const a=this.anim;
+    if(!a || !this.animWidth) return;
+    const d=this.animWidth / this.PX_PER_SEC * 1000;
+    const t=Number(a.currentTime) || 0;
+    this.offset=((t % d) / d) * this.animWidth;
+  },
+  // put the strip at this.offset (the animation's clock is moved there)
+  apply(){
+    const tr=this.track;
+    if(!tr || !(this.segWidth > 0)) return;
+    if(!tr.animate){ tr.style.transform=`translate3d(${-this.offset}px,0,0)`; return; }   // very old browser
+    if(!this.anim || this.animWidth !== this.segWidth){
+      const running=this.anim ? this.anim.playState === 'running' : true;
+      if(this.anim) this.anim.cancel();
+      this.anim=tr.animate([{transform:'translate3d(0,0,0)'},{transform:`translate3d(${-this.segWidth}px,0,0)`}],
+                           {duration:this.dur(), iterations:Infinity, easing:'linear'});
+      this.animWidth=this.segWidth;
+      if(!running || this.dragging || this.gliding || this.hover) this.anim.pause();
+    }
+    this.anim.currentTime=(this.offset / this.segWidth) * this.dur();
+  },
+  pause(){ this.read(); if(this.anim) this.anim.pause(); },
+  resumeLater(){
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer=setTimeout(()=>{ if(!this.dragging && !this.gliding && !this.hover && this.anim) this.anim.play(); }, this.RESUME_MS);
+  },
+  frame(ts){                                   // only while gliding after a flick
     const e=tickerEngine;
     const dt=Math.min(0.1,(ts-(e.lastFrame||ts))/1000);
     e.lastFrame=ts;
-    if(e.segWidth>0 && !e.dragging){
-      if(Math.abs(e.vel)>20){                 // finger flick: glide, then slow down
-        e.offset+=e.vel*dt;
-        e.vel*=Math.pow(0.05,dt);
-        e.resumeAt=ts+e.RESUME_MS;
-      } else {
-        e.vel=0;
-        if(!e.hover && ts>=e.resumeAt) e.offset+=e.PX_PER_SEC*dt;
-      }
+    if(e.dragging){ e.gliding=false; return; }
+    if(Math.abs(e.vel)>20){
+      e.offset+=e.vel*dt;
+      e.vel*=Math.pow(0.05,dt);
       e.wrap(); e.apply();
+      requestAnimationFrame(e.frame);
+    } else {
+      e.vel=0; e.gliding=false; e.resumeLater();
     }
-    requestAnimationFrame(e.frame);
   },
   start(tape, track){
     this.track=track;
@@ -4128,7 +4163,9 @@ const tickerEngine = {
     const e=this;
     tape.addEventListener('pointerdown',ev=>{
       if(ev.pointerType==='mouse' && ev.button!==0) return;
-      e.dragging=true; e.vel=0; e.lastX=ev.clientX; e.lastT=performance.now();
+      clearTimeout(e.resumeTimer);
+      e.pause();
+      e.dragging=true; e.gliding=false; e.vel=0; e.lastX=ev.clientX; e.lastT=performance.now();
       try{ tape.setPointerCapture(ev.pointerId); }catch(_){}
     });
     tape.addEventListener('pointermove',ev=>{
@@ -4145,13 +4182,17 @@ const tickerEngine = {
       if(!e.dragging) return;
       e.dragging=false;
       if(performance.now()-e.lastT>80) e.vel=0;       // finger rested before lifting: no glide
-      e.resumeAt=performance.now()+e.RESUME_MS;
+      if(Math.abs(e.vel)>20){ e.gliding=true; e.lastFrame=0; requestAnimationFrame(e.frame); }
+      else e.resumeLater();
     };
     ['pointerup','pointercancel','lostpointercapture'].forEach(n=>tape.addEventListener(n,end));
     // mouse on desktop: pause while hovering (like before); touch has no hover
-    tape.addEventListener('pointerenter',ev=>{ if(ev.pointerType==='mouse') e.hover=true; });
-    tape.addEventListener('pointerleave',ev=>{ if(ev.pointerType==='mouse') e.hover=false; });
-    requestAnimationFrame(e.frame);
+    tape.addEventListener('pointerenter',ev=>{ if(ev.pointerType==='mouse'){ e.hover=true; clearTimeout(e.resumeTimer); e.pause(); } });
+    tape.addEventListener('pointerleave',ev=>{
+      if(ev.pointerType!=='mouse') return;
+      e.hover=false;
+      if(!e.dragging && !e.gliding && e.anim) e.anim.play();
+    });
   }
 };
 

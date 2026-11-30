@@ -75,6 +75,13 @@ async function run() {
   ['<!--seo-head-start-->', '<!--seo-head-end-->', '<div id="page-home">', '<div id="page-deepdive" style="display:none;">', '<div id="deepdive-content"></div>',
     '<div id="page-pulse" style="display:none;">', '<div id="page-backtest" style="display:none;">', '<div id="page-portfolio" style="display:none;">']
     .forEach((s) => ok(index.split(s).length === 2, `index.html has exactly one ${s} (api/page.js replaces it)`));
+  // v80q: an observer made inside a drawing function that reports size 0 while hidden = a drawing loop forever
+  // (the heatmap redrew 503 tiles ~15 times a second on every page). One observer; a hidden map is not drawn.
+  {
+    const hm = index.slice(index.indexOf('function renderHeatmap('), index.indexOf('// ---- Fear & Greed ----'));
+    ok(hm.includes('!heatmapResizeObserver') && hm.includes('newWidth < 50'), 'renderHeatmap: one ResizeObserver, a hidden map (width 0) is not redrawn');
+  }
+  ok(index.includes('this.anim=tr.animate('), 'the index strip moves with a browser animation, not a frame loop');
   ok(!read('.vercelignore').includes('sitemap.xml'), '.vercelignore: no static sitemap (a file would win over the rewrite)');
   ok(read('.vercelignore').includes('!api'), '.vercelignore lets api/ through');
   ok(read('robots.txt').includes('Disallow: /api/') && read('robots.txt').includes(`Sitemap: ${SITE}/sitemap.xml`), 'robots.txt');
