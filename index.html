@@ -11592,9 +11592,9 @@ setInterval(() => { if(!document.hidden) whenStockIdle(loadMarketTicker); }, POL
 document.addEventListener('visibilitychange', () => {
   if(!document.hidden){ touchVisit(); renderSince(); }       // v54
   if(document.hidden || Date.now() - _apiLoadedAt < 2 * 60000) return;
-  loadFromApi();
-  loadMarketMovers();
-  loadMarketTicker();
+  // v80r: a tab shown during a stock's first seconds (also right at the opening) used to send the home page's requests
+  // next to the stock's (seen live on /he/stock/PANW)
+  homeGate().then(() => whenStockIdle(() => { loadFromApi(); loadMarketMovers(); loadMarketTicker(); }));
 });
 const econViewActive = () => currentPage==='pulse' && pulseView==='events';
 setInterval(()=>{ if(!document.hidden && econLoaded && econViewActive()) loadEconActive(); }, 300000);
