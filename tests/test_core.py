@@ -4721,3 +4721,15 @@ def test_v80i_theme_examples_get_the_translation_fixes(api, monkeypatch):
     out = api.get_themes.__wrapped__()
     he = [i["example_he"] for i in out["phrases"]["items"]]
     assert he[0] == "הראלי של Nvidia דעך תוך יום." and he[1] == "הספר הבז' של הפדרל ריזרב" and he[2] is None
+
+
+def test_google_news_body_that_is_only_the_title_is_not_kept():
+    """v80t (1.12): "<title> <outlet>" from Google News was stored as a body, translated again, and shown (until v79 hid it)."""
+    import pipeline_b_news_aggregator as pb
+    title = "Markel unveils AI-powered Marine War Breach Agent to help keep global trade moving through high-risk regions"
+    raw = f'<a href="https://news.google.com/x">{title}</a>&nbsp;&nbsp;<font color="#6f6f6f">Yahoo! Finance Canada</font>'
+    assert pb._clean_rss_body(raw, title) == ""
+    real = f"{title}. The insurer said the tool prices war-risk cover for ships in the Red Sea within minutes, using live data."
+    assert pb._clean_rss_body(real, title) == real                      # a real summary stays
+    other = "Oil rose on Monday as traders weighed OPEC supply plans and the outlook for demand in China this winter."
+    assert pb._clean_rss_body(other, "Oil prices climb") == other

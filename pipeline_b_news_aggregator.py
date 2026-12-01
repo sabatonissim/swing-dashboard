@@ -350,7 +350,25 @@ def _clean_rss_body(raw_summary: str, title: str) -> str:
     cleaned_title = re.sub(r'\s+', ' ', title).strip()
     if cleaned_title and len(text.replace(cleaned_title, '').strip()) < 20:
         return ""
+    if _title_only(text, title):
+        return ""
     return text
+
+
+def _norm_words(x: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9%$ ]+", " ", (x or "").lower())).strip()
+
+
+def _title_only(body: str, title: str) -> bool:
+    """v80t: Google News gives "<title> <outlet name>" as the summary ("... high-risk regions Yahoo! Finance Canada" —
+    longer than 20 characters, so the rule above kept it, and it was translated and shown as "more from the source"
+    with an older, worse Hebrew of the title). The same test as bodyIsTitleOnly in index.html: the title again + at most
+    6 more words = no body."""
+    b, t = _norm_words(body), _norm_words(title)
+    if not b or not t or not b.startswith(t):
+        return False
+    rest = b[len(t):].strip()
+    return not rest or len(rest.split(" ")) <= 6
 
 
 def _entry_age_hours(entry):
