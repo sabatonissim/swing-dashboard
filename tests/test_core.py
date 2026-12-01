@@ -4733,3 +4733,25 @@ def test_google_news_body_that_is_only_the_title_is_not_kept():
     assert pb._clean_rss_body(real, title) == real                      # a real summary stays
     other = "Oil rose on Monday as traders weighed OPEC supply plans and the outlook for demand in China this winter."
     assert pb._clean_rss_body(other, "Oil prices climb") == other
+
+def test_calendar_tables_carry_2027_and_warn_before_they_run_out(api):
+    """v80u (1.12.2026): the official 2027 dates (BLS, BEA, Census, Fed), copied from the agencies' own pages."""
+    import datetime as _d
+    import econ_calendar as ec
+    import data_health
+    D = _d.date
+    for name, rows in list(ec.BLS_STATIC.items()) + list(ec.BEA_STATIC.items()) + [("retail", ec.CENSUS_STATIC)]:
+        days = [D.fromisoformat(d) for d, _ in rows]
+        assert days == sorted(days) and len(days) == len(set(days)), name
+        assert max(days).year == 2027, name
+        for d, ref in rows:
+            day = D.fromisoformat(d)
+            assert day.weekday() < 5 and day not in api._nyse_holidays(day.year), (name, d)
+            assert D.fromisoformat(ref + "-01") < day, (name, d, ref)          # the data month comes before its release
+    assert ("2027-01-13", "2026-12") in ec.BLS_STATIC["cpi"] and ("2027-12-03", "2027-11") in ec.BLS_STATIC["nfp"]
+    assert ("2027-01-28", "2026-10") in ec.BEA_STATIC["gdp"] and ("2027-08-16", "2027-07") in ec.CENSUS_STATIC
+    fomc = [d for d, tentative in ec.FOMC_DECISIONS if not tentative]
+    assert "2027-11-17" in fomc and "2027-12-08" not in fomc and len([d for d in fomc if d.startswith("2027")]) == 8
+    assert data_health.calendar_line(D(2026, 12, 1))["status"] == "ok"
+    late = data_health.calendar_line(D(2027, 10, 20))
+    assert late["status"] == "warn" and "Fed (FOMC) ends 2027-11-17" in late["detail"]

@@ -574,6 +574,25 @@ def check_profiles(cur) -> List[dict]:
                                                                    f"encyclopedia text used: {', '.join(wiki[:30]) or 'none'}", len(wiki))]
 
 
+CALENDAR_WARN_DAYS = 45        # v80u: this long before the last official date in a table runs out
+
+
+def calendar_line(today: date) -> dict:
+    """v80u (1.12.2026): the economic calendar's built-in official dates (econ_calendar.py) are copied by hand once a year.
+    Without the copy the calendar quietly empties in January. Warns a few weeks before any table runs out."""
+    import econ_calendar as ec
+    tables = {"BLS (CPI, jobs, PPI)": ec.BLS_STATIC["cpi"] + ec.BLS_STATIC["nfp"] + ec.BLS_STATIC["ppi"],
+              "BLS JOLTS": ec.BLS_STATIC["jolts"], "BEA (PCE, GDP)": ec.BEA_STATIC["pce"], "Census (retail sales)": ec.CENSUS_STATIC}
+    ends = {name: max(date.fromisoformat(d) for d, _ in rows) for name, rows in tables.items()}
+    ends["Fed (FOMC)"] = max(date.fromisoformat(d) for d, tentative in ec.FOMC_DECISIONS if not tentative)
+    soon = sorted((end, name) for name, end in ends.items() if (end - today).days <= CALENDAR_WARN_DAYS)
+    first = min(ends.values())
+    if soon:
+        text = "; ".join(f"{name} ends {end}" for end, name in soon) + " — copy the next year's official schedule into econ_calendar.py"
+        return _line("calendar.tables", "warn", text, (first - today).days)
+    return _line("calendar.tables", "ok", f"official dates until {first} (earliest table end)", (first - today).days)
+
+
 def check_db_size(cur) -> List[dict]:
     """v34: nothing watched the database's size, and news and scan rows are never deleted."""
     cur.execute("SELECT pg_database_size(current_database()) / 1048576 AS mb")
@@ -631,6 +650,7 @@ def main() -> int:
                           ("profiles", lambda: check_profiles(cur)), ("digest", lambda: check_digest(cur)),
                           ("ratings", lambda: check_ratings(cur, now)), ("themes", lambda: check_themes(cur)),
                           ("history", lambda: check_history(cur, now.date())),
+                          ("calendar", lambda: [calendar_line(now.date())]),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:
                 results += run()

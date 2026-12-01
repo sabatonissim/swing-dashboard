@@ -211,12 +211,16 @@ CATALOG = {
 _MATCH_REGEX = [(etype, re.compile(p, re.I)) for etype, c in CATALOG.items() for p in c["match"]]
 
 # FOMC decision days (2nd day of each meeting, statement 14:00 ET).
-# Source: federalreserve.gov/monetarypolicy/fomccalendars.htm. 2027 is tentative.
+# Source: federalreserve.gov/monetarypolicy/fomccalendars.htm. v80u (1.12.2026): 2027 copied from the Fed's published
+# calendar (page updated 18.11.2026) — the last 2027 meeting is 16-17 NOVEMBER (the guess here had 8.12). The Fed calls
+# each date "tentative until confirmed at the meeting before it", like every year; shown as scheduled, as 2026 was.
+# Next: 2028 (the Fed lists only 25-26.1.2028 so far) — copy it when the full year appears, around next summer.
 FOMC_DECISIONS = [
     ("2026-01-28", False), ("2026-03-18", False), ("2026-04-29", False), ("2026-06-17", False),
     ("2026-07-29", False), ("2026-09-16", False), ("2026-10-28", False), ("2026-12-09", False),
-    ("2027-01-27", True), ("2027-03-17", True), ("2027-04-28", True), ("2027-06-09", True),
-    ("2027-07-28", True), ("2027-09-15", True), ("2027-10-27", True), ("2027-12-08", True),
+    ("2027-01-27", False), ("2027-03-17", False), ("2027-04-28", False), ("2027-06-09", False),
+    ("2027-07-28", False), ("2027-09-15", False), ("2027-10-27", False), ("2027-11-17", False),
+    ("2028-01-26", True),
 ]
 
 # v61 (owner, 17.11.2026: "what happened the previous times"): the days these releases came out, for the S&P 500's move
@@ -495,14 +499,27 @@ def _bls_match(title):
 # and the monthly schedule pages), checked 19.10.2026. BLS can move a date (e.g. after a government shutdown), and
 # the 2027 calendar was not published yet — REFRESH THIS TABLE when BLS publishes it (see CLAUDE.md section 22).
 # (release date, reference month) per type.
+# v80u (1.12.2026): 2027 copied in the browser from bls.gov/schedule/news_release/{cpi,empsit,ppi,jolts}.htm (each page
+# lists through the November 2027 data). Next upkeep: December 2027, for 2028.
 BLS_STATIC = {
-    "cpi":  [("2026-08-12", "2026-07"), ("2026-09-11", "2026-08"), ("2026-10-14", "2026-09"), ("2026-11-10", "2026-10"), ("2026-12-10", "2026-11")],
-    "ppi":  [("2026-08-13", "2026-07"), ("2026-09-10", "2026-08"), ("2026-10-15", "2026-09"), ("2026-11-13", "2026-10"), ("2026-12-15", "2026-11")],
-    "nfp":  [("2026-08-07", "2026-07"), ("2026-09-04", "2026-08"), ("2026-10-02", "2026-09"), ("2026-11-06", "2026-10"), ("2026-12-04", "2026-11")],
+    "cpi":  [("2026-08-12", "2026-07"), ("2026-09-11", "2026-08"), ("2026-10-14", "2026-09"), ("2026-11-10", "2026-10"), ("2026-12-10", "2026-11"),
+             ("2027-01-13", "2026-12"), ("2027-02-11", "2027-01"), ("2027-03-10", "2027-02"), ("2027-04-13", "2027-03"),
+             ("2027-05-12", "2027-04"), ("2027-06-10", "2027-05"), ("2027-07-14", "2027-06"), ("2027-08-11", "2027-07"),
+             ("2027-09-14", "2027-08"), ("2027-10-14", "2027-09"), ("2027-11-10", "2027-10"), ("2027-12-10", "2027-11")],
+    "ppi":  [("2026-08-13", "2026-07"), ("2026-09-10", "2026-08"), ("2026-10-15", "2026-09"), ("2026-11-13", "2026-10"), ("2026-12-15", "2026-11"),
+             ("2027-01-14", "2026-12"), ("2027-02-12", "2027-01"), ("2027-03-12", "2027-02"), ("2027-04-14", "2027-03"),
+             ("2027-05-13", "2027-04"), ("2027-06-11", "2027-05"), ("2027-07-15", "2027-06"), ("2027-08-10", "2027-07"),
+             ("2027-09-10", "2027-08"), ("2027-10-15", "2027-09"), ("2027-11-12", "2027-10"), ("2027-12-15", "2027-11")],
+    "nfp":  [("2026-08-07", "2026-07"), ("2026-09-04", "2026-08"), ("2026-10-02", "2026-09"), ("2026-11-06", "2026-10"), ("2026-12-04", "2026-11"),
+             ("2027-01-08", "2026-12"), ("2027-02-05", "2027-01"), ("2027-03-05", "2027-02"), ("2027-04-02", "2027-03"),
+             ("2027-05-07", "2027-04"), ("2027-06-04", "2027-05"), ("2027-07-02", "2027-06"), ("2027-08-06", "2027-07"),
+             ("2027-09-03", "2027-08"), ("2027-10-08", "2027-09"), ("2027-11-05", "2027-10"), ("2027-12-03", "2027-11")],
 }
-# JOLTS (10:00 ET). 2026-11-03 is stated on bls.gov/jlt ("Next Release"); 2026-09-01 / 2026-09-29 are the published past releases;
-# 2026-12-01 comes from a secondary calendar that cites BLS — re-check it on bls.gov/schedule/news_release/jolts.htm.
-BLS_STATIC["jolts"] = [("2026-09-01", "2026-07"), ("2026-09-29", "2026-08"), ("2026-11-03", "2026-09"), ("2026-12-01", "2026-10")]
+# JOLTS (10:00 ET), bls.gov/schedule/news_release/jolts.htm (2026-12-01 confirmed there on 1.12.2026).
+BLS_STATIC["jolts"] = [("2026-09-01", "2026-07"), ("2026-09-29", "2026-08"), ("2026-11-03", "2026-09"), ("2026-12-01", "2026-10"),
+                       ("2027-01-05", "2026-11"), ("2027-02-02", "2026-12"), ("2027-03-09", "2027-01"), ("2027-03-30", "2027-02"),
+                       ("2027-05-04", "2027-03"), ("2027-06-02", "2027-04"), ("2027-06-29", "2027-05"), ("2027-08-03", "2027-06"),
+                       ("2027-08-31", "2027-07"), ("2027-10-05", "2027-08"), ("2027-11-02", "2027-09"), ("2027-12-01", "2027-10")]
 BLS_STATIC["core_cpi"] = BLS_STATIC["cpi"]
 BLS_STATIC["unemployment"] = BLS_STATIC["nfp"]
 
@@ -560,14 +577,23 @@ def _schedule_bls_ics(start, end):
 # Retail Sales then vanish from the calendar completely. These are the OFFICIAL dates, checked on 26.10.2026 against
 # bea.gov/news/schedule and census.gov/retail/release_schedule.html. Used ONLY when the live fetch fails or returns nothing usable.
 # REFRESH when BEA / Census publish the 2027 schedule (CLAUDE.md section 26).
+# v80u (1.12.2026): 2027 copied in the browser from bea.gov/news/schedule/next-year and census.gov/retail/release_schedule.html
+# (Census: the December 2027 data "to be announced"). Next upkeep: December 2027, for 2028.
 BEA_STATIC = {
     # (release date, reference period). GDP = advance estimate only (the later estimates are revisions and are not shown).
-    "gdp":      [("2026-07-30", "2026-04"), ("2026-10-29", "2026-07")],
+    "gdp":      [("2026-07-30", "2026-04"), ("2026-10-29", "2026-07"),
+                 ("2027-01-28", "2026-10"), ("2027-04-29", "2027-01"), ("2027-07-29", "2027-04"), ("2027-10-28", "2027-07")],
     "pce":      [("2026-07-30", "2026-06"), ("2026-08-26", "2026-07"), ("2026-09-30", "2026-08"),
-                 ("2026-10-29", "2026-09"), ("2026-11-25", "2026-10"), ("2026-12-23", "2026-11")],
+                 ("2026-10-29", "2026-09"), ("2026-11-25", "2026-10"), ("2026-12-23", "2026-11"),
+                 ("2027-01-28", "2026-12"), ("2027-02-25", "2027-01"), ("2027-03-31", "2027-02"), ("2027-04-29", "2027-03"),
+                 ("2027-05-27", "2027-04"), ("2027-06-25", "2027-05"), ("2027-07-29", "2027-06"), ("2027-08-25", "2027-07"),
+                 ("2027-09-30", "2027-08"), ("2027-10-28", "2027-09"), ("2027-11-24", "2027-10"), ("2027-12-22", "2027-11")],
 }
 BEA_STATIC["core_pce"] = BEA_STATIC["pce"]
-CENSUS_STATIC = [("2026-10-15", "2026-09"), ("2026-11-17", "2026-10"), ("2026-12-16", "2026-11"), ("2027-01-15", "2026-12")]
+CENSUS_STATIC = [("2026-10-15", "2026-09"), ("2026-11-17", "2026-10"), ("2026-12-16", "2026-11"), ("2027-01-15", "2026-12"),
+                 ("2027-02-17", "2027-01"), ("2027-03-16", "2027-02"), ("2027-04-16", "2027-03"), ("2027-05-14", "2027-04"),
+                 ("2027-06-16", "2027-05"), ("2027-07-16", "2027-06"), ("2027-08-16", "2027-07"), ("2027-09-16", "2027-08"),
+                 ("2027-10-15", "2027-09"), ("2027-11-16", "2027-10"), ("2027-12-15", "2027-11")]
 
 
 def _static_rows(table, start, end, source):
