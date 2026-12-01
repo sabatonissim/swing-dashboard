@@ -111,7 +111,12 @@ PROMO_RE = re.compile(r"\b(stocks? to (buy|watch|own|bet on)|to bet on|should yo
                       # v80g (home page 28.11.2026): "Did Guidance Cut Just Shift Xylem (XYL) Stock's Investment Narrative?",
                       # "Here's How Big a Position I Think Makes Sense", "Axos Financial (AX) Stock May Still Have Room To Run"
                       r"investment narrative|how big a position|(?:still )?(?:have|has) room to run|"
-                      r"screaming buys?)\b"      # "Tech Sell-Off: Two AI Stocks That Are Screaming Buys Right Now" (11.11.2026)
+                      r"screaming buys?|"      # "Tech Sell-Off: Two AI Stocks That Are Screaming Buys Right Now" (11.11.2026)
+                      # v80v (home page 1.12.2026): "4 Reasons to Buy Gold ETFs Despite Fed Rate Hike Worries", "U.S. LNG Exports Set to
+                      # Rise: 4 Energy Infrastructure Stocks in Focus", "At 3% Inflation, a $5,000 Monthly Dividend Paycheck Will Buy Just
+                      # $3,720 in 10 Years", "Buy 5 Momentum Stocks for December After November Market Mayhem"
+                      r"reasons? to (?:buy|own|sell|avoid|hold)|stocks? in focus|dividend paycheck|monthly dividend (?:income|paycheck))\b"
+                      r"|^\s*buy \d+\s"
                       r"|^\s*(?:top\s+)?\d+\s+[\w\s&'-]{0,40}\bstocks?\b"
                       r"|^\s*(?:top\s+)?(?:three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty)\s+(?:[\w&'-]+\s+){0,2}stocks?\b"      # v77b
                       # v51 (live feed 15.11.2026): "Bank of America names 5 bullish stocks amid market fears"
@@ -219,7 +224,13 @@ EARNINGS_CHATTER_RE = re.compile(r":\s*(fiscal\s+)?q[1-4]\s+earnings snapshot\s*
                                  r"^(?!(?:CPI|PPI|PCE|GDP|FED|WSJ|ECB|BOJ|BOE|OPEC|IMF|NVIDIA|TESLA|APPLE)\b)(?-i:[A-Z]{3,6}): .*\b(?:earnings|revenue|ffo|aum)\b.*\b(?:while|as|but|and)\b|"
                                  r"\bTASE:[A-Z0-9.]+\s*$|"
                                  # a company with a few million dollars of sales ("Perimeter Medical Imaging AI Q3 GAAP EPS of $0.02, revenue of $0.6M")
-                                 r"\beps of -?\$[\d.]+.*\brevenue of \$\d{1,2}(?:\.\d+)?M\b",
+                                 r"\beps of -?\$[\d.]+.*\brevenue of \$\d{1,2}(?:\.\d+)?M\b|"
+                                 # v80v (home page 1.12.2026): Seeking Alpha's one-line notices ("Patagonia Gold reports Q3 results",
+                                 # "InPlay Oil Corp. declares CAD 0.09 dividend"), "Worthington Enterprises Schedules Fiscal Second
+                                 # Quarter 2027 Earnings Call for December 16", "Marvell options chain leans defensive ahead of earnings"
+                                 r"^[^:]{2,70}\breports? (?:q[1-4]|fy|h[12]|(?:first|second|third|fourth)[- ]quarter) (?:\d{4} )?results\s*$|"
+                                 r"\bdeclares? (?:an? )?(?:[a-z]{3} )?\$?[\d.]+ (?:\w+ )?dividend\s*$|"
+                                 r"\bschedules?\b.*\bearnings (?:call|release|conference)\b|\boptions chain\b",
                                  re.I)
 # v74: a page about one company listed on another country's exchange ("(LSE:PHP)"); one that is listed in the US too stays.
 _FOREIGN_LISTING_RE = re.compile(r"\((?:LSE|LON|AIM|ASX|TSX|TSXV|CVE|NSE|BSE|SGX|KLSE|HKG|SEHK|JSE|EPA|ETR|AMS|TSE|TADAWUL|BIT|XTRA|SWX|BME|ENXTPA|OM|WSE)\s?:\s?[A-Z0-9.&-]+\)")
@@ -238,7 +249,11 @@ LOCAL_RE = re.compile(r"\b(india|indian|russians?|ethiopia|ethiopian|pakistan|pa
                       r"turkmenistan|azerbaijan|kazakhstan|uzbekistan|lebanon|lebanese|"
                       # v77b (26.11.2026): "Rwanda hikes rates for fourth time this year", "Recruiters Lured Brazilians to Fight ..."
                       r"rwanda|rwandan|zambia|zambian|mozambique|angola|angolan|senegal|ivory coast|cameroon|mongolia|"
-                      r"brazilians|colombians|indians|filipinos|indonesians|nigerians|pakistanis|egyptians)\b", re.I)
+                      r"brazilians|colombians|indians|filipinos|indonesians|nigerians|pakistanis|egyptians|"
+                      # v80v (1.12.2026): "Montenegrin President Warns Wage Hike Plan Will Fuel Inflation and Debt"; "Duterte defense
+                      # tells International Criminal Court drug war killings aren't crimes against humanity"
+                      r"montenegr\w*|albania\w*|bosnia\w*|croatia\w*|sloven\w*|slovak\w*|kosovo|north macedonia\w*|duterte|"
+                      r"marcos jr|international criminal court)\b", re.I)
 # v77b: another country's central bank on its own rates ("Canadian inflation could end the year below Bank of Canada forecast",
 # "India swaps, treasury bills signal possibility of outsized RBI rate hike") — the Fed, ECB, BOJ, BOE stay.
 _FAR_CENTRAL_BANK_RE = re.compile(r"\b(?:bank of canada|boc|reserve bank of (?:india|australia|new zealand)|rbi|rba|rbnz|"
@@ -262,7 +277,9 @@ FOREIGN_INDEX_RE = re.compile(r"\b(tsx|canadian (stocks?|shares|markets?|stock m
 # "Contrary to forecasts, CPI falls, inflation drops and home prices fall across Israel"). Israel in a war or oil story
 # is not touched.
 _ISRAEL_LOCAL_RE = re.compile(r"\bisrael(?:i|'s|’s)?\b[^.]*\b(inflation|cpi|consumer prices?|home prices?|housing|shekel|bank of israel)\b|"
-                              r"\b(inflation|cpi|consumer price index|home prices?)\b[^.]*\bisrael\b", re.I)
+                              r"\b(inflation|cpi|consumer price index|home prices?)\b[^.]*\bisrael\b|"
+                              # v80v: "Knesset committee refuses to okay budget cuts to rehabilitation fund for war-ravaged communities"
+                              r"\bknesset\b", re.I)
 GLOBAL_RE = re.compile(r"\bU\.?S\.?\b|(?i:\b(america|american|fed|wall street|trump|washington|oil|crude|opec|global|"
                        r"world|dollar|treasur(y|ies)(?! bills)|tariffs?|nasdaq|s&p|chips?)\b)")     # v77b: India's "treasury bills" are not the US's
 # v47: "sanctions" used to be in the list above, so the word itself let far-away news in ("Poland passes bill targeting
@@ -343,7 +360,7 @@ def is_trusted_outlet(name: str) -> bool:
 # ------------------------------------------------------------------
 MAJOR_OUTLETS = ("reuters", "bloomberg", "cnbc", "wall street journal", "wsj", "associated press", "ap news", "financial times",
                  "marketwatch", "barron", "new york times", "axios", "federal reserve", "bls")
-MARKET_RE = re.compile(r"\b(wall street|s&p( 500)?|nasdaq|dow( jones)?|stocks?|stock market|equities|sell-?off|rout|crash\w*|"
+MARKET_RE = re.compile(r"\b(wall street|wall st|s&p( 500)?|nasdaq|dow( jones)?|stocks?|stock market|equities|sell-?off|rout|crash\w*|"
                        r"plunge[sd]?|tumble[sd]?|slump\w*|sink[s]?|rall(y|ies|ied)|worst day|best day|record (high|close)|"
                        r"correction|bear market|volatility|vix|"
                        # v78: "Europe markets climb as easing AI fears lift investor sentiment" scored as a story about nothing
@@ -386,14 +403,48 @@ _REPORT_NEWS_RE = re.compile(r"\b(?:shares?|stock|beats?|miss(?:es)?|tops?|falls
                              r"sinks?|slides?|tumbles?|drops?|climbs?)\b|\d+(?:\.\d+)?%", re.I)
 
 
+# v80v: words that look like war but are not ("drug war killings" at the Hague, "culture war", "bidding war")
+_NOT_WAR_RE = re.compile(r"\b(?:drug|culture|price|bidding|talent|streaming|console|turf|format) wars?\b", re.I)
+HOME_STRONG_SCORE = 10         # v80v: a market / US-economy story this strong is not held back by its category's share
+# v80v: subjects the page covers that the summary's score does not count (measured on 1.12.2026: "Trump's immigration
+# crackdown is slowing the economy ...", "Market may be underestimating risk of a 50 basis point rate hike",
+# "Earnings season isn't over yet. Several software names report this week.")
+_HOME_TOPIC_RE = re.compile(r"\b(trump|economy|economic|economists?|rate (?:hikes?|cuts?)|interest rates?|basis[- ]points?|"
+                            r"earnings season|bond market|mortgage rates?|layoffs?|ipo|"
+                            # commodities beyond oil / gold ("Copper miners report record quarterly output", Reuters)
+                            r"copper|silver|platinum|palladium|aluminum|aluminium|lithium|metals?|commodit\w+|natural gas|lng|wheat|"
+                            r"market (?:bounce|rally|rebound|selloff|sell-off|bubble|top|bottom|breadth|momentum))\b", re.I)
+
+
+def home_topic(title: str, tag: str = "") -> bool:
+    """v80v (home page 1.12.2026): the headline is ABOUT something the page covers. Before, a big outlet alone reached the
+    line (3 + 2): "The Devil Wears… 1913 Group? Prada fashion group changes its name" (CNBC), "Duterte defense tells
+    International Criminal Court drug war killings aren't crimes against humanity" (AP, through the word "war")."""
+    t = title or ""
+    geo = bool(_GEO_RE.search(_NOT_WAR_RE.sub(" ", t)))
+    report = tag == EARNINGS_TAG and bool(_REPORT_NEWS_RE.search(t))
+    return bool(MARKET_RE.search(t) or US_MACRO_RE.search(t) or WORLD_RE.search(t) or BIG_NAME_RE.search(t) or geo or report
+                or _HOME_TOPIC_RE.search(t))
+
+
 def home_score(title: str, source: str = "", tag: str = "", outlets: int = 1) -> int:
     """headline_score + 3 for a war / geopolitics story; for one company's report, without the summary's -6 (+1 more when
-    the headline gives the result or the move)."""
+    the headline gives the result or the move). v80v: a headline about none of the page's subjects stays below the line."""
     t = title or ""
-    score = headline_score(t, source, tag, outlets) + (3 if _GEO_RE.search(t) else 0)
+    score = headline_score(t, source, tag, outlets) + (3 if _GEO_RE.search(_NOT_WAR_RE.sub(" ", t)) else 0)
     if tag == EARNINGS_TAG and not (BIG_NAME_RE.search(t) or MARKET_RE.search(t) or US_MACRO_RE.search(t)):
         score += 6 + (1 if _REPORT_NEWS_RE.search(t) else 0)
+    if not home_topic(t, tag):
+        score = min(score, HOME_MIN_SCORE - 1)
     return score
+
+
+def home_strong(title: str, source: str = "", tag: str = "", outlets: int = 1) -> bool:
+    """v80v: Reuters "BlackRock Investment Institute upgrades US stocks in 2027" and Axios "Stocks stumbled in November as AI
+    trade unraveled" were left out on 1.12.2026 because four "market" headlines were already shown, while weaker headlines of
+    other categories got in. A market / US-economy story at HOME_STRONG_SCORE or more gets a larger share."""
+    t = title or ""
+    return bool(MARKET_RE.search(t) or US_MACRO_RE.search(t)) and home_score(t, source, tag, outlets) >= HOME_STRONG_SCORE
 
 
 # ------------------------------------------------------------------
@@ -431,12 +482,34 @@ _MOVE_SUBJECT = {"oil": "oil", "crude": "oil", "brent": "oil", "wti": "oil", "go
 _MOVE_RE = re.compile(r"\b(" + "|".join(_MOVE_SUBJECT) + r")\s+(?:(?:prices?|futures)\s+)?([a-z]+)\b", re.I)
 
 
+# v80v (home page 1.12.2026): one company's move in three words — "Rubrik shares slide 17% as slower ARR growth overshadows
+# earnings beat", "Rubrik tumbles due to slight slowdown in revenue growth: analysts", "Rubrik's Shares Tumble as Earnings
+# Fail to Impress Investors" shared too few words and stood as three lines. The company is the headline's opening name
+# (capitalised words, optionally "(TICKER)", "'s", "shares" / "stock"), directly followed by a word for up or down.
+_CO_MOVE_RE = re.compile(r"^\s*((?:[A-Z][\w&.\-]*\s+){0,2}[A-Z][\w&.\-]*)(?:['’]s)?\s+(?:\([A-Z.]{1,6}\)\s+)?"
+                         r"(?:(?i:shares?|stock)\s+)?([A-Za-z]+)\b")
+_CO_NOT = frozenset("most why how what here this these stocks markets wall us u.s. global asian european world investors "
+                    "traders futures treasury bonds".split())
+
+
 def story_move(title: str):
-    """("oil", "up") for a headline that says a commodity / currency moved, else None."""
+    """("oil", "up") for a headline that says a commodity / currency moved, ("co:rubrik", "down") for one that opens with
+    a company's move, else None."""
     for m in _MOVE_RE.finditer((title or "").lower()):
         way = "up" if m.group(2) in _STORY_UP else "down" if m.group(2) in _STORY_DOWN else None
         if way:
             return _MOVE_SUBJECT[m.group(1)], way
+    m = _CO_MOVE_RE.match(title or "")
+    if m:
+        verb = m.group(2).lower()
+        way = "up" if verb in _STORY_UP else "down" if verb in _STORY_DOWN else None
+        words = m.group(1).lower().split()
+        if "stocks" in words or "shares" in words[1:-1]:      # "China Stocks Extend Rally", "Chip Stocks Just Fell": a sector
+            return None
+        cut = next((i for i, w in enumerate(words) if w in ("shares", "share", "stock", "is", "are", "just", "has", "have")), len(words))
+        name = " ".join(words[:cut])                          # "Deere Shares Fall" = "deere", "Okta Stock Is Up" = "okta"
+        if way and name and name.split()[0] not in _CO_NOT and name not in _CO_NOT:
+            return "co:" + name, way
     return None
 
 

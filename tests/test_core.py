@@ -4755,3 +4755,54 @@ def test_calendar_tables_carry_2027_and_warn_before_they_run_out(api):
     assert data_health.calendar_line(D(2026, 12, 1))["status"] == "ok"
     late = data_health.calendar_line(D(2027, 10, 20))
     assert late["status"] == "warn" and "Fed (FOMC) ends 2027-11-17" in late["detail"]
+
+def test_v80v_home_page_headlines_of_1_12():
+    """v80v (1.12.2026, a regular trading day): about 10 of the 25 headlines on the home page were weak, while Reuters and Axios
+    on the market were left out behind the category share, and one Rubrik story stood three times."""
+    import news_links as nl
+    shown = lambda t, s, tag: not nl.is_unwanted_headline(t) and nl.home_score(t, s, tag) >= nl.HOME_MIN_SCORE
+    gone = (("Knesset committee refuses to okay budget cuts to rehabilitation fund for war-ravaged communities", "The Times of Israel", "גאופוליטי"),
+            ("U.S. LNG Exports Set to Rise: 4 Energy Infrastructure Stocks in Focus", "Yahoo Finance", "שוק"),
+            ("4 Reasons to Buy Gold ETFs Despite Fed Rate Hike Worries", "Yahoo Finance", "ריבית"),
+            ("Montenegrin President Warns Wage Hike Plan Will Fuel Inflation and Debt", "Balkan Insight", "אינפלציה"),
+            ("At 3% Inflation, a $5,000 Monthly Dividend Paycheck Will Buy Just $3,720 in 10 Years. Here’s the Portfolio That Keeps Up", "Yahoo Finance", "אינפלציה"),
+            ("Patagonia Gold reports Q3 results", "Seeking Alpha", "סחורות"),
+            ("The Devil Wears… 1913 Group? Prada fashion group changes its name", "CNBC", "M&A"),
+            ("Duterte defense tells International Criminal Court drug war killings aren't crimes against humanity", "AP News", "טכנולוגיה"),
+            ("Buy 5 Momentum Stocks for December After November Market Mayhem", "Yahoo Finance", "שוק"),
+            ("InPlay Oil Corp. declares CAD 0.09 dividend", "Seeking Alpha", "אנרגיה"),
+            ("Worthington Enterprises Schedules Fiscal Second Quarter 2027 Earnings Call for December 16", "Yahoo Finance", "דוחות"),
+            ("Marvell options chain leans defensive ahead of earnings (MRVL:NASDAQ)", "Seeking Alpha", "דוחות"))
+    for t, s, tag in gone:
+        assert not shown(t, s, tag), t
+    kept = (("Commerce group head downplays threat of trade war from latest Trump tariffs", "Yahoo Finance", "גאופוליטי"),
+            ("The World’s Top Oil Route Became A War Zone. Here’s The Way Around", "CNBC", "אנרגיה"),
+            ("Another Rate Hike Is Not a Done Deal, Says Bank of England Rate-Setter", "Bloomberg.com", "ריבית"),
+            ("Euro zone inflation eases but December rate hike still likely", "Yahoo Finance", "אינפלציה"),
+            ("Vestis (VSTS) Q4 Earnings Beat Estimates", "Yahoo Finance", "דוחות"),
+            ("Here are Tuesday's biggest analyst calls: SpaceX, Tesla, Anthropic, Meta, Teva, Palantir, Block, Synchrony & more", "CNBC", "טכנולוגיה"),
+            ("Trump’s immigration crackdown is slowing the economy and shrinking the population, report says", "CNBC", "GDP"),
+            ("Market may be underestimating risk of a 50 basis point rate hike: Janus Henderson’s Bernstein", "CNBC", "ריבית"),
+            ("Comeback quandary: Why this market bounce may have trouble keeping momentum", "CNBC", "שוק"),
+            ("Rising tech stocks help Wall Street trim its big November loss", "huntingdondailynews.com", "שוק"),
+            ("Ukraine says five jets damaged in attack on Russia’s Savasleyka airbase", "Al Jazeera", "גאופוליטי"),
+            ("Trump, NATO chief caution Russia as attacks on Ukraine’s energy infrastructure intensify", "CNBC", "גאופוליטי"))
+    for t, s, tag in kept:
+        assert shown(t, s, tag), t
+    # the strong market stories get twice the category's share; most headlines do not
+    for t, s in (("BlackRock Investment Institute upgrades US stocks in 2027", "Reuters"), ("Stocks stumbled in November as AI trade unraveled", "Axios")):
+        assert nl.home_strong(t, s, "שוק"), t
+    assert not nl.home_strong("Most Asian stocks rise as traders build on tech rebound", "AFP.com", "שוק")
+    assert not nl.home_strong("Oil Prices Rise as Supply Concerns Persist", "Yahoo Finance", "אנרגיה")
+    # one company's move = one story; different companies, directions or a whole sector stay apart
+    r = ["Rubrik shares slide 17% as slower ARR growth overshadows earnings beat", "Rubrik tumbles due to slight slowdown in revenue growth: analysts",
+         "Rubrik's Shares Tumble as Earnings Fail to Impress Investors -- Market Talk"]
+    assert nl.story_groups(r, [0, 0.1, 0.5]) == [[0, 1, 2]]
+    assert nl.story_move("Deere Shares Fall 3.8% as Fourth-Quarter Earnings Miss Expectations") == ("co:deere", "down")
+    assert nl.story_move("Okta Stock Is Up 147% in a Brutal Year for Software.") == ("co:okta", "up")
+    for t in ("China Stocks Extend Rally as Technology Shares Lead Gains", "Chip Stocks Just Fell More Than 10% for a Second Straight Month",
+              "US Futures Rally as Nvidia’s Surge Ripples Across the AI Complex", "Most Asian stocks rise as traders build on tech rebound",
+              "Amazon Won November Among the Magnificent 7 Stocks. Nvidia Lost 25%"):
+        assert nl.story_move(t) is None, t
+    assert nl.story_groups(["Intel shares jump on foundry deal", "Intel shares fall after guidance cut"], [0, 1]) == [[0], [1]]
+    assert nl.story_groups(["Intel shares jump on foundry deal", "Micron shares jump on memory prices"], [0, 1]) == [[0], [1]]

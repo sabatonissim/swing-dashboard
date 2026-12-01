@@ -71,7 +71,7 @@ from news_links import is_google_news, decode_google_news_url   # v18d: Google N
 from news_links import PROMO_RE, is_unwanted_headline, clean_publisher, strip_outlet_suffix   # v28: headline clean-up
 from news_links import story_groups                                                          # v47: one line per story
 from news_links import is_advice_outlet                                                      # v56: shown rows too
-from news_links import home_score, HOME_MIN_SCORE                                            # v78: the home page's news
+from news_links import home_score, home_strong, HOME_MIN_SCORE                                           # v78: the home page's news
 import push_alerts    # v19: push notifications (watchlist signals, price alerts) — also used by the scanner
 import fundamentals as fundlib   # v21: SEC fundamentals build + stored copies (also the nightly warm-up job)
 import scheduler      # starts the GitHub Actions workflows at exact ET times (see scheduler.py): providers -> processing -> uniform events (see econ_calendar.py)
@@ -1991,7 +1991,11 @@ def get_macro_news(limit: int = 25):
             continue
         if not reserved.intersection(story["story_ids"]):       # the reserved slice is not counted against its category
             tag = story.get("category_tag")
-            if per_tag.get(tag, 0) >= per_category_cap:
+            # v80v: a strong market / US-economy story has twice the share (Reuters and Axios on the market were left out
+            # on 1.12.2026 behind four "market" headlines while a Prada rename got in)
+            cap = per_category_cap * 2 if home_strong(story.get("summary_en") or "", story.get("source_name") or "",
+                                                      tag or "", 1 + len(story.get("more_sources") or [])) else per_category_cap
+            if per_tag.get(tag, 0) >= cap:
                 continue
             per_tag[tag] = per_tag.get(tag, 0) + 1
         out.append(story)
