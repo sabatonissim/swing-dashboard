@@ -115,7 +115,12 @@ PROMO_RE = re.compile(r"\b(stocks? to (buy|watch|own|bet on)|to bet on|should yo
                       # v80v (home page 1.12.2026): "4 Reasons to Buy Gold ETFs Despite Fed Rate Hike Worries", "U.S. LNG Exports Set to
                       # Rise: 4 Energy Infrastructure Stocks in Focus", "At 3% Inflation, a $5,000 Monthly Dividend Paycheck Will Buy Just
                       # $3,720 in 10 Years", "Buy 5 Momentum Stocks for December After November Market Mayhem"
-                      r"reasons? to (?:buy|own|sell|avoid|hold)|stocks? in focus|dividend paycheck|monthly dividend (?:income|paycheck))\b"
+                      r"reasons? to (?:buy|own|sell|avoid|hold)|stocks? in focus|dividend paycheck|monthly dividend (?:income|paycheck)|"
+                      # v80w (home page 1.12.2026 evening): "Lionsgate, Stock Of The Day, Flirts With Breakout ...", "Surging Earnings
+                      # Estimates Signal Upside for Axcelis (ACLS) Stock", "Strong Earnings Beat Drove Elastic N.V.'s (ESTC)
+                      # Outperformance in Q3", "Year-end is approaching. JPMorgan likes these stocks going into 2027"
+                      r"stock of the day|signal upside for|(?:likes|loves|favors|prefers|is buying) these (?:[\w&'-]+ )?stocks|"
+                      r"drove\b.{0,80}?\boutperformance)\b"         # (".{0,80}": "Elastic N.V.’s" has dots)
                       r"|^\s*buy \d+\s"
                       r"|^\s*(?:top\s+)?\d+\s+[\w\s&'-]{0,40}\bstocks?\b"
                       r"|^\s*(?:top\s+)?(?:three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty)\s+(?:[\w&'-]+\s+){0,2}stocks?\b"      # v77b
@@ -131,7 +136,9 @@ PROMO_RE = re.compile(r"\b(stocks? to (buy|watch|own|bet on)|to bet on|should yo
 # long-term investors", "... Here's what that means and doesn't mean for you."
 PERSONAL_RE = re.compile(r"\b\d{2}-year-old\b|\bwidow(?:er|s)?\b|\bsocial security\b|\bnest egg\b|\b401\(?k\)?|\broth ira\b|"
                          r"\byour (?:portfolio|retirement|savings|money|wallet)\b|\bmay surprise you\b|\bbest investment\b|"
-                         r"\bfor long-term investors\b|\bmeans?(?: and [\w' ]{3,30})? for you\b|^\s*investors:\s", re.I)
+                         r"\bfor long-term investors\b|\bmeans?(?: and [\w' ]{3,30})? for you\b|^\s*investors:\s|"
+                         # v80w: "Looks like inflation is hitting Google Play Points, too" (a shopper's points, not prices)
+                         r"\b(?:play|loyalty|rewards?) points\b", re.I)
 # v51: outlets whose articles are advice to the reader ("3 stocks to ...", "here is what to do"), not news. The site shows
 # facts and no recommendations, so they are left out of every feed. The stock's own news page is not touched.
 ADVICE_OUTLETS_RE = re.compile(r"motley fool|24/7 wall st|zacks|investorplace|insider monkey|stocks down under|"
@@ -171,7 +178,10 @@ _FORMAT_JUNK_RE = re.compile(r"^\s*(watch|video|listen|podcast)\s*[:\-\u2013\u20
                              # (and a question about the Fed stays: "Is the Fed lagging behind inflation?", kept on 23.11)
                              r"^(?!.*\b(?:trump|iran|war|blockade|opec|oil|fed|fomc|powell|warsh)\b)\s*(?:could|can|should|is|are|has|have|might)\b[^?]{10,}\?\s*$|"
                              # v76: "... Stays Elevated | Options Market Statistics"
-                             r"\|\s*options market statistics\b", re.I)
+                             r"\|\s*options market statistics\b|"
+                             # v80w: a betting site's odds as a headline ("Nvidia board members face upwards of 20% odds they will
+                             # leave before 2027 – Kalshi")
+                             r"[–—-]\s*(?:kalshi|polymarket)\s*$|\bodds\b[^.]*\b(?:on|says|per|via) (?:kalshi|polymarket)\b", re.I)
 # v37: machine-made pages about one company's report: 1,029 of the 1,564 headlines of 5.11.2026 were tagged as earnings, most
 # of them these. The stock's own page finds its company's news separately (_feed_clean with promo_only).
 EARNINGS_CHATTER_RE = re.compile(r":\s*(fiscal\s+)?q[1-4]\s+earnings snapshot\s*$|\bearnings call (highlights|transcript|is live)\b|"
@@ -230,7 +240,9 @@ EARNINGS_CHATTER_RE = re.compile(r":\s*(fiscal\s+)?q[1-4]\s+earnings snapshot\s*
                                  # Quarter 2027 Earnings Call for December 16", "Marvell options chain leans defensive ahead of earnings"
                                  r"^[^:]{2,70}\breports? (?:q[1-4]|fy|h[12]|(?:first|second|third|fourth)[- ]quarter) (?:\d{4} )?results\s*$|"
                                  r"\bdeclares? (?:an? )?(?:[a-z]{3} )?\$?[\d.]+ (?:\w+ )?dividend\s*$|"
-                                 r"\bschedules?\b.*\bearnings (?:call|release|conference)\b|\boptions chain\b",
+                                 r"\bschedules?\b.*\bearnings (?:call|release|conference)\b|\boptions chain\b|"
+                                 # v80w: "TRX Gold outlines fiscal 2027 output of 27,500-32,500 oz while targeting $40M-$45M in capex"
+                                 r"\boutlines (?:fiscal )?\d{4} (?:output|production)\b",
                                  re.I)
 # v74: a page about one company listed on another country's exchange ("(LSE:PHP)"); one that is listed in the US too stays.
 _FOREIGN_LISTING_RE = re.compile(r"\((?:LSE|LON|AIM|ASX|TSX|TSXV|CVE|NSE|BSE|SGX|KLSE|HKG|SEHK|JSE|EPA|ETR|AMS|TSE|TADAWUL|BIT|XTRA|SWX|BME|ENXTPA|OM|WSE)\s?:\s?[A-Z0-9.&-]+\)")
@@ -299,10 +311,13 @@ _SUBSTANCE_RE = re.compile(r"\d|%|\$|\b(stocks?|shares|markets?|fed|rates?|earni
 
 # v77 (25.11.2026): eleven headlines of one night were on a water company's tariff ("Illinois American Water rate hike", "PNM
 # requests new rate hike", "Commissioners vote in favor of utility rate hike"), shown as interest rates ("העלאת ריבית המים").
-_UTILITY = r"(?:water|sewer|utility|utilities|electric(?:ity)?|PNM|SDG&E|PG&E|ComEd|toll|commissioners|commerce commission|customers|ratepayers)"
+# v80w: "Public hearings begin on Duke Energy rate hike proposal in Ohio" (a utility named "... Energy" / "... Power")
+_UTILITY = (r"(?:water|sewer|utility|utilities|electric(?:ity)?|PNM|SDG&E|PG&E|ComEd|toll|commissioners|commerce commission|"
+            r"customers|ratepayers|energy|power|gas company|public hearings?)")
 _UTILITY_RATE_RE = re.compile(r"\b" + _UTILITY + r"\b.{0,90}\brate (?:hike|increase)|\brate (?:hike|increase)s?\b.{0,90}\b" + _UTILITY + r"\b|"
                               r"\brequests? (?:a )?new rate hike\b", re.I)
-_CENTRAL_BANK_RE = re.compile(r"\b(?:fed|fomc|federal reserve|interest|ecb|boe|boj|boc|rba|central banks?|mortgage|treasur(?:y|ies)|stocks?)\b", re.I)
+_CENTRAL_BANK_RE = re.compile(r"\b(?:fed|fomc|federal reserve|interest|ecb|boe|boj|boc|rba|central banks?|mortgage|treasur(?:y|ies)|stocks?|"
+                              r"bank of (?:england|japan|canada)|rate-?setters?|inflation|euro ?zone|markets?|bonds?|yields?|traders?|shares?)\b", re.I)
 
 
 _FISH_RE = re.compile(r"\b(?:fish|fishing|fisheries|fishermen|sole|cod|herring|mackerel|salmon) (?:crisis|stocks?|quotas?|catch(?:es)?)\b"

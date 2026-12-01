@@ -4806,3 +4806,19 @@ def test_v80v_home_page_headlines_of_1_12():
         assert nl.story_move(t) is None, t
     assert nl.story_groups(["Intel shares jump on foundry deal", "Intel shares fall after guidance cut"], [0, 1]) == [[0], [1]]
     assert nl.story_groups(["Intel shares jump on foundry deal", "Micron shares jump on memory prices"], [0, 1]) == [[0], [1]]
+
+def test_v80w_evening_headlines_of_1_12():
+    """v80w (1.12.2026 evening): new kinds of weak headlines on the home page; measured on 323 real headlines (6 left, none good)."""
+    import news_links as nl
+    for t in ("Public hearings begin on Duke Energy rate hike proposal in Ohio", "Lionsgate, Stock Of The Day, Flirts With Breakout On Earnings, Movie Momentum",
+              "Surging Earnings Estimates Signal Upside for Axcelis (ACLS) Stock", "Strong Earnings Beat Drove Elastic N.V.’s (ESTC) Outperformance in Q3",
+              "Year-end is approaching. JPMorgan likes these stocks going into 2027",
+              "Nvidia board members face upwards of 20% odds they will leave before 2027 – Kalshi",
+              "Looks like inflation is hitting Google Play Points, too",
+              "TRX Gold outlines fiscal 2027 output of 27,500-32,500 oz while targeting $40M-$45M in capex"):
+        assert nl.is_unwanted_headline(t), t
+    for t in ("Bank of England rate hike threat grows as energy prices soar", "Eurozone inflation slows as energy pressures ease; December rate hike still likely",
+              "Energy stocks slide as Fed rate hike looms", "Natural gas prices jump as cold snap boosts power demand",
+              "Kalshi traders put 70% odds on a December Fed hike", "Duke Energy shares fall after Ohio regulators reject rate hike",
+              "Fed Could Be Making Big Mistake with Another Rate Hike, Apollo’s Chief Economist Says"):
+        assert not nl.is_unwanted_headline(t), t
