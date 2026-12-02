@@ -194,7 +194,9 @@ EN_REWRITES = [
     (r"(?<!-)\b(AI|chip|tech|bond|memory|software) sell-?off\b", lambda m: "sharp fall in " + (m.group(1) + "s" if m.group(1).lower() == "bond" else m.group(1) + " stocks")),
     (r"\b(AI|chip|tech|bank|memory|software) stocks? sell-?off\b", r"sharp fall in \1 stocks"),     # not "Tech sharp fall in stocks"
     (r"\bstocks? sell-?off\b", "sharp fall in stocks"),
-    (r"\b(AI|tech|chip|market|inflation|tariff) jitters\b", r"\1 worries"),
+    # v80x (home page 2.12.2026, clients5): "AI Jitters Hit Tech Shares" -> "AI מדאיג את Hit Tech Shares"; "rate hike jitters" -> "ריצוד"
+    (r"\b(AI|tech|chip|market|inflation|tariff|rate[- ]hike) jitters (?:hit|hits|weigh on|weighs on|drag|drags)\b", r"\1 worries weigh on"),
+    (r"\b(AI|tech|chip|market|inflation|tariff|rate[- ]hike) jitters\b", r"\1 worries"),
     (r"\b(AI|chip|tech) trade struggles\b", r"\1 stocks struggle"),
     (r"\bto regain (?:its |their )?footing\b", "to recover"),
     (r"\bwhiplash\b(?= tests?\b)", "volatility"),
@@ -263,6 +265,16 @@ EN_REWRITES = [
     (r"(?-i:\bVP\b)(?=\s+(?-i:[A-Z][a-z]))", "Vice President"),
     (r"\bbull case\b", "optimistic case"),
     (r"\b(hikes?|cuts?|tariffs?|shutdown|war) risks ((?:[\w.]+ ){0,3}?)recession\b", r"\1 could trigger \2recession"),
+    # v80x (home page 2.12.2026; each checked against clients5 from home): "Attacks on Shipping Renew Supply Concerns" -> "התקפות על
+    # חידוש האספקה במשלוח"; "Glut Fears" -> "פחדי הגלוט"; "as Lumentum Dilution Risks Weigh" -> "שוקלים"; "Utility Stocks" -> "מניות
+    # השירות"; "climbs on hawkish Fed bets" -> "בהימורים של הפד הניצי"
+    (r"\battacks on shipping\b", "attacks on ships"),
+    (r"\brenew(s?) supply (?:concerns|fears|worries)\b", r"revive\1 fears about supply"),
+    (r"\b(?:supply )?glut (?:fears|worries|concerns)\b", "fears of a supply surplus"),
+    (r"\bsupply glut\b", "supply surplus"),
+    (r"\b(risks?|concerns?|worries|fears) weigh\s*$", r"\1 weigh on the stock"),
+    (r"(?<!electric )\butility stocks\b", "electric utility stocks"),
+    # ("hawkish Fed bets" stays as it is: a v77c test keeps it; only the saved Hebrew is fixed below)
 ]
 
 HE_FIXES = [
@@ -378,6 +390,13 @@ HE_FIXES = [
     ("מסכנת את המיתון", "עלולה לגרום למיתון"), ("מסכן את המיתון", "עלול לגרום למיתון"), ("מקום לרוץ על רווחים", "מקום לעלות בזכות הרווחים"),
     ("עצרת Nvidia נמוגה תוך יום", "הראלי של Nvidia דעך תוך יום"),
     ("הליבה מואצת", "הליבה מאיצה"), ("האינפלציה מואצת", "האינפלציה מאיצה"), ("נמוגה תוך יום", "דעכה תוך יום"),
+    # v80x (home page 2.12.2026): rows saved before the EN_REWRITES above
+    ("כאשר AI מדאיג את Hit Tech Shares", "כאשר דאגות הבינה המלאכותית מכבידות על מניות הטכנולוגיה"),
+    ("מחירי הנפט עולים בעקבות התקפות על חידוש האספקה במשלוח", "מחירי הנפט עולים כאשר התקפות על ספינות מחייות את החששות לגבי האספקה"),
+    ("על פחדי הגלוט", "על החששות מעודף אספקה"), ("פחדי הגלוט", "החששות מעודף אספקה"),
+    ("בעקבות ריצוד עליית הריבית", "בגלל דאגות מהעלאת ריבית"), ("ריצוד עליית הריבית", "הדאגות מהעלאת ריבית"),
+    ("סיכוני דילול לומנטום שוקלים", "סיכוני דילול של לומנטום מכבידים על המניה"),
+    ("מניות השירות שלו", "מניות החשמל שלו"), ("בהימורים של הפד הניצי", "בהימורים על פד ניצי"),
 ]
 
 # v38c: company names that are ordinary English words, which Google translates ("Ball" -> "כדור", "Visa slips" -> "תלושי ויזה",

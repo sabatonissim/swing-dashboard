@@ -121,6 +121,9 @@ PROMO_RE = re.compile(r"\b(stocks? to (buy|watch|own|bet on)|to bet on|should yo
                       # Outperformance in Q3", "Year-end is approaching. JPMorgan likes these stocks going into 2027"
                       r"stock of the day|signal upside for|(?:likes|loves|favors|prefers|is buying) these (?:[\w&'-]+ )?stocks|"
                       r"drove\b.{0,80}?\boutperformance)\b"         # (".{0,80}": "Elastic N.V.’s" has dots)
+                      # v80x (home page 2.12.2026, Yahoo): "Billionaire Peter Thiel Recently Dumped Most of His Utility Stocks and
+                      # Loaded 35% of His Fund Into an Exchange-Traded Fund ..." ("Billionaire Musk sells $5B of Tesla shares" stays)
+                      r"|^\s*billionaires?\b.*\b(?:dumped|dumping|loaded|loading|piled into|piling into|is (?:buying|selling|dumping))\b"
                       r"|^\s*buy \d+\s"
                       r"|^\s*(?:top\s+)?\d+\s+[\w\s&'-]{0,40}\bstocks?\b"
                       r"|^\s*(?:top\s+)?(?:three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty)\s+(?:[\w&'-]+\s+){0,2}stocks?\b"      # v77b
@@ -145,7 +148,9 @@ ADVICE_OUTLETS_RE = re.compile(r"motley fool|24/7 wall st|zacks|investorplace|in
                                r"investorideas|chartmill|"
                                # v78b: "Warren Buffett vs. Greg Abel: ... The Other Keeps Buying This Ticker" (Barchart); BigGo = machine-
                                # written ("The Real Reason US Tightening Is Crushing Global Stocks"); Bioengineer.org = science papers
-                               r"barchart|biggo|bioengineer", re.I)     # v77b (26.11.2026): "Is the Fed making a huge mistake ...?", "A Growth-at-a-Reasonable-Price Stock"
+                               r"barchart|biggo|bioengineer|"
+                               # v80x: LinkedIn is a social network: reposts of India's business TV ("... - CNBC TV18", 2.12.2026)
+                               r"^linkedin$", re.I)     # v77b (26.11.2026): "Is the Fed making a huge mistake ...?", "A Growth-at-a-Reasonable-Price Stock"
 
 
 def is_advice_outlet(name: str) -> bool:
@@ -181,7 +186,13 @@ _FORMAT_JUNK_RE = re.compile(r"^\s*(watch|video|listen|podcast)\s*[:\-\u2013\u20
                              r"\|\s*options market statistics\b|"
                              # v80w: a betting site's odds as a headline ("Nvidia board members face upwards of 20% odds they will
                              # leave before 2027 – Kalshi")
-                             r"[–—-]\s*(?:kalshi|polymarket)\s*$|\bodds\b[^.]*\b(?:on|says|per|via) (?:kalshi|polymarket)\b", re.I)
+                             r"[–—-]\s*(?:kalshi|polymarket)\s*$|\bodds\b[^.]*\b(?:on|says|per|via) (?:kalshi|polymarket)\b|"
+                             # v80x (home page 2.12.2026): a broker's weekly column ("Quants Corner | Hot inflation news and the
+                             # currencies that hold their nerve"); a column that ends asking the reader ("... Russia is escalating its
+                             # hybrid war on Europe. Isn't it time we really hit back?", The Guardian); India's business TV through
+                             # LinkedIn ("OMC stocks decline up to 4% ... - CNBC TV18", "MCX gold, silver rates: Why ... rupee matter")
+                             r"^\s*quants? corner\b|\b(?:isn['’]t it time|is it time)\b[^?]*\bwe\b[^?]*\?\s*$|"
+                             r"(?:^|[.!:]\s+)(?:should|shouldn['’]t|must|can) we\b[^?]*\?\s*$|[-–—|]\s*cnbc[- ]?tv18\s*$|\bmcx (?:gold|silver|crude)\b", re.I)
 # v37: machine-made pages about one company's report: 1,029 of the 1,564 headlines of 5.11.2026 were tagged as earnings, most
 # of them these. The stock's own page finds its company's news separately (_feed_clean with promo_only).
 EARNINGS_CHATTER_RE = re.compile(r":\s*(fiscal\s+)?q[1-4]\s+earnings snapshot\s*$|\bearnings call (highlights|transcript|is live)\b|"
@@ -242,7 +253,9 @@ EARNINGS_CHATTER_RE = re.compile(r":\s*(fiscal\s+)?q[1-4]\s+earnings snapshot\s*
                                  r"\bdeclares? (?:an? )?(?:[a-z]{3} )?\$?[\d.]+ (?:\w+ )?dividend\s*$|"
                                  r"\bschedules?\b.*\bearnings (?:call|release|conference)\b|\boptions chain\b|"
                                  # v80w: "TRX Gold outlines fiscal 2027 output of 27,500-32,500 oz while targeting $40M-$45M in capex"
-                                 r"\boutlines (?:fiscal )?\d{4} (?:output|production)\b",
+                                 r"\boutlines (?:fiscal )?\d{4} (?:output|production)\b|"
+                                 # v80x (2.12.2026, Seeking Alpha): "GitLab Inc. 2027 Q3 - Results - Earnings Call Presentation (NASDAQ:GTLB)"
+                                 r"\bearnings call presentation\b|\b(?:q[1-4]|fy|h[12])\s*-\s*results\s*-",
                                  re.I)
 # v74: a page about one company listed on another country's exchange ("(LSE:PHP)"); one that is listed in the US too stays.
 _FOREIGN_LISTING_RE = re.compile(r"\((?:LSE|LON|AIM|ASX|TSX|TSXV|CVE|NSE|BSE|SGX|KLSE|HKG|SEHK|JSE|EPA|ETR|AMS|TSE|TADAWUL|BIT|XTRA|SWX|BME|ENXTPA|OM|WSE)\s?:\s?[A-Z0-9.&-]+\)")
@@ -484,7 +497,11 @@ _STORY_UP = frozenset((
     "recover recovers recovered up").split())
 _STORY_DOWN = frozenset((
     "fall falls fell falling drop drops dropped slip slips slipped slide slides slid sink sinks sank tumble tumbles "
-    "tumbled plunge plunges plunged retreat retreats retreated lower decline declines declined slump slumps down").split())
+    "tumbled plunge plunges plunged retreat retreats retreated lower decline declines declined slump slumps down "
+    # v80x: "Swiss CPI drops 0.3% in November" / "Swiss Inflation Slowed in November" (2.12.2026) stood as two lines
+    "slowed slows cooled cools eased eases").split())
+# v80x: one word for one thing ("Swiss CPI drops" / "Swiss Inflation Slowed")
+_STORY_SAME_WORD = {"cpi": "inflation"}
 STORY_SAME = 0.25              # common weight / weight of all the words of the two headlines
 STORY_MIN_SHARED = 3           # ... and at least this many common words
 STORY_WINDOW_H = 36
@@ -534,6 +551,7 @@ def story_words(title: str) -> frozenset:
         w = w.strip(".-")
         if len(w) < 2 or w in _STORY_STOP:
             continue
+        w = _STORY_SAME_WORD.get(w, w)
         if w in _STORY_UP:
             w = "(up)"
         elif w in _STORY_DOWN:

@@ -4822,3 +4822,48 @@ def test_v80w_evening_headlines_of_1_12():
               "Kalshi traders put 70% odds on a December Fed hike", "Duke Energy shares fall after Ohio regulators reject rate hike",
               "Fed Could Be Making Big Mistake with Another Rate Hike, Apollo’s Chief Economist Says"):
         assert not nl.is_unwanted_headline(t), t
+
+
+def test_v80x_morning_headlines_of_2_12():
+    """v80x (home page 2.12.2026 morning): new kinds of junk, translations, and one story shown twice."""
+    import news_links as nl
+    import translation_fixes as tf
+    for t in ("GitLab Inc. 2027 Q3 - Results - Earnings Call Presentation (NASDAQ:GTLB) 2026-12-02",
+              "Billionaire Peter Thiel Recently Dumped Most of His Utility Stocks and Loaded 35% of His Fund Into an Exchange-Traded Fund "
+              "Betting Big on Artificial Intelligence (AI) Infrastructure",
+              "Quants Corner | Hot inflation news and the currencies that hold their nerve",
+              "From fridges to cyber-attacks, Russia is escalating its hybrid war on Europe. Isn’t it time we really hit back?",
+              "OMC stocks decline up to 4% as crude prices remain elevated amid geopolitical tensions - CNBC TV18",
+              "MCX gold, silver rates: Why US interest rates, inflation and rupee matter - CNBC TV18"):
+        assert nl.is_unwanted_headline(t), t
+    for t in ("Senate Democrats move to curb Iran war funds as oil slips past U.S. blockade",
+              "Billionaire Elon Musk sells $5 billion of Tesla shares", "Will the Fed hike in December?",
+              "What do we know about the Fed's next move?", "Is it time for the Fed to pause?",
+              "Nvidia Q3 results beat estimates as data center sales soar", "Oil Prices Rise as Attacks on Shipping Renew Supply Concerns",
+              "Bank of Japan faces pressure on messaging, rate-hike plans from hawkish Fed and strong dollar"):
+        assert not nl.is_unwanted_headline(t), t
+    assert nl.is_advice_outlet("LinkedIn") and not nl.is_advice_outlet("Reuters")
+    # the same story from two outlets is one line; inflation in two countries, or up / down, is not
+    # (part of the real list of that morning: a word's weight depends on the other headlines)
+    titles = ["Swiss CPI drops 0.3% in November, annual inflation at 1.4%",
+              "Swiss Inflation Slowed in November for First Time in Four Months",
+              "Eurozone Inflation Falls to 3.7% but Energy Costs Sustain Pressure on the ECB",
+              "Asian stocks are mixed after a tech-led rebound on Wall Street", "Oil Prices Rise as Attacks on Shipping Renew Supply Concerns",
+              "Stocks wobble while dollar climbs on hawkish Fed bets", "Bitcoin falls below $60k as Dec recovery stalls on rate hike jitters",
+              "U.S. Treasury Yields Rise Amid Equity Optimism, Fed Rate Hike Outlook", "European stocks extend recovery as inflation eases",
+              "Gold slips below $3,600 as strong US jobs data bolsters Fed rate-hike bets", "Copper gains on China tightness, recovery in AI stocks",
+              "Hong Kong Stocks Slipped As AI Jitters Hit Tech Shares", "Nvidia, other AI stocks recover more of their losses"]
+    g = nl.story_groups(titles, [0.0] * len(titles))
+    assert [0, 1] in g and [2] in g and [8] in g, g
+    p = tf.prep_en
+    assert p("Hong Kong Stocks Slipped As AI Jitters Hit Tech Shares").endswith("As AI worries weigh on Tech Shares")
+    assert p("Bitcoin falls below $60k as Dec recovery stalls on rate hike jitters").endswith("rate hike worries")
+    assert p("Oil Prices Rise as Attacks on Shipping Renew Supply Concerns") == "Oil Prices Rise as attacks on ships revive fears about supply"
+    assert p("Oil Steadies After Surge as Mideast Attacks Outweigh Glut Fears").endswith("Outweigh fears of a supply surplus")
+    assert p("Strong AI Growth Fail to Support Shares as Lumentum Dilution Risks Weigh").endswith("Risks weigh on the stock")
+    assert "electric utility stocks" in p("Dumped Most of His Utility Stocks") and p("electric utility stocks") == "electric utility stocks"
+    for bad, good in (("מניות הונג קונג נפלו מעט כאשר AI מדאיג את Hit Tech Shares", "מכבידות על מניות הטכנולוגיה"),
+                      ("הנפט מתייצב לאחר גל כאשר התקפות במזרח התיכון גוברים על פחדי הגלוט", "החששות מעודף אספקה"),
+                      ("נעצרת בעקבות ריצוד עליית הריבית", "בגלל דאגות מהעלאת ריבית")):
+        out = tf.fix_he(bad)
+        assert good in out and tf.fix_he(out) == out, out
