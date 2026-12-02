@@ -4893,3 +4893,41 @@ def test_v80y_midday_headlines_of_2_12():
                       ("מניות האוצר של ביטקוין: מציאות וסיכונים", "חברות המחזיקות ביטקוין")):
         out = tf.fix_he(bad)
         assert good in out and tf.fix_he(out) == out, out
+
+
+def test_v80z_evening_headlines_of_2_12():
+    """v80z (home page 2.12.2026 evening, after v80y was uploaded)."""
+    import news_links as nl
+    import translation_fixes as tf
+    for t in ("MSU football signing day: 2027 class stocks Fitz’s cupboard with right ingredients",
+              "BAWAG Group (WBAG:BG) Stock Could Look Fully Valued As Earnings Face A High Bar",
+              "Will Israel Fight for Morocco if War Breaks Out with Algeria?",
+              "BBC announces ‘independent, impartial, transparent’ review of its handling of Israel-Palestine conflict",
+              "Heavy rain floods tents, hospitals in war-battered Gaza"):
+        assert nl.is_unwanted_headline(t), t
+    for t in ("Rubio warns Ukraine war risks spreading into other countries", "Macy's stock drops 15% as guidance underwhelms Wall Street",
+              "Gitlab Rises on Earnings; Okta Falls on Outlook | Stock Movers", "Iran inflation hits 91% as food, drink and tobacco prices soar",
+              "Winter storm lifts natural gas prices as heating demand jumps", "Football club Manchester United shares jump on takeover talk",
+              "Canadian dollar hits six-day high as investors raise BoC rate hike bets"):
+        assert not nl.is_unwanted_headline(t), t
+    p = tf.prep_en
+    assert p("Aftermath of Jensen Huang Testimony Stalls Tech-Stock Rebound").endswith("halts the Rebound in tech stocks")
+    assert p("Gitlab Rises on Earnings; Okta Falls on Outlook | Stock Movers") == \
+        "Gitlab shares rise after earnings; Okta shares fall after its forecast"
+    assert "half-point interest rate hike" in p("Fed's Waller thinks a half-point hike may be needed")
+    assert p("Macy's stock drops 15% as guidance underwhelms Wall Street").endswith("disappoints Wall Street")
+    assert "Move Money Out of Chipmakers" in p("Stocks Mixed as Investors Rotate Out of Chipmakers and AI Stocks") or \
+        "move money out of" in p("Stocks Mixed as Investors Rotate Out of Chipmakers and AI Stocks")
+    assert "warns that the Ukraine war could spread" in p("Rubio warns Ukraine war risks spreading into other countries")
+    assert p("Oil rally stalls as dollar firms") == tf.prep_en("Oil rally stalls as dollar firms")      # no object: left alone
+    assert "halts" not in p("Oil rally stalls as dollar firms")
+    for bad, good in (("EIA: מניות הנפט הגולמי בארה\"ב עלו שוב", "מלאי הנפט הגולמי"),
+                      ("השלכות של ג'נסן הואנג עדות דוכני ריבאונד של טק-סטוק", "הריבאונד במניות הטכנולוגיה"),
+                      ("Gitlab עולה ברווחים; Okta Falls ב-Outlook | הובלות מניות", "מניית Okta יורדת אחרי התחזית"),
+                      ("Waller של הפד סבור כי ייתכן שיהיה צורך בהליכה של חצי נקודה", "בהעלאת ריבית של חצי נקודה"),
+                      ("מניית מייסי'ס יורדת ב-15% כאשר התחזית מציפה את וול סטריט", "מאכזבת"),
+                      ("מניות מעורבות כאשר המשקיעים מסתובבים מתוך יצרניות שבבים", "מוציאים כסף מיצרניות"),
+                      ("רוביו מזהיר מלחמת אוקראינה על סיכון להתפשט למדינות אחרות", "עלולה להתפשט")):
+        out = tf.fix_he(bad)
+        assert good in out and tf.fix_he(out) == out, out
+    assert "הובלות" not in tf.fix_he("Gitlab עולה ברווחים; Okta Falls ב-Outlook | הובלות מניות")

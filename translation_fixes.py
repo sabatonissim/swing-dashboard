@@ -280,6 +280,21 @@ EN_REWRITES = [
     (r"\b(crude|gasoline|distillate) stocks\b", r"\1 inventories"),
     (r"\b(futures|stocks|markets|shares|indexes|indices) turn mixed\b", r"\1 are mixed"),
     (r"\b(bitcoin|crypto|ether|ethereum) treasury (?:stocks|companies|firms)\b", r"stocks of companies that hold \1"),
+    # v80z (home page 2.12.2026 evening, each checked against clients5): "Testimony Stalls Tech-Stock Rebound" -> "עדות דוכני ריבאונד
+    # של טק-סטוק" (a market stall); "Okta Falls on Outlook | Stock Movers" -> "Okta Falls ב-Outlook | הובלות מניות" (read as a place);
+    # "a half-point hike" -> "הליכה" (a walk); "guidance underwhelms" -> "מציפה"; "Rotate Out of Chipmakers" -> "מסתובבים מתוך";
+    # "Rubio warns Ukraine war risks spreading" -> "מזהיר מלחמת אוקראינה על סיכון"
+    (r"\bstalls (?=(?:the )?[\w-]+ (?:rebound|rally|recovery|gains)\b)", "halts "),
+    (r"\btech-stock (rebound|rally|recovery|selloff|sell-off)\b", r"the \1 in tech stocks"),
+    (r"\s*\|\s*stock movers\s*$", ""),
+    (r"(?-i:\b([A-Z][\w&.-]*) Rises on (?:Earnings|Results))\b", r"\1 shares rise after earnings"),
+    (r"(?-i:\b([A-Z][\w&.-]*) Falls on (?:Earnings|Results))\b", r"\1 shares fall after earnings"),
+    (r"(?-i:\b([A-Z][\w&.-]*) Rises on (?:Outlook|Guidance|Forecast))\b", r"\1 shares rise after its forecast"),
+    (r"(?-i:\b([A-Z][\w&.-]*) Falls on (?:Outlook|Guidance|Forecast))\b", r"\1 shares fall after its forecast"),
+    (r"\b(half|quarter)-point hike\b", r"\1-point interest rate hike"),
+    (r"\bunderwhelms\b", "disappoints"), (r"\bunderwhelmed\b", "disappointed"), (r"\bunderwhelming\b", "disappointing"),
+    (r"\brotates out of\b", "moves money out of"), (r"\brotating out of\b", "moving money out of"), (r"\brotate out of\b", "move money out of"),
+    (r"\bwarns (?:that )?(?:the )?([\w-]+) war risks spreading\b", r"warns that the \1 war could spread"),
 ]
 
 HE_FIXES = [
@@ -405,6 +420,12 @@ HE_FIXES = [
     # v80y: rows saved before the EN_REWRITES above
     ("ירידה במניות הנפט בארה\"ב", "ירידה במלאי הנפט בארה\"ב"), ("החוזים עתידיים על המניות משתלבים", "החוזים העתידיים על המניות מעורבים"),
     ("מניות האוצר של ביטקוין", "מניות של חברות המחזיקות ביטקוין"),
+    # v80z: rows saved before the EN_REWRITES above ("crude stocks rise" was saved before v80y reached the pipeline)
+    ("מניות הנפט הגולמי", "מלאי הנפט הגולמי"),
+    ("השלכות של ג'נסן הואנג עדות דוכני ריבאונד של טק-סטוק", "השלכות העדות של ג'נסן הואנג עוצרות את הריבאונד במניות הטכנולוגיה"),
+    ("Okta Falls ב-Outlook", "מניית Okta יורדת אחרי התחזית"), (" | הובלות מניות", ""),
+    ("בהליכה של חצי נקודה", "בהעלאת ריבית של חצי נקודה"), ("התחזית מציפה את", "התחזית מאכזבת את"),
+    ("מסתובבים מתוך ", "מוציאים כסף מ"), ("רוביו מזהיר מלחמת אוקראינה על סיכון להתפשט", "רוביו מזהיר שמלחמת אוקראינה עלולה להתפשט"),
 ]
 
 # v38c: company names that are ordinary English words, which Google translates ("Ball" -> "כדור", "Visa slips" -> "תלושי ויזה",
