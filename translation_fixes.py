@@ -275,6 +275,11 @@ EN_REWRITES = [
     (r"\b(risks?|concerns?|worries|fears) weigh\s*$", r"\1 weigh on the stock"),
     (r"(?<!electric )\butility stocks\b", "electric utility stocks"),
     # ("hawkish Fed bets" stays as it is: a v77c test keeps it; only the saved Hebrew is fixed below)
+    # v80y (home page 2.12.2026 midday, clients5): "drawdown in US crude stocks" -> "ירידה במניות הנפט" (inventories, not shares);
+    # "Stock Futures Turn Mixed" -> "משתלבים"; "Bitcoin treasury stocks" -> "מניות האוצר של ביטקוין". ("oil stocks" = shares, not touched)
+    (r"\b(crude|gasoline|distillate) stocks\b", r"\1 inventories"),
+    (r"\b(futures|stocks|markets|shares|indexes|indices) turn mixed\b", r"\1 are mixed"),
+    (r"\b(bitcoin|crypto|ether|ethereum) treasury (?:stocks|companies|firms)\b", r"stocks of companies that hold \1"),
 ]
 
 HE_FIXES = [
@@ -397,6 +402,9 @@ HE_FIXES = [
     ("בעקבות ריצוד עליית הריבית", "בגלל דאגות מהעלאת ריבית"), ("ריצוד עליית הריבית", "הדאגות מהעלאת ריבית"),
     ("סיכוני דילול לומנטום שוקלים", "סיכוני דילול של לומנטום מכבידים על המניה"),
     ("מניות השירות שלו", "מניות החשמל שלו"), ("בהימורים של הפד הניצי", "בהימורים על פד ניצי"),
+    # v80y: rows saved before the EN_REWRITES above
+    ("ירידה במניות הנפט בארה\"ב", "ירידה במלאי הנפט בארה\"ב"), ("החוזים עתידיים על המניות משתלבים", "החוזים העתידיים על המניות מעורבים"),
+    ("מניות האוצר של ביטקוין", "מניות של חברות המחזיקות ביטקוין"),
 ]
 
 # v38c: company names that are ordinary English words, which Google translates ("Ball" -> "כדור", "Visa slips" -> "תלושי ויזה",

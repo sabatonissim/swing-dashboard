@@ -83,7 +83,10 @@ def decode_google_news_url(url: str, timeout: float = 8.0) -> Optional[str]:
 # ------------------------------------------------------------------
 PROMO_RE = re.compile(r"\b(stocks? to (buy|watch|own|bet on)|to bet on|should you (buy|sell|invest|bet)|buy now|"
                       r"is it (time to buy|a buy)|smart buy|buy the dip|"
-                      r"stocks? (for|to) (retirees|beginners)|our (ai |top )?picks|stock picks|"
+                      r"stocks? (for|to) (retirees|beginners)|our (ai[- ]|top )?picks|stock picks|"     # v80y: "our AI-picks for December"
+                      # v80y (2.12.2026, on Yahoo): "New Inflation Data Shows Trumpflation Is Evolving, Which Is Terrible News for a
+                      # Historically Pricey, AI-Driven Stock Market"
+                      r"which is (?:terrible|great|bad|good|awful|wonderful|fantastic|horrible) news for|"
                       r"(to )?buy (ahead of|before) (the )?(print|earnings|results|report)|"   # v28d: "To Buy Ahead of the Print or Wait"
                       r"buy or (sell|wait|hold)|"
                       # v47 (live feed 11.11.2026): "+102%, +40%: ... these AI-picked winners", "We told you first: these
@@ -192,7 +195,10 @@ _FORMAT_JUNK_RE = re.compile(r"^\s*(watch|video|listen|podcast)\s*[:\-\u2013\u20
                              # hybrid war on Europe. Isn't it time we really hit back?", The Guardian); India's business TV through
                              # LinkedIn ("OMC stocks decline up to 4% ... - CNBC TV18", "MCX gold, silver rates: Why ... rupee matter")
                              r"^\s*quants? corner\b|\b(?:isn['’]t it time|is it time)\b[^?]*\bwe\b[^?]*\?\s*$|"
-                             r"(?:^|[.!:]\s+)(?:should|shouldn['’]t|must|can) we\b[^?]*\?\s*$|[-–—|]\s*cnbc[- ]?tv18\s*$|\bmcx (?:gold|silver|crude)\b", re.I)
+                             r"(?:^|[.!:]\s+)(?:should|shouldn['’]t|must|can) we\b[^?]*\?\s*$|[-–—|]\s*cnbc[- ]?tv18\s*$|\bmcx (?:gold|silver|crude)\b|"
+                             # v80y (2.12.2026 midday): an essay and a list as headlines ("Rethinking The Commodity Inflation Hedge",
+                             # "Top managers’ Q3 earnings stars")
+                             r"^\s*rethinking\b|\bearnings stars\b", re.I)
 # v37: machine-made pages about one company's report: 1,029 of the 1,564 headlines of 5.11.2026 were tagged as earnings, most
 # of them these. The stock's own page finds its company's news separately (_feed_clean with promo_only).
 EARNINGS_CHATTER_RE = re.compile(r":\s*(fiscal\s+)?q[1-4]\s+earnings snapshot\s*$|\bearnings call (highlights|transcript|is live)\b|"
@@ -255,7 +261,9 @@ EARNINGS_CHATTER_RE = re.compile(r":\s*(fiscal\s+)?q[1-4]\s+earnings snapshot\s*
                                  # v80w: "TRX Gold outlines fiscal 2027 output of 27,500-32,500 oz while targeting $40M-$45M in capex"
                                  r"\boutlines (?:fiscal )?\d{4} (?:output|production)\b|"
                                  # v80x (2.12.2026, Seeking Alpha): "GitLab Inc. 2027 Q3 - Results - Earnings Call Presentation (NASDAQ:GTLB)"
-                                 r"\bearnings call presentation\b|\b(?:q[1-4]|fy|h[12])\s*-\s*results\s*-",
+                                 r"\bearnings call presentation\b|\b(?:q[1-4]|fy|h[12])\s*-\s*results\s*-|"
+                                 # v80y: "Public Service Enterprise Group (PEG) Stock Looks In Line With Its Earnings Power" (Simply Wall St)
+                                 r"\b(?:stock|shares?)\s+(?:looks?|seems?|appears?|trades?)\s+in line with (?:its|their)\b",
                                  re.I)
 # v74: a page about one company listed on another country's exchange ("(LSE:PHP)"); one that is listed in the US too stays.
 _FOREIGN_LISTING_RE = re.compile(r"\((?:LSE|LON|AIM|ASX|TSX|TSXV|CVE|NSE|BSE|SGX|KLSE|HKG|SEHK|JSE|EPA|ETR|AMS|TSE|TADAWUL|BIT|XTRA|SWX|BME|ENXTPA|OM|WSE)\s?:\s?[A-Z0-9.&-]+\)")
@@ -278,7 +286,9 @@ LOCAL_RE = re.compile(r"\b(india|indian|russians?|ethiopia|ethiopian|pakistan|pa
                       # v80v (1.12.2026): "Montenegrin President Warns Wage Hike Plan Will Fuel Inflation and Debt"; "Duterte defense
                       # tells International Criminal Court drug war killings aren't crimes against humanity"
                       r"montenegr\w*|albania\w*|bosnia\w*|croatia\w*|sloven\w*|slovak\w*|kosovo|north macedonia\w*|duterte|"
-                      r"marcos jr|international criminal court)\b", re.I)
+                      r"marcos jr|international criminal court|"
+                      # v80y: "Cambodia investigates viral plea from man forced to fight in Ukraine war" (2.12.2026)
+                      r"cambodia|cambodian|laos|laotian)\b", re.I)
 # v77b: another country's central bank on its own rates ("Canadian inflation could end the year below Bank of Canada forecast",
 # "India swaps, treasury bills signal possibility of outsized RBI rate hike") — the Fed, ECB, BOJ, BOE stay.
 _FAR_CENTRAL_BANK_RE = re.compile(r"\b(?:bank of canada|boc|reserve bank of (?:india|australia|new zealand)|rbi|rba|rbnz|"
