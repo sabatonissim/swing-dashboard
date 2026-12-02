@@ -4867,3 +4867,29 @@ def test_v80x_morning_headlines_of_2_12():
                       ("נעצרת בעקבות ריצוד עליית הריבית", "בגלל דאגות מהעלאת ריבית")):
         out = tf.fix_he(bad)
         assert good in out and tf.fix_he(out) == out, out
+
+
+def test_v80y_midday_headlines_of_2_12():
+    """v80y (home page 2.12.2026 midday, after v80x was uploaded)."""
+    import news_links as nl
+    import translation_fixes as tf
+    for t in ("+91%, +86%: See which stocks are in and out of our AI-picks for December",
+              "Public Service Enterprise Group (PEG) Stock Looks In Line With Its Earnings Power",
+              "New Inflation Data Shows Trumpflation Is Evolving, Which Is Terrible News for a Historically Pricey, AI-Driven Stock Market",
+              "Rethinking The Commodity Inflation Hedge", "Top managers’ Q3 earnings stars",
+              "Cambodia investigates viral plea from man forced to fight in Ukraine war"):
+        assert nl.is_unwanted_headline(t), t
+    for t in ("Nvidia results in line with estimates as data center sales grow", "Stocks Are Going 23/5. Is This the End of the Opening Gap?",
+              "US imposes tariffs on solar panels from Cambodia and Vietnam", "Brent jumps following drawdown in US crude stocks",
+              "Salesforce Stock Needs Help. A Strong Earnings Report Would Be a Start.", "Inflation is bad news for stocks, Fed's Waller says"):
+        assert not nl.is_unwanted_headline(t), t
+    p = tf.prep_en
+    assert p("Brent jumps following drawdown in US crude stocks").endswith("crude inventories")
+    assert p("Oil stocks rally as crude jumps") == "Oil stocks rally as crude jumps" or "inventories" not in p("Oil stocks rally as crude jumps")
+    assert "Futures are mixed" in p("Stock Futures Turn Mixed As AI Stocks Retreat")
+    assert p("Bitcoin treasury stocks: bargains and risks").startswith("stocks of companies that hold Bitcoin")
+    for bad, good in (("ברנט קופץ בעקבות ירידה במניות הנפט בארה\"ב", "במלאי הנפט"),
+                      ("החוזים עתידיים על המניות משתלבים ככל שמניות הבינה המלאכותית נסוגות", "מעורבים"),
+                      ("מניות האוצר של ביטקוין: מציאות וסיכונים", "חברות המחזיקות ביטקוין")):
+        out = tf.fix_he(bad)
+        assert good in out and tf.fix_he(out) == out, out
