@@ -14,7 +14,7 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10        # v82: + the calendar collector (9 official pages, 30 s each at worst) every 3 days
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,3 +26,10 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
+      # v82: the official release dates of the coming months/year (BLS, BEA, Census, the Fed, NYSE holidays) — the yearly
+      # copy by hand, done by itself. Works only every 3 days (one small database row otherwise). Its problems show in the
+      # health check (calendar.collector), so a failure here never marks the economic numbers' run as failed.
+      - run: python -u calendar_refresh.py
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
