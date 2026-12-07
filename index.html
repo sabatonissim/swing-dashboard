@@ -6887,6 +6887,17 @@ function fmtCompactShort(v){
   return sign+abs.toFixed(1);
 }
 
+// v86 (owner: "on the stock page, hovering a value should show it at once — now you have to play with it"): Chart.js
+// showed a tooltip only with the mouse exactly on a bar / point, after a short fade. Now anywhere above a column of the
+// chart shows that column's values, at once. Per-chart options still win (the sector chart keeps 'nearest').
+function chartHoverDefaults(){
+  if(typeof Chart === 'undefined' || Chart.__swingHover) return;
+  Chart.__swingHover = true;
+  Object.assign(Chart.defaults.interaction, {mode: 'index', intersect: false, axis: 'x'});
+  Chart.defaults.plugins.tooltip.animation.duration = 0;
+  Chart.defaults.transitions.active.animation.duration = 0;
+}
+document.addEventListener('DOMContentLoaded', chartHoverDefaults);
 function fundBarOptions(valueFormatter){
   return {
     responsive:false, maintainAspectRatio:false,
@@ -7865,6 +7876,7 @@ function renderFundamentals(data, containerId){
 
   Chart.defaults.color = '#8a93a3';
   Chart.defaults.font.family = "'JetBrains Mono', monospace";
+  chartHoverDefaults();
 
   function safeChart(ctx, config){
     if(!ctx) return;
