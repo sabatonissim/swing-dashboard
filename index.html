@@ -10364,8 +10364,8 @@ function _themeHistoryHtml(t, en){
       ? `The bigger picture: the theme's low was on <b>${_tlDay(cl.low)}</b>; since then ${num(cl.rise)} (S&P 500 ${num(cl.spy_rise)}). The first "${name(cl.signal_label === 'hot' ? 'h' : 'w')}" after the low came on <b>${_tlDay(cl.signal)}</b>, after ${num(cl.before_signal)} of it; from that day ${num(cl.after_signal)} (S&P 500 ${num(cl.spy_after_signal)}). Since then the label was heating or hot on ${cl.sessions_on} of ${cl.sessions} sessions.`
       : `התמונה הגדולה: השפל של הנושא היה ב-<b>${_tlDay(cl.low)}</b>; מאז ${num(cl.rise)} (S&amp;P 500 ${num(cl.spy_rise)}). ה"${name(cl.signal_label === 'hot' ? 'h' : 'w')}" הראשון אחרי השפל הגיע ב-<b>${_tlDay(cl.signal)}</b>, אחרי ${num(cl.before_signal)} מהעלייה; מאותו יום ${num(cl.after_signal)} (S&amp;P 500 ${num(cl.spy_after_signal)}). מאז התווית הייתה "מתחמם" או "חם" ב-${cl.sessions_on} מתוך ${cl.sessions} ימי מסחר.`);
     if(s.wiki_jump) lines.push(en
-      ? `Before that: Wikipedia views of the theme's pages jumped ×${s.wiki_jump.ratio} in the week of ${_tlDay(s.wiki_jump.week)}.`
-      : `לפני כן: הצפיות בדפי הנושא בוויקיפדיה קפצו פי ${s.wiki_jump.ratio} בשבוע של ${_tlDay(s.wiki_jump.week)}.`);
+      ? `In the 8 weeks before ${_tlDay(s.start)}: Wikipedia views of the theme's pages jumped ×${s.wiki_jump.ratio} in the week of ${_tlDay(s.wiki_jump.week)}.`
+      : `ב-8 השבועות שלפני ${_tlDay(s.start)}: הצפיות בדפי הנושא בוויקיפדיה קפצו פי ${s.wiki_jump.ratio} בשבוע של ${_tlDay(s.wiki_jump.week)}.`);
   } else {
     let i = last;
     while(i > 0 && L[i - 1] === L[last]) i--;
