@@ -466,6 +466,7 @@
   .win-rate-badge{font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;padding:2px 7px;border:1px solid;border-radius:20px;white-space:nowrap;}
   .bt-stats-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px;}
   .bt-stat-card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;text-align:center;}
+  .bt-stat-card.bt-vs{border-color:var(--amber);}
   .bt-stat-card .k{font-size:10.5px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px;}
   .bt-stat-card .v{font-family:'JetBrains Mono',monospace;font-size:19px;font-weight:700;}
   .bt-stat-card .sub{font-size:10.5px;color:var(--text-dim);margin-top:2px;}
@@ -2474,16 +2475,22 @@ function renderBacktestPatternSummary(){
   const winKey = backtestHorizon === 20 ? 'win_rate_20d' : 'win_rate_10d';
   const retKey = backtestHorizon === 20 ? 'avg_return_20d' : 'avg_return_10d';
   const nKey = backtestHorizon === 20 ? 'n_20d' : 'n';
-  const sorted = rows.slice().filter(r => r[winKey] != null && r[retKey] != null).sort((a,b) => b[winKey] - a[winKey]);
+  const vsKey = backtestHorizon === 20 ? 'vs_spy_20d' : 'vs_spy_10d';
+  const beatKey = backtestHorizon === 20 ? 'beat_spy_20d' : 'beat_spy_10d';
+  const hasSpy = rows.some(r => r[vsKey] != null);
+  // v81: sorted by the result against the S&P 500 when it is known (a raw return mostly says what the market did)
+  const sorted = rows.slice().filter(r => r[winKey] != null && r[retKey] != null)
+    .sort((a,b) => hasSpy ? ((b[vsKey] ?? -1e9) - (a[vsKey] ?? -1e9)) : (b[winKey] - a[winKey]));
   if(!sorted.length){
     el.innerHTML = '';
     return;
   }
+  const sgn = v => v == null ? '—' : `${v>=0?'+':''}${v}%`;
   el.innerHTML = `
     <div class="dd-section-title">${t?`Pattern Comparison (${backtestHorizon}d)`:`השוואת תבניות (${backtestHorizon} ימים)`}</div>
     <div style="font-size:11px;color:var(--text-dim);margin:-4px 0 8px;">${t
-      ? 'Independent signals only: the same stock + pattern is counted once per holding period, so repeated scans do not inflate the numbers.'
-      : 'רק סריקות בלתי-תלויות: אותה מניה + תבנית נספרת פעם אחת בכל תקופת החזקה, כך שסריקות חוזרות לא מנפחות את המספרים.'}</div>
+      ? 'Independent signals only: the same stock + pattern is counted once per holding period, so repeated scans do not inflate the numbers.' + (hasSpy ? ' "vs S&P 500" = the return minus what the S&P 500 did over the same days; sorted by it.' : '')
+      : 'רק סריקות בלתי-תלויות: אותה מניה + תבנית נספרת פעם אחת בכל תקופת החזקה, כך שסריקות חוזרות לא מנפחות את המספרים.' + (hasSpy ? ' "מול S&P 500" = התשואה פחות מה ש-S&P 500 עשה באותם ימים; הטבלה ממוינת לפיו.' : '')}</div>
     <div style="overflow-x:auto;margin-bottom:16px;">
       <table class="bt-signals-table">
         <thead><tr>
@@ -2491,6 +2498,7 @@ function renderBacktestPatternSummary(){
           <th>${t?'Scans':'סריקות'}</th>
           <th>${t?'Win Rate':'אחוז הצלחה'}</th>
           <th>${t?'Avg Return':'תשואה ממוצעת'}</th>
+          ${hasSpy ? `<th>${t?'vs S&P 500':'מול S&P 500'}</th><th>${t?'Beat it':'ניצחו את המדד'}</th>` : ''}
         </tr></thead>
         <tbody>
           ${sorted.map(r => {
@@ -2498,12 +2506,15 @@ function renderBacktestPatternSummary(){
             const ret = r[retKey];
             const wrColor = wr>=55?'var(--green)':wr>=45?'var(--amber)':'var(--red)';
             const retColor = ret>=0?'var(--green)':'var(--red)';
+            const vs = r[vsKey], beat = r[beatKey];
             const isActive = backtestPattern === r.pattern_type;
             return `<tr style="cursor:pointer;${isActive?'background:rgba(232,163,61,.08);':''}" onclick="setBacktestPattern('${r.pattern_type.replace(/'/g,"\\'")}')">
               <td>${patternLabel(r.pattern_type)}</td>
               <td>${r[nKey] ?? r.n}</td>
               <td style="color:${wrColor}">${wr}%</td>
               <td style="color:${retColor}">${ret>=0?'+':''}${ret}%</td>
+              ${hasSpy ? `<td style="color:${vs==null?'var(--text-dim)':vs>=0?'var(--green)':'var(--red)'}">${sgn(vs)}</td>
+              <td style="color:${beat==null?'var(--text-dim)':beat>=55?'var(--green)':beat>=45?'var(--amber)':'var(--red)'}">${beat==null?'—':beat+'%'}</td>` : ''}
             </tr>`;
           }).join('')}
         </tbody>
@@ -2548,6 +2559,33 @@ function renderBacktestContent(data){
   const fmtPct = v => (v==null ? '—' : `${v>=0?'+':''}${v}%`);
   const medColor = (data.median_return ?? 0) >= 0 ? 'var(--green)' : 'var(--red)';
   const pfTxt = data.profit_factor==null ? '—' : data.profit_factor;
+  // v81: the same scans against the S&P 500 over the same days (null when the server could not get SPY's prices)
+  const hasSpy = data.vs_spy_avg != null;
+  const pctCol = v => v==null ? 'var(--text-dim)' : v>=0 ? 'var(--green)' : 'var(--red)';
+  const beatCol = v => v==null ? 'var(--text-dim)' : v>=55 ? 'var(--green)' : v>=45 ? 'var(--amber)' : 'var(--red)';
+  const spyCards = hasSpy ? `
+      <div class="bt-stat-card"><div class="k">${t?'S&P 500, same days':'S&P 500 באותם ימים'}</div><div class="v" style="color:${pctCol(data.spy_avg)}">${fmtPct(data.spy_avg)}</div></div>
+      <div class="bt-stat-card bt-vs"><div class="k">${t?'vs S&P 500':'מול S&P 500'}</div><div class="v" style="color:${pctCol(data.vs_spy_avg)}">${fmtPct(data.vs_spy_avg)}</div><div class="sub">${t?'median':'חציון'} ${fmtPct(data.vs_spy_median)}</div></div>
+      <div class="bt-stat-card bt-vs"><div class="k">${t?'Beat the S&P 500':'ניצחו את המדד'}</div><div class="v" style="color:${beatCol(data.beat_spy)}">${data.beat_spy}%</div><div class="sub">${t?`of ${data.spy_n} scans`:`מתוך ${data.spy_n} סריקות`}</div></div>` : '';
+  const regimeLabel = r => r === 'above'
+    ? (t ? 'S&P 500 above its 50-day average' : 'S&P 500 מעל הממוצע של 50 יום')
+    : (t ? 'S&P 500 below its 50-day average' : 'S&P 500 מתחת לממוצע של 50 יום');
+  const regimeHtml = (data.regime_breakdown && data.regime_breakdown.length) ? `
+    <div class="dd-section-title">${t?'By the market on the scan day':'לפי מצב השוק ביום הסריקה'}</div>
+    <div style="font-size:11px;color:var(--text-dim);margin:-4px 0 8px;">${t
+      ? 'The S&P 500 against its 50-day average on the trading day before the scan. A pattern can work in a rising market and fail in a falling one — this shows which kind of market the numbers above come from.'
+      : 'S&P 500 מול הממוצע של 50 יום ביום המסחר שלפני הסריקה. תבנית יכולה לעבוד בשוק עולה ולהיכשל בשוק יורד — כאן רואים מאיזה שוק באים המספרים למעלה.'}</div>
+    <div style="overflow-x:auto;margin-bottom:16px;">
+      <table class="bt-signals-table">
+        <thead><tr><th>${t?'Market':'מצב השוק'}</th><th>${t?'Scans':'סריקות'}</th><th>${t?'Avg Return':'תשואה ממוצעת'}</th><th>${t?'vs S&P 500':'מול S&P 500'}</th><th>${t?'Beat it':'ניצחו את המדד'}</th></tr></thead>
+        <tbody>${data.regime_breakdown.map(b => b.n ? `<tr>
+          <td>${regimeLabel(b.regime)}</td><td>${b.n}</td>
+          <td style="color:${pctCol(b.avg_return)}">${fmtPct(b.avg_return)}</td>
+          <td style="color:${pctCol(b.vs_spy_avg)}">${fmtPct(b.vs_spy_avg)}</td>
+          <td style="color:${beatCol(b.beat_spy)}">${b.beat_spy==null?'—':b.beat_spy+'%'}</td></tr>`
+          : `<tr><td>${regimeLabel(b.regime)}</td><td>0</td><td colspan="3" style="color:var(--text-dim)">${t?'No scans from a market like this yet':'עוד אין סריקות משוק כזה'}</td></tr>`).join('')}</tbody>
+      </table>
+    </div>` : '';
   const thinBanner = sm.thin ? `
     <div class="bt-warn">${t
       ? `Thin sample: ${data.n} independent signals from only ${sm.distinct_days} scan day${sm.distinct_days===1?'':'s'} (${_dm(sm.first_date)} → ${_dm(sm.last_date)}). That is a snapshot of one market stretch, not statistical proof — treat these numbers as a first look, and let the history build up.`
@@ -2562,6 +2600,7 @@ function renderBacktestContent(data){
       <div class="bt-stat-card"><div class="k">${t?'Independent signals':'סריקות בלתי-תלויות'}</div><div class="v">${data.n}</div><div class="sub">${t?`of ${data.n_raw} raw rows`:`מתוך ${data.n_raw} שורות גולמיות`}</div></div>
       <div class="bt-stat-card"><div class="k">${t?'Win Rate':'אחוז הצלחה'}</div><div class="v" style="color:${wrColor}">${wr}%</div></div>
       <div class="bt-stat-card"><div class="k">${t?'Avg Return':'תשואה ממוצעת'}</div><div class="v" style="color:${avgColor}">${fmtPct(data.avg_return)}</div></div>
+      ${spyCards}
       <div class="bt-stat-card"><div class="k">${t?'Median Return':'תשואה חציונית'}</div><div class="v" style="color:${medColor}">${fmtPct(data.median_return)}</div></div>
       <div class="bt-stat-card"><div class="k">${t?'Avg win / avg loss':'רווח ממוצע / הפסד ממוצע'}</div><div class="v" style="font-size:14px;"><span style="color:var(--green)">${fmtPct(data.avg_win)}</span> / <span style="color:var(--red)">${fmtPct(data.avg_loss)}</span></div></div>
       <div class="bt-stat-card"><div class="k">${t?'Profit factor':'פרופיט פקטור'}</div><div class="v">${pfTxt}</div></div>
@@ -2581,9 +2620,11 @@ function renderBacktestContent(data){
         <div class="label">${bucketLabels[b.rs_bucket]||b.rs_bucket} (${b.n})</div>
         <div class="row"><span>${t?'Win rate':'הצלחה'}</span><span style="color:${b.win_rate>=55?'var(--green)':b.win_rate>=45?'var(--amber)':'var(--red)'}">${b.win_rate}%</span></div>
         <div class="row"><span>${t?'Avg return':'תשואה ממוצעת'}</span><span style="color:${b.avg_return>=0?'var(--green)':'var(--red)'}">${b.avg_return>=0?'+':''}${b.avg_return}%</span></div>
+        ${b.vs_spy_avg != null ? `<div class="row"><span>${t?'vs S&P 500':'מול S&P 500'}</span><span style="color:${pctCol(b.vs_spy_avg)}">${fmtPct(b.vs_spy_avg)}</span></div>` : ''}
       </div>
     `).join('') + `</div>`;
   }
+  html += regimeHtml;
 
   // Monthly/quarterly breakdown — an overall win rate can hide a pattern
   // that only works in certain stretches (e.g. trending markets) and
@@ -2612,15 +2653,17 @@ function renderBacktestContent(data){
           <th>${t?'Pattern':'תבנית'}</th>
           <th>RS</th>
           <th>${t?'Return':'תשואה'}</th>
+          ${hasSpy ? `<th>${t?'vs S&P 500':'מול S&P 500'}</th>` : ''}
         </tr></thead>
         <tbody>
           ${data.signals.slice(0, 100).map(s => `
             <tr>
-              <td style="font-weight:700;">${s.ticker}</td>
+              <td style="font-weight:700;">${escH(s.ticker)}</td>
               <td>${s.date}</td>
               <td>${patternLabel(s.pattern_type)}</td>
               <td>${s.rs_rating ?? '—'}</td>
               <td style="color:${s.return>=0?'var(--green)':'var(--red)'}">${s.return>=0?'+':''}${s.return}%</td>
+              ${hasSpy ? `<td style="color:${s.vs_spy==null?'var(--text-dim)':s.vs_spy>=0?'var(--green)':'var(--red)'}">${fmtPct(s.vs_spy)}</td>` : ''}
             </tr>
           `).join('')}
         </tbody>

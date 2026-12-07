@@ -1017,6 +1017,89 @@ def _median(vals):
     return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
 
 
+# ------------------------------------------------------------------
+# v81 (owner, 3.12.2026): every scan result next to the S&P 500 over the same days.
+# A raw return says little on its own: in 3-17.11 the scans averaged -4.1% after 10 days, but SPY fell -3.4% over the
+# same days, so against the market they were roughly even (-0.7%) and some patterns beat it clearly (HISTORY §27.3קח).
+#   spy return : SPY close of the scan day -> SPY close `horizon` trading days later (the same bars the stock's
+#                forward return counts: the scanner takes closes.iloc[horizon] from the scan day's own bar)
+#   regime     : on the trading day BEFORE the scan (known at scan time), SPY close above / below its 50-day average
+# SPY's daily closes come from Yahoo and are kept in memory (no database). If Yahoo does not answer, the answer simply
+# has no comparison (the fields are null) and the page shows the old numbers only.
+# ------------------------------------------------------------------
+SPY_REGIME_DAYS = 50
+_SPY_CACHE_SEC = 6 * 3600
+_spy_cache = {"closes": None, "ts": 0.0}
+_spy_lock = threading.Lock()
+
+
+def _spy_closes():
+    """[(date, close), ...] oldest first, SPY daily closes for ~2 years, or None."""
+    c = _spy_cache
+    if c["closes"] is not None and time.time() - c["ts"] < _SPY_CACHE_SEC:
+        return c["closes"]
+    with _spy_lock:
+        if c["closes"] is not None and time.time() - c["ts"] < _SPY_CACHE_SEC:
+            return c["closes"]
+        try:
+            hist = yf.Ticker("SPY").history(period="2y", interval="1d", auto_adjust=False)
+            closes = hist["Close"].dropna()
+            out = [(d.date(), float(v)) for d, v in closes.items() if math.isfinite(float(v))]
+            now_et = dt.now(_EM_NY)
+            # today's bar is not a closed day before the close (the same rule as the event history)
+            if out and out[-1][0] == now_et.date() and (now_et.hour, now_et.minute) < (16, 5):
+                out = out[:-1]
+            if len(out) < SPY_REGIME_DAYS + 20:
+                raise ValueError(f"only {len(out)} SPY closes")
+            c.update(closes=out, ts=time.time())
+        except Exception as e:
+            print(f"[warn] SPY closes for the S&P comparison: {type(e).__name__}: {e}")
+            if c["closes"] is None:
+                return None
+            c["ts"] = time.time() - _SPY_CACHE_SEC + 600   # keep the old copy, try again in 10 minutes
+        return c["closes"]
+
+
+def spy_context(day, horizon, closes):
+    """(spy_return_pct or None, regime 'above'/'below' or None) for a scan made on `day` (a date).
+    closes: [(date, close), ...] oldest first."""
+    if not closes:
+        return None, None
+    import bisect
+    dates = [d for d, _ in closes]
+    i = bisect.bisect_left(dates, day)
+    spy_ret = None
+    if i < len(dates) and dates[i] == day and i + horizon < len(dates):
+        spy_ret = round((closes[i + horizon][1] / closes[i][1] - 1) * 100, 2)
+    regime = None
+    if i >= SPY_REGIME_DAYS:   # i = index of the scan day (or of the first day after it): the day before is i - 1
+        prior = [v for _, v in closes[i - SPY_REGIME_DAYS:i]]
+        regime = "above" if prior[-1] > sum(prior) / len(prior) else "below"
+    return spy_ret, regime
+
+
+def _scan_day(ts):
+    """The New York calendar day of a scan timestamp."""
+    try:
+        return ts.astimezone(_EM_NY).date() if getattr(ts, "tzinfo", None) else ts.date()
+    except Exception:
+        return ts.date()
+
+
+def vs_spy_summary(items):
+    """items: [{"ret": float, "spy": float or None}, ...] -> n with SPY, SPY average, average and median of
+    (ret - spy), and the share that beat SPY. Nones when no item has SPY."""
+    pairs = [(it["ret"], it["spy"]) for it in items if it.get("spy") is not None]
+    if not pairs:
+        return {"spy_n": 0, "spy_avg": None, "vs_spy_avg": None, "vs_spy_median": None, "beat_spy": None}
+    rel = [r - s for r, s in pairs]
+    return {"spy_n": len(pairs),
+            "spy_avg": round(sum(s for _, s in pairs) / len(pairs), 2),
+            "vs_spy_avg": round(sum(rel) / len(rel), 2),
+            "vs_spy_median": round(_median(rel), 2),
+            "beat_spy": round(100 * sum(1 for x in rel if x > 0) / len(rel), 1)}
+
+
 @app.get("/api/backtest")
 def get_backtest_endpoint(pattern: str = Query(default="all", max_length=60), horizon: int = Query(default=10)):
     # v50: only "all" or a pattern from the picker's own list (already in memory) reaches the database. Any other text
@@ -1055,6 +1138,9 @@ def get_backtest(pattern: str = "all", horizon: int = 10):
         raw_rows = cur.fetchall()
 
     rows = _independent_signals(raw_rows, horizon)
+    spy_closes = _spy_closes() if rows else None
+    for r in rows:
+        r["spy"], r["regime"] = spy_context(_scan_day(r["timestamp"]), horizon, spy_closes)
     empty = {
         "pattern": pattern, "horizon": horizon, "n": 0, "n_raw": len(raw_rows),
         "win_rate": None, "avg_return": None, "median_return": None, "max_drawdown": None,
@@ -1099,15 +1185,30 @@ def get_backtest(pattern: str = "all", horizon: int = 10):
         rs = r["rs_rating"]
         if rs is None:
             continue
-        (bucket_rows["80+"] if rs >= 80 else bucket_rows["50-79"] if rs >= 50 else bucket_rows["under_50"]).append(r["fwd_return"])
+        (bucket_rows["80+"] if rs >= 80 else bucket_rows["50-79"] if rs >= 50 else bucket_rows["under_50"]).append(r)
     rs_breakdown = []
-    for label, rets in bucket_rows.items():
-        if rets:
+    for label, items in bucket_rows.items():
+        if items:
+            rets = [x["fwd_return"] for x in items]
+            vs = vs_spy_summary([{"ret": x["fwd_return"], "spy": x["spy"]} for x in items])
             rs_breakdown.append({
                 "rs_bucket": label, "n": len(rets),
                 "win_rate": round(100 * sum(1 for p in rets if p > 0) / len(rets), 1),
                 "avg_return": round(sum(rets) / len(rets), 2),
+                "vs_spy_avg": vs["vs_spy_avg"], "beat_spy": vs["beat_spy"],
             })
+
+    # v81: against the S&P 500, overall and by the market's state on the scan day
+    vs_all = vs_spy_summary([{"ret": r["fwd_return"], "spy": r["spy"]} for r in rows])
+    regime_breakdown = []
+    for regime in ("above", "below"):
+        items = [r for r in rows if r["regime"] == regime]
+        vs = vs_spy_summary([{"ret": r["fwd_return"], "spy": r["spy"]} for r in items])
+        regime_breakdown.append({
+            "regime": regime, "n": len(items),
+            "avg_return": round(sum(r["fwd_return"] for r in items) / len(items), 2) if items else None,
+            "vs_spy_avg": vs["vs_spy_avg"], "beat_spy": vs["beat_spy"],
+        })
 
     def _period_breakdown(period_key_fn):
         buckets = {}
@@ -1123,6 +1224,7 @@ def get_backtest(pattern: str = "all", horizon: int = 10):
         "ticker": r["ticker"], "date": r["timestamp"].strftime("%Y-%m-%d"),
         "pattern_type": r["pattern_type"], "rs_rating": r["rs_rating"],
         "entry_price": r["entry_price"], "return": round(r["fwd_return"], 2),
+        "vs_spy": round(r["fwd_return"] - r["spy"], 2) if r["spy"] is not None else None,
     } for r in rows]
     signals.reverse()   # newest first for the table (the curve above is chronological)
 
@@ -1137,6 +1239,9 @@ def get_backtest(pattern: str = "all", horizon: int = 10):
         "equity_curve": equity_curve,
         "equity_method": "daily_cohorts",
         "rs_breakdown": rs_breakdown,
+        "spy_n": vs_all["spy_n"], "spy_avg": vs_all["spy_avg"], "vs_spy_avg": vs_all["vs_spy_avg"],
+        "vs_spy_median": vs_all["vs_spy_median"], "beat_spy": vs_all["beat_spy"],
+        "regime_breakdown": regime_breakdown if spy_closes else [],
         "monthly_breakdown": _period_breakdown(lambda ts: ts.strftime("%Y-%m")),
         "quarterly_breakdown": _period_breakdown(lambda ts: f"{ts.year}-Q{(ts.month-1)//3+1}"),
         "signals": signals,
@@ -1415,21 +1520,25 @@ def get_pattern_stats():
         )
         raw = cur.fetchall()
 
+    spy_closes = _spy_closes() if raw else None
     stats = {}
     for horizon, col in ((10, "forward_return_10d"), (20, "forward_return_20d")):
         rows = [{"ticker": r["ticker"], "pattern_type": r["pattern_type"], "timestamp": r["timestamp"], "fwd_return": r[col]}
                 for r in raw if r[col] is not None]
         per = {}
         for r in _independent_signals(rows, horizon):
-            per.setdefault(r["pattern_type"], []).append(r["fwd_return"])
-        for ptype, rets in per.items():
-            stats.setdefault(ptype, {"pattern_type": ptype})[horizon] = rets
+            spy, _ = spy_context(_scan_day(r["timestamp"]), horizon, spy_closes)
+            per.setdefault(r["pattern_type"], []).append({"ret": r["fwd_return"], "spy": spy})
+        for ptype, items in per.items():
+            stats.setdefault(ptype, {"pattern_type": ptype})[horizon] = items
 
     out = []
     for ptype, d in stats.items():
-        r10, r20 = d.get(10, []), d.get(20, [])
+        i10, i20 = d.get(10, []), d.get(20, [])
+        r10, r20 = [x["ret"] for x in i10], [x["ret"] for x in i20]
         if len(r10) < 5:
             continue
+        v10, v20 = vs_spy_summary(i10), vs_spy_summary(i20)
         out.append({
             "pattern_type": ptype,
             "n": len(r10), "n_20d": len(r20),
@@ -1437,6 +1546,9 @@ def get_pattern_stats():
             "avg_return_10d": round(sum(r10) / len(r10), 2),
             "win_rate_20d": round(100 * sum(1 for x in r20 if x > 0) / len(r20), 1) if r20 else None,
             "avg_return_20d": round(sum(r20) / len(r20), 2) if r20 else None,
+            # v81: against the S&P 500 over the same days
+            "vs_spy_10d": v10["vs_spy_avg"], "beat_spy_10d": v10["beat_spy"],
+            "vs_spy_20d": v20["vs_spy_avg"], "beat_spy_20d": v20["beat_spy"],
         })
     out.sort(key=lambda x: x["win_rate_10d"], reverse=True)
     return out

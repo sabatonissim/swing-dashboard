@@ -4931,3 +4931,42 @@ def test_v80z_evening_headlines_of_2_12():
         out = tf.fix_he(bad)
         assert good in out and tf.fix_he(out) == out, out
     assert "הובלות" not in tf.fix_he("Gitlab עולה ברווחים; Okta Falls ב-Outlook | הובלות מניות")
+
+
+def test_v81_scans_against_the_sp500(api):
+    """v81 (3.12.2026): each scan result next to SPY over the same days, and the market's state on the scan day."""
+    import datetime as d
+    start = d.date(2026, 1, 1)
+    days = [start + d.timedelta(days=i) for i in range(200)]
+    # SPY rises 1 a day for 120 days, then falls 1 a day
+    closes = [(day, 100.0 + i if i < 120 else 220.0 - (i - 120) * 1.0) for i, day in enumerate(days)]
+    # a scan on day 60 (a rising market): SPY 160 -> 170 over 10 days = +6.25%
+    ret, regime = api.spy_context(days[60], 10, closes)
+    assert ret == 6.25 and regime == "above"
+    # a scan deep in the fall: the day before is below its 50-day average
+    ret, regime = api.spy_context(days[190], 5, closes)
+    assert regime == "below" and ret == round((closes[195][1] / closes[190][1] - 1) * 100, 2)
+    # not enough days after the scan yet / not enough history before it
+    assert api.spy_context(days[195], 10, closes)[0] is None
+    assert api.spy_context(days[10], 10, closes) == (round((closes[20][1] / closes[10][1] - 1) * 100, 2), None)
+    # a scan on a day that is not a trading day: no return, but the regime is still known
+    assert api.spy_context(d.date(2027, 1, 1), 10, closes)[0] is None
+    assert api.spy_context(days[60], 10, None) == (None, None)
+    # the regime uses the day BEFORE the scan, not the scan day's own close
+    up_then_crash = [(day, 100.0 + i) for i, day in enumerate(days[:80])]
+    up_then_crash[70] = (days[70], 1.0)
+    assert api.spy_context(days[70], 5, up_then_crash)[1] == "above"
+    assert api.spy_context(days[71], 5, up_then_crash)[1] == "below"
+
+    s = api.vs_spy_summary([{"ret": -4.0, "spy": -3.0}, {"ret": 2.0, "spy": -3.0}, {"ret": 1.0, "spy": None}])
+    assert s == {"spy_n": 2, "spy_avg": -3.0, "vs_spy_avg": 2.0, "vs_spy_median": 2.0, "beat_spy": 50.0}   # -1 and +5
+    assert api.vs_spy_summary([{"ret": 1.0, "spy": None}])["vs_spy_avg"] is None
+    assert api.vs_spy_summary([])["beat_spy"] is None
+
+
+def test_v81_page_shows_the_comparison():
+    """The performance page reads the new fields (v81), and hides them when the server has no SPY prices."""
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    for key in ("vs_spy_avg", "beat_spy", "regime_breakdown", "vs_spy_10d", "beat_spy_10d", "s.vs_spy"):
+        assert key in html, key
+    assert "const hasSpy = data.vs_spy_avg != null;" in html
