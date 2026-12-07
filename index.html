@@ -1175,6 +1175,12 @@
   .al-sec{font-size:12px;font-weight:700;color:var(--text-dim);margin:14px 0 6px;}
   .al-tabs{display:flex;gap:6px;margin:4px 0 2px;flex-wrap:wrap;}
   .al-list{max-height:min(46vh,420px);overflow-y:auto;}
+  /* v86c: the floating window over a chart (chartFloatTip) — above the chart, over the page */
+  .chart-tip{position:fixed;z-index:10050;pointer-events:none;display:none;max-width:min(320px,calc(100vw - 16px));
+    background:rgba(15,18,22,.94);color:#e8ebef;border:1px solid rgba(255,255,255,.16);border-radius:7px;
+    box-shadow:0 6px 18px rgba(0,0,0,.35);padding:6px 9px;font:11.5px/1.45 'JetBrains Mono',monospace;white-space:nowrap;}
+  .chart-tip .ct-title{font-weight:700;margin-bottom:2px;}
+  .chart-tip .ct-dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:0;}
   .al-how{margin-top:10px;} .al-how summary{cursor:pointer;font-size:12.5px;color:var(--text-dim);text-decoration:underline;text-underline-offset:3px;}
   .al-text{font-size:13px;line-height:1.55;margin:4px 0;}
   .al-text.dim{color:var(--text-dim);font-size:12px;}
@@ -6896,18 +6902,44 @@ function chartHoverDefaults(){
   Object.assign(Chart.defaults.interaction, {mode: 'index', intersect: false, axis: 'x'});
   Chart.defaults.plugins.tooltip.animation.duration = 0;
   Chart.defaults.transitions.active.animation.duration = 0;
-  // v86b (owner, TEAM's P/E chart: the box hid the lines): the box sits in a top corner of the chart, on the side away
-  // from the mouse, and is compact — what is under the mouse stays visible.
-  Chart.Tooltip.positioners.awayFromMouse = function(items, pos){
-    const a = this.chart.chartArea;
-    if(!a || !pos) return false;
-    const mouseRight = pos.x > (a.left + a.right) / 2;
-    return {x: mouseRight ? a.left + 2 : a.right - 2, y: a.top + 2, xAlign: mouseRight ? 'left' : 'right', yAlign: 'top'};
-  };
-  Object.assign(Chart.defaults.plugins.tooltip, {position: 'awayFromMouse', caretSize: 0, padding: 6, boxWidth: 8, boxHeight: 8,
-    boxPadding: 3, titleMarginBottom: 3, backgroundColor: 'rgba(15,18,22,.88)'});
-  Chart.defaults.plugins.tooltip.titleFont = {size: 11, weight: 'bold'};
-  Chart.defaults.plugins.tooltip.bodyFont = {size: 11};
+  // v86c (owner: the box inside the chart hid the lines, and on a chart that scrolls sideways a box in its corner was
+  // out of sight): a floating window ABOVE the chart, over the page, following the mouse sideways — never on the lines.
+  Chart.defaults.plugins.tooltip.enabled = false;
+  Chart.defaults.plugins.tooltip.external = chartFloatTip;
+  window.addEventListener('scroll', () => { const el = document.getElementById('chart-tip'); if(el) el.style.display = 'none'; }, {passive: true, capture: true});
+}
+function chartFloatTip(context){
+  const {chart, tooltip} = context;
+  let el = document.getElementById('chart-tip');
+  if(!el){ el = document.createElement('div'); el.id = 'chart-tip'; el.className = 'chart-tip'; el.setAttribute('role', 'tooltip'); document.body.appendChild(el); }
+  if(!tooltip || tooltip.opacity === 0){ el.style.display = 'none'; return; }
+  const lines = [];
+  (tooltip.title || []).forEach(t => lines.push(`<div class="ct-title" dir="auto">${escH(t)}</div>`));
+  (tooltip.body || []).forEach((b, i) => {
+    const c = (tooltip.labelColors || [])[i] || {};
+    const col = typeof c.borderColor === 'string' && c.borderColor !== 'rgba(0,0,0,0.1)' ? c.borderColor : (typeof c.backgroundColor === 'string' ? c.backgroundColor : '#8a93a3');
+    (b.lines || []).forEach(t => lines.push(`<div class="ct-row" dir="auto"><span class="ct-dot" style="background:${escH(col)}"></span>${escH(t)}</div>`));
+  });
+  el.innerHTML = lines.join('');
+  el.style.display = 'block';
+  // the part of the chart that is on screen (it may scroll sideways inside its card)
+  const r = chart.canvas.getBoundingClientRect();
+  let top = r.top, bottom = r.bottom, left = r.left, right = r.right;
+  for(let p = chart.canvas.parentElement; p && p !== document.body; p = p.parentElement){
+    const cs = getComputedStyle(p);
+    if(/(auto|scroll|hidden)/.test(cs.overflowX + cs.overflowY)){
+      const pr = p.getBoundingClientRect();
+      top = Math.max(top, pr.top); bottom = Math.min(bottom, pr.bottom); left = Math.max(left, pr.left); right = Math.min(right, pr.right);
+    }
+  }
+  const w = el.offsetWidth, h = el.offsetHeight, gap = 8;
+  const mouseX = r.left + tooltip.caretX;
+  let x = Math.min(Math.max(mouseX - w / 2, Math.max(8, left)), Math.min(innerWidth - 8, Math.max(right, left + w)) - w);
+  let y = top - h - gap;                                 // above the chart
+  if(y < 8) y = bottom + gap;                            // no room above: under it
+  if(y + h > innerHeight - 8) y = Math.max(8, top - h - gap);
+  el.style.left = `${Math.round(Math.max(8, x))}px`;
+  el.style.top = `${Math.round(y)}px`;
 }
 document.addEventListener('DOMContentLoaded', chartHoverDefaults);
 function fundBarOptions(valueFormatter){
