@@ -6086,14 +6086,16 @@ def push_subscribe(body: PushSubscription, user_id: int = Depends(current_user_i
         # the same browser re-subscribing (or a device passed to another account) -> one row, owned by this user
         # v20e: a new device takes the account's economic-events choice (watch_macro is set per account in the panel)
         cur.execute("""INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, lang, watch_signals, watch_macro,
-                                                       watch_insider, watch_morning)
+                                                       watch_insider, watch_morning, watch_morning_list)
                        VALUES (%s, %s, %s, %s, %s, %s,
                                COALESCE((SELECT BOOL_OR(watch_macro) FROM push_subscriptions WHERE user_id = %s), FALSE),
                                COALESCE((SELECT BOOL_OR(watch_insider) FROM push_subscriptions WHERE user_id = %s), TRUE),
-                               COALESCE((SELECT BOOL_OR(watch_morning) FROM push_subscriptions WHERE user_id = %s), FALSE))
+                               COALESCE((SELECT BOOL_OR(watch_morning) FROM push_subscriptions WHERE user_id = %s), FALSE),
+                               (SELECT BOOL_OR(watch_morning_list) FROM push_subscriptions WHERE user_id = %s))
                        ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh,
                          auth = EXCLUDED.auth, lang = EXCLUDED.lang, watch_signals = EXCLUDED.watch_signals, fails = 0""",
-                    (user_id, body.endpoint, body.p256dh, body.auth, lang, body.watch_signals, user_id, user_id, user_id))
+                    (user_id, body.endpoint, body.p256dh, body.auth, lang, body.watch_signals, user_id, user_id, user_id,
+                     user_id))
         conn.commit()
     return {"subscribed": True}
 
@@ -6141,12 +6143,13 @@ def list_alerts(user_id: int = Depends(current_user_id)):
                        ORDER BY triggered_at IS NOT NULL, created_at DESC""", (user_id,))
         alerts = [dict(r) for r in cur.fetchall()]
         cur.execute("""SELECT COUNT(*) AS n, BOOL_OR(watch_signals) AS sig, BOOL_OR(watch_macro) AS mac,
-                              BOOL_OR(COALESCE(watch_insider, TRUE)) AS ins, BOOL_OR(watch_morning) AS mor
+                              BOOL_OR(COALESCE(watch_insider, TRUE)) AS ins, BOOL_OR(watch_morning) AS mor,
+                              BOOL_OR(COALESCE(watch_morning_list, watch_morning)) AS mlist
                        FROM push_subscriptions WHERE user_id = %s""", (user_id,))
         s = cur.fetchone()
     return {"alerts": alerts, "devices": s["n"] or 0, "watch_signals": bool(s["sig"]) if s["n"] else True,
             "watch_macro": bool(s["mac"]), "watch_insider": bool(s["ins"]) if s["n"] else True,
-            "watch_morning": bool(s["mor"])}
+            "watch_morning": bool(s["mor"]), "watch_morning_list": bool(s["mlist"])}
 
 
 class PriceAlertIn(BaseModel):
@@ -6224,13 +6227,20 @@ class AlertSettings(BaseModel):
     watch_macro: Optional[bool] = None     # v20e: reminders before major economic releases
     watch_insider: Optional[bool] = None   # v22b: insider buys/sales of watchlist stocks
     watch_morning: Optional[bool] = None   # v23: morning brief before the US open
+    watch_morning_list: Optional[bool] = None   # v84: "your stocks this morning", its own message
 
 
 @app.post("/api/alerts/settings")
 def alert_settings(body: AlertSettings, user_id: int = Depends(current_user_id)):
     with db_cursor() as (conn, cur):
         if body.watch_morning is not None:
+            # the watchlist message keeps following the brief until it is set on its own (NULL = follows watch_morning)
+            cur.execute("""UPDATE push_subscriptions SET watch_morning_list = watch_morning
+                           WHERE user_id = %s AND watch_morning_list IS NULL""", (user_id,))
             cur.execute("UPDATE push_subscriptions SET watch_morning = %s WHERE user_id = %s", (body.watch_morning, user_id))
+        if body.watch_morning_list is not None:
+            cur.execute("UPDATE push_subscriptions SET watch_morning_list = %s WHERE user_id = %s",
+                        (body.watch_morning_list, user_id))
         if body.watch_signals is not None:
             cur.execute("UPDATE push_subscriptions SET watch_signals = %s WHERE user_id = %s", (body.watch_signals, user_id))
         if body.watch_macro is not None:
@@ -6239,7 +6249,7 @@ def alert_settings(body: AlertSettings, user_id: int = Depends(current_user_id))
             cur.execute("UPDATE push_subscriptions SET watch_insider = %s WHERE user_id = %s", (body.watch_insider, user_id))
         conn.commit()
     return {"watch_signals": body.watch_signals, "watch_macro": body.watch_macro, "watch_insider": body.watch_insider,
-            "watch_morning": body.watch_morning}
+            "watch_morning": body.watch_morning, "watch_morning_list": body.watch_morning_list}
 
 
 # v20e: ~40 minutes before a major US economic release, a reminder to everyone who turned that on. Runs inside the

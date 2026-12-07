@@ -11,6 +11,8 @@ What a signed-in user can get, on every device where they turned notifications o
      (SEC Form 4, insider_trades.py). Its own switch (watch_insider), on by default.
   6. (v23) a morning brief at 08:00 ET on weekdays: today's economic releases, today's reports (watchlist first) and
      the last scan's signals — api_server's alert thread. Its own switch (watch_morning), off until turned on.
+     v84: two messages — the market brief (watch_morning) and "your stocks this morning" (watch_morning_list; NULL =
+     follows watch_morning), the second only when a watchlist stock has something to tell.
 Texts are factual ("JCI: new scanner signal — horizontal resistance breakout"), never advice.
 
 Web Push (the standard behind browser notifications) needs no paid service: the browser vendor (Google / Mozilla /
@@ -96,6 +98,7 @@ def ensure_tables(cur):
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_macro BOOLEAN DEFAULT FALSE;
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_insider BOOLEAN DEFAULT TRUE;
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_morning BOOLEAN DEFAULT FALSE;
+        ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_morning_list BOOLEAN;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS line_kind TEXT;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS anchor_date DATE;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS slope REAL;
@@ -174,7 +177,7 @@ def _send_one(sub: dict, payload: dict) -> str:
 
 
 KIND_HE = {"sig": "סריקה על מניה במעקב", "earn": "דוח של מניה במעקב", "ins": "בעלי עניין במניה במעקב",
-           "macro": "נתון כלכלי", "morning": "תדריך בוקר", "price": "התראת מחיר / קו", "test": "התראת ניסיון"}
+           "macro": "נתון כלכלי", "morning": "תדריך בוקר", "mylist": "הרשימה שלך בבוקר", "price": "התראת מחיר / קו", "test": "התראת ניסיון"}
 RESULT_HE = {"ok": "נשלח", "retry": "נכשל זמנית (ינסו שוב)", "error": "נדחה", "gone": "המכשיר כבר לא רשום"}
 SENT_KEEP_DAYS = PUSH_LOG_KEEP_DAYS = 200      # (push_log: the insider sweep goes back 6 months; nothing older comes up again)
 
@@ -208,17 +211,20 @@ def _log_sent(cur, user_id: int, kind: str, ref: str, payload: dict, results: li
 
 
 def _send_all(cur, user_id: int, make_payload, only_signals: bool = False, only_macro: bool = False,
-              only_insider: bool = False, only_morning: bool = False, ref: str = "", kind: str = "") -> tuple:
+              only_insider: bool = False, only_morning: bool = False, ref: str = "", kind: str = "",
+              only_morning_list: bool = False) -> tuple:
     """Sends to every device of one user. Returns (delivered, devices that failed temporarily). The caller commits.
     ref / kind = what the row in push_sent says (kind is taken from ref when not given)."""
     cur.execute("""SELECT id, endpoint, p256dh, auth, lang, watch_signals, COALESCE(watch_macro, FALSE),
-                          COALESCE(watch_insider, TRUE), COALESCE(watch_morning, FALSE)
+                          COALESCE(watch_insider, TRUE), COALESCE(watch_morning, FALSE),
+                          COALESCE(watch_morning_list, watch_morning, FALSE)
                    FROM push_subscriptions WHERE user_id = %s""", (user_id,))
     sent = waiting = 0
     results, shown = [], None
-    for sid, endpoint, p256dh, auth, lang, watch_signals, watch_macro, watch_insider, watch_morning in cur.fetchall():
+    for (sid, endpoint, p256dh, auth, lang, watch_signals, watch_macro, watch_insider, watch_morning,
+         watch_morning_list) in cur.fetchall():
         if ((only_signals and not watch_signals) or (only_macro and not watch_macro) or (only_insider and not watch_insider)
-                or (only_morning and not watch_morning)):
+                or (only_morning and not watch_morning) or (only_morning_list and not watch_morning_list)):
             continue
         payload = make_payload(lang or "he")
         if shown is None or (lang or "he") == "he":     # the row keeps the Hebrew text when there is one
@@ -554,20 +560,41 @@ def _ltr(s: str) -> str:
     return f"\u200e{s}\u200e"
 
 
+# v84 (owner 7.12.2026: "very long and not divided — a line break between each thing"; split into several pushes?): two
+# messages at most. (1) the market brief — short lines, one fact each: futures, the morning's story only when it is short,
+# the day's release with its history, a theme, the big reports; (2) "your stocks this morning" — one line per watchlist
+# stock, sent only when one of them has something (a pre-market move, a report today, the last scan). Four pushes a
+# morning were rejected on purpose: a burst of notifications gets them turned off.
+MORNING_STORY_MAX = 150         # a longer AI sentence is left out (the full brief is on the site)
+
+
+def _fit_lines(lines: list) -> str:
+    body = ""
+    for ln in lines:                       # whole lines only: a cut line reads wrong on a lock screen
+        if len(body) + len(ln) + 1 > MORNING_BODY_MAX:
+            continue                       # a shorter, later line may still fit
+        body += ("\n" if body else "") + ln
+    return body or lines[0][:MORNING_BODY_MAX]
+
+
 def _morning_payload(lang: str, brief: dict) -> dict:
+    """The market brief: the same for everyone (the watchlist has its own message, _morning_watch_payload)."""
     from zoneinfo import ZoneInfo
     en = lang == "en"
     tz = ZoneInfo("America/New_York" if en else "Asia/Jerusalem")
     L = (lambda e, h: e) if en else (lambda e, h: h)
     num = (lambda s: s) if en else _ltr
     lines = []
-    # 1. futures + the story of the morning
+    # 1. futures
     fut = brief.get("futures") or {}
     parts = [f"{name} {num(_pct(fut[k]))}" for k, name in (("es", "S&P"), ("nq", L("Nasdaq", "נאסד\"ק"))) if fut.get(k) is not None]
-    story = (brief.get("story_en") if en else brief.get("story_he")) or ""
-    if parts or story:
-        lines.append((L("Futures: ", "חוזים: ") + ", ".join(parts) + (". " if parts and story else "") if parts else "") + story)
-    # 2. the day's main release (+ how the index moved on its past release days), the big reports
+    if parts:
+        lines.append(L("Futures: ", "חוזים: ") + " · ".join(parts))
+    # 2. the story of the morning, only when it is one short sentence
+    story = ((brief.get("story_en") if en else brief.get("story_he")) or "").strip()
+    if story and len(story) <= MORNING_STORY_MAX:
+        lines.append(story)
+    # 3. the day's main release + how the index moved on its past release days
     events = brief.get("events") or []
     if events:
         e = events[0]
@@ -576,26 +603,11 @@ def _morning_payload(lang: str, brief: dict) -> dict:
         h = e.get("hist")
         if h and h.get("avg_abs") is not None and h.get("normal_abs") is not None:
             avg, normal = f"{h['avg_abs']:.1f}%", f"{h['normal_abs']:.1f}%"
-            line += L(f" — on past release days the S&P 500 moved {avg} on average (a normal day {normal})",
-                      f" — בימי הפרסום הקודמים S&P זז בממוצע {num(avg)} (ביום רגיל {num(normal)})")
+            line += L(f" · past release days: S&P {avg} (normal day {normal})",
+                      f" · בימי פרסום קודמים S&P זז {num(avg)} (ביום רגיל {num(normal)})")
         if len(events) > 1:
-            line += f" +{len(events) - 1}"
+            line += L(f" (+{len(events) - 1} more)", f" (ועוד {len(events) - 1})")
         lines.append(line)
-    big = [t for t in (brief.get("reports") or []) if t not in (brief.get("watch_reports_set") or set())][:3]
-    # 3. the watchlist
-    w = []
-    for tk, pct, why in (brief.get("watch_moves") or [])[:2]:
-        reason = {"up": L("upgrade", "העלאת דירוג"), "down": L("downgrade", "הורדת דירוג"), "init": L("new coverage", "התחלת סיקור"),
-                  "report": L("after its report", "אחרי הדוח")}.get((why or {}).get("kind"), "")
-        firm = (why or {}).get("firm")
-        w.append(f"{num(tk)} {num(_pct(pct))}" + (f" ({reason}{' · ' + firm if firm else ''})" if reason else ""))
-    when = {"bmo": L("before the open", "לפני הפתיחה"), "amc": L("after the close", "אחרי הסגירה")}
-    for tk, session in (brief.get("watch_reports") or [])[:2]:
-        w.append(f"{num(tk)} " + L("reports today", "מדווחת היום") + (f" {when[session]}" if session in when else ""))
-    if brief.get("watch_signals"):
-        w.append(L("in the last scan: ", "בסריקה האחרונה: ") + ", ".join(num(t) for t in brief["watch_signals"][:3]))
-    if w:
-        lines.append(L("Your watchlist: ", "מהרשימה שלך: ") + " · ".join(w))
     # 4. market themes / Reddit
     t = []
     for c in (brief.get("theme_changes") or [])[:2]:
@@ -603,20 +615,43 @@ def _morning_payload(lang: str, brief: dict) -> dict:
         t.append(f"{c['en'] if en else c['he']}: {a[0] if en else a[1]} → {b[0] if en else b[1]}")
     talk = brief.get("talked")
     if talk and len(t) < 2:
-        t.append(L(f"jumping on Reddit: {talk['ticker']} ({talk['ratio']:.0f}x usual)",
-                   f"קופצת ברדיט: {num(talk['ticker'])} (פי {talk['ratio']:.0f} מהרגיל)"))
+        t.append(L(f"{talk['ticker']} jumping on Reddit ({talk['ratio']:.0f}x usual)",
+                   f"{num(talk['ticker'])} קופצת ברדיט (פי {talk['ratio']:.0f} מהרגיל)"))
     if t:
         lines.append(L("Themes: ", "נושאים: ") + " · ".join(t))
+    # 5. the big reports
+    big = (brief.get("reports") or [])[:3]
     if big:
         lines.append(L("Reports: ", "דוחות: ") + ", ".join(num(x) for x in big))
     if not lines:
         lines.append(L("No major US data or reports today.", "אין היום נתונים או דוחות גדולים בארה\"ב."))
-    body = ""
-    for ln in lines:                       # whole lines only: a cut line reads wrong on a lock screen
-        if len(body) + len(ln) + 1 > MORNING_BODY_MAX:
-            continue                       # a shorter, later line may still fit
-        body += ("\n" if body else "") + ln
-    return {"title": "Morning brief" if en else "תדריך בוקר", "body": body or lines[0][:MORNING_BODY_MAX], "url": "/", "tag": "morning"}
+    return {"title": "Morning brief" if en else "תדריך בוקר", "body": _fit_lines(lines), "url": "/", "tag": "morning"}
+
+
+def _morning_watch_payload(lang: str, brief: dict) -> Optional[dict]:
+    """'Your stocks this morning': one line per stock; None when nothing on the watchlist has anything to tell."""
+    en = lang == "en"
+    L = (lambda e, h: e) if en else (lambda e, h: h)
+    num = (lambda s: s) if en else _ltr
+    lines = []
+    for tk, pct, why in (brief.get("watch_moves") or [])[:3]:
+        reason = {"up": L("upgrade", "העלאת דירוג"), "down": L("downgrade", "הורדת דירוג"), "init": L("new coverage", "התחלת סיקור"),
+                  "report": L("after its report", "אחרי הדוח")}.get((why or {}).get("kind"), "")
+        firm = (why or {}).get("firm")
+        lines.append(f"{num(tk)} {num(_pct(pct))} " + L("before the open", "לפני הפתיחה")
+                     + (f" ({reason}{' · ' + firm if firm else ''})" if reason else ""))
+    when = {"bmo": L("before the open", "לפני הפתיחה"), "amc": L("after the close", "אחרי הסגירה")}
+    moved = {m[0] for m in (brief.get("watch_moves") or [])[:3]}
+    for tk, session in (brief.get("watch_reports") or [])[:3]:
+        if tk in moved and session == "bmo":
+            continue                       # its move line already says "after its report"
+        lines.append(f"{num(tk)} " + L("reports today", "מדווחת היום") + (f" {when[session]}" if session in when else ""))
+    if brief.get("watch_signals"):
+        lines.append(L("In the last scan: ", "בסריקה האחרונה: ") + ", ".join(num(t) for t in brief["watch_signals"][:4]))
+    if not lines:
+        return None
+    return {"title": "Your stocks this morning" if en else "המניות שלך הבוקר", "body": _fit_lines(lines),
+            "url": "/", "tag": "morning-list"}
 
 
 def notify_morning_brief(conn, day, events: list, shared: Optional[dict] = None, quote_fn=None) -> int:
@@ -632,8 +667,12 @@ def notify_morning_brief(conn, day, events: list, shared: Optional[dict] = None,
     cur = conn.cursor()
     ensure_tables(cur)
     conn.commit()
-    cur.execute("SELECT DISTINCT user_id FROM push_subscriptions WHERE watch_morning")
-    users = [r[0] for r in cur.fetchall()]
+    cur.execute("""SELECT user_id, BOOL_OR(COALESCE(watch_morning, FALSE)),
+                          BOOL_OR(COALESCE(watch_morning_list, watch_morning, FALSE))
+                   FROM push_subscriptions GROUP BY user_id
+                   HAVING BOOL_OR(COALESCE(watch_morning, FALSE)) OR BOOL_OR(COALESCE(watch_morning_list, watch_morning, FALSE))""")
+    switches = {uid: (market, mine) for uid, market, mine in cur.fetchall()}
+    users = list(switches)
     if not users:
         cur.close()
         return 0
@@ -666,28 +705,33 @@ def notify_morning_brief(conn, day, events: list, shared: Optional[dict] = None,
                     (every, day - timedelta(days=1), day))
         for (tk,) in cur.fetchall():
             why[tk] = {"kind": "report"}
-    sent = 0
+    sent = mine_sent = 0
+    market_brief = dict(shared, events=events, reports=[tk for tk, _ in reports])
     for user_id in users:
-        if not _first_time(cur, user_id, f"morning:{day.isoformat()}"):
-            continue
+        want_market, want_mine = switches[user_id]
+        if want_market and _first_time(cur, user_id, f"morning:{day.isoformat()}"):
+            sent += _send_or_release(cur, user_id, f"morning:{day.isoformat()}",
+                                     lambda lang: _morning_payload(lang, market_brief), only_morning=True)
         watch = watch_of.get(user_id, set())
+        if not (want_mine and watch):
+            continue
         mine = [(tk, s) for tk, s in reports if tk in watch]
-        watch_sig = []
-        if watch:
-            cur.execute(f"""SELECT DISTINCT ticker FROM scanned_stocks
-                            WHERE ticker = ANY(%s) AND {last_scan} ORDER BY ticker""", (list(watch),))
-            watch_sig = [r[0] for r in cur.fetchall()]
+        cur.execute(f"""SELECT DISTINCT ticker FROM scanned_stocks
+                        WHERE ticker = ANY(%s) AND {last_scan} ORDER BY ticker""", (list(watch),))
+        watch_sig = [r[0] for r in cur.fetchall()]
         wm = sorted(((tk, moves[tk], why.get(tk)) for tk in watch if moves.get(tk) is not None and abs(moves[tk]) >= MORNING_MOVE_MIN),
                     key=lambda x: -abs(x[1]))
-        brief = dict(shared, events=events, reports=[tk for tk, _ in reports], watch_moves=wm, watch_reports=mine,
-                     watch_reports_set={tk for tk, _ in mine}, watch_signals=watch_sig)
-        sent += _send_or_release(cur, user_id, f"morning:{day.isoformat()}", lambda lang, b=brief: _morning_payload(lang, b),
-                                 only_morning=True)
+        brief = {"watch_moves": wm, "watch_reports": mine, "watch_signals": watch_sig}
+        if _morning_watch_payload("en", brief) is None:
+            continue                       # a quiet morning for this watchlist: no second message
+        if _first_time(cur, user_id, f"mylist:{day.isoformat()}"):
+            mine_sent += _send_or_release(cur, user_id, f"mylist:{day.isoformat()}",
+                                          lambda lang, b=brief: _morning_watch_payload(lang, b), only_morning_list=True)
     conn.commit()
     cur.close()
     print(f"[push] morning brief {day}: {len(users)} user(s), {len(events)} event(s), {len(reports)} report(s), "
-          f"{len(moves)} watchlist price(s), {sent} delivered")
-    return sent
+          f"{len(moves)} watchlist price(s), {sent} brief(s) + {mine_sent} 'your stocks' delivered")
+    return sent + mine_sent
 
 def open_alert_tickers(conn) -> list:
     cur = conn.cursor()

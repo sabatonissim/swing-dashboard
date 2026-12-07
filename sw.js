@@ -57,7 +57,9 @@ self.addEventListener('push', (e) => {
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : '' }; }
   const title = String(d.title || 'Swing Desk').slice(0, 120);
   e.waitUntil(self.registration.showNotification(title, {
-    body: String(d.body || '').slice(0, 300),
+    // v84: the server keeps a message to whole lines of up to 480 characters (push_alerts.MORNING_BODY_MAX); 300 here cut
+    // the morning brief mid-sentence
+    body: String(d.body || '').slice(0, 500),
     icon: '/icon-192.png',
     // v26c: the small status-bar icon is drawn from the image's transparency only — a full square image showed as a
     // solid white square. badge-96.png = the white S on a transparent background.

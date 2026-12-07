@@ -694,7 +694,7 @@ def test_push_not_lost_on_temporary_failure():
             self.sql.append(" ".join(q.split()))
 
         def fetchall(self):
-            return [(1, "https://fcm.googleapis.com/x", "k", "a", "he", True, True, True, True)]
+            return [(1, "https://fcm.googleapis.com/x", "k", "a", "he", True, True, True, True, True)]
 
     def run(result):
         cur = Cur()
@@ -3078,17 +3078,34 @@ def test_morning_brief_text():
     he = push_alerts._morning_payload("he", brief)["body"]
     en = push_alerts._morning_payload("en", brief)["body"]
     assert "14:30" in he and "08:30 ET" in en                                       # Israel is UTC+2 after 25.10.2026
-    assert en.startswith("Futures: S&P +0.8%, Nasdaq +1.2%. Nvidia said") and "1.1% on average (a normal day 0.7%)" in en
-    assert "AMD +4.1% (upgrade · Morgan Stanley)" in en and "SNOW −2.5%" in en and "KO reports today before the open" in en
-    assert "Quantum computing: quiet → heating" in en and "RGTI" in en and "+1" in en
-
-    assert "מהרשימה שלך" in he and "העלאת דירוג" in he and "מחשוב קוונטי: שקט → מתחמם" in he
+    # v84 (owner 7.12): one short fact per line; the watchlist is a message of its own
+    lines = en.split("\n")
+    assert lines[0] == "Futures: S&P +0.8% · Nasdaq +1.2%" and lines[1] == "Nvidia said it will buy back $50 billion of stock."
+    assert lines[2] == "CPI 08:30 ET · past release days: S&P 1.1% (normal day 0.7%) (+1 more)"
+    assert "Quantum computing: quiet → heating" in en and "RGTI" in en and lines[-1] == "Reports: CRWD, KO, DELL"
+    assert "AMD" not in en and "watchlist" not in en.lower()
+    assert "מחשוב קוונטי: שקט → מתחמם" in he and "ועוד 1" in he
     assert len(he) <= push_alerts.MORNING_BODY_MAX and len(en) <= push_alerts.MORNING_BODY_MAX
-    assert "\n" in en and not any(ln.endswith("…") for ln in en.split("\n"))        # whole lines only
-    # a quiet morning for someone with no watchlist: only what there is
+    assert all(len(ln) <= 120 for ln in lines)                                       # short lines
+    # a long AI sentence is left out (the full brief is on the site), not cut
+    long_story = dict(brief, story_en="Stocks " + "fell sharply as investors weighed the outlook " * 4 + ".")
+    assert "Stocks fell" not in push_alerts._morning_payload("en", long_story)["body"]
+    # a quiet morning: only what there is
     bare = push_alerts._morning_payload("en", {"events": [], "reports": []})["body"]
     assert bare == "No major US data or reports today."
-    assert "watchlist" not in push_alerts._morning_payload("en", {"events": [], "reports": ["NVDA"]})["body"]
+    # "your stocks this morning": one line per stock, nothing = no message
+    mine = push_alerts._morning_watch_payload("en", brief)
+    assert mine["title"] == "Your stocks this morning" and mine["tag"] == "morning-list"
+    ml = mine["body"].split("\n")
+    assert ml[0] == "AMD +4.1% before the open (upgrade · Morgan Stanley)" and ml[1] == "SNOW −2.5% before the open"
+    assert "KO reports today before the open" in ml and ml[-1] == "In the last scan: MSFT"
+    mhe = push_alerts._morning_watch_payload("he", brief)
+    assert mhe["title"] == "המניות שלך הבוקר" and "העלאת דירוג" in mhe["body"] and "לפני הפתיחה" in mhe["body"]
+    assert push_alerts._morning_watch_payload("en", {"watch_moves": [], "watch_reports": [], "watch_signals": []}) is None
+    # a stock that moved after this morning's report: one line, not two
+    rep = {"watch_moves": [("KO", 3.0, {"kind": "report"})], "watch_reports": [("KO", "bmo")], "watch_signals": []}
+    assert push_alerts._morning_watch_payload("en", rep)["body"] == "KO +3.0% before the open (after its report)"
+    assert push_alerts.kind_of("mylist:2026-12-08") == "הרשימה שלך בבוקר"
 
 
 def test_v80h_morning_story_sentence(api):
