@@ -3757,6 +3757,26 @@ def test_v80o_estimates_in_the_existing_charts():
     assert "estimates_ahead" in f._CARRIED_KEYS
 
 
+def test_v86_pe_band_follows_the_pe_rule():
+    """v86 (owner, TEAM 7.12.2026): 5 weeks at P/E ~440 were drawn with a 'mean ± std' — above PE_NM_ABOVE is not a
+    point, and under PE_BAND_MIN_WEEKS weeks there is no chart; a carried-over old band is cleaned in finalize."""
+    import fundamentals as f
+    team = {"dates": ["2026-11-02", "2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"],
+            "values": [465.7, 454.52, 408.03, 442.27, 413.48], "mean": 436.8, "std1_upper": 462.0, "std1_lower": 411.6,
+            "current": 413.48}
+    assert f.clean_pe_band(team) is None
+    d = {"has_fundamentals": True, "net_income_ltm": 1e8, "trailing_pe": None, "pe_band": team}
+    f.finalize(d)
+    assert d["pe_band"] is None
+    weeks = [f"2026-{m:02d}-{dd:02d}" for m in range(1, 9) for dd in (5, 19)]     # 16 + 16 weeks
+    vals = [20.0 + i for i in range(30)] + [350.0, 400.0]                          # the last two = earnings near zero
+    band = f.clean_pe_band({"dates": (weeks * 2)[:32], "values": vals, "mean": 99, "std1_upper": 1, "std1_lower": 0,
+                            "current": 400.0})
+    assert len(band["values"]) == 30 and band["current"] == 49.0 and band["mean"] == 34.5
+    ok = {"dates": weeks * 2, "values": [30.0] * 32, "mean": 30.0, "std1_upper": 30.0, "std1_lower": 30.0, "current": 30.0}
+    assert f.clean_pe_band(ok) is ok                                               # nothing removed = the same band
+
+
 def test_v80o_health_history_line():
     import data_health as dh
     from datetime import date

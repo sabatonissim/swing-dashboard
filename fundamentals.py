@@ -1203,7 +1203,31 @@ def mark_pe(data: dict) -> dict:
     band = data.get("pe_band")
     if isinstance(band, dict) and band.get("current") is not None and band["current"] < PE_BAND_MIN_CURRENT:
         data["pe_band"] = None
+    data["pe_band"] = clean_pe_band(data.get("pe_band"))
     return data
+
+
+PE_BAND_MIN_WEEKS = 26          # v86: a mean ± std of a few weeks says nothing (TEAM 12.2026: 5 weeks at P/E ~440)
+
+
+def clean_pe_band(band):
+    """v86 (owner, TEAM 7.12.2026): the history line follows the same rule as the P/E card — a week above PE_NM_ABOVE
+    (earnings near zero) is not a point; under PE_BAND_MIN_WEEKS weeks left = no chart. Mean / std / current are taken
+    again from what is left. Runs in finalize, so a carried-over old band is cleaned too."""
+    if not isinstance(band, dict):
+        return None
+    pts = [(d, v) for d, v in zip(band.get("dates") or [], band.get("values") or [])
+           if v is not None and 0 < v <= PE_NM_ABOVE]
+    if len(pts) < PE_BAND_MIN_WEEKS:
+        return None
+    if len(pts) == len(band.get("values") or []):
+        return band
+    vals = [v for _, v in pts]
+    mean = sum(vals) / len(vals)
+    std = (sum((v - mean) ** 2 for v in vals) / (len(vals) - 1)) ** 0.5
+    return {"dates": [d for d, _ in pts], "values": vals, "mean": round(mean, 1),
+            "std1_upper": round(mean + std, 1), "std1_lower": round(max(mean - std, 0), 1),
+            "current": round(vals[-1], 1)}
 
 
 def carry_over_extras(new: dict, old: Optional[dict]) -> None:

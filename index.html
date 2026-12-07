@@ -6896,6 +6896,18 @@ function chartHoverDefaults(){
   Object.assign(Chart.defaults.interaction, {mode: 'index', intersect: false, axis: 'x'});
   Chart.defaults.plugins.tooltip.animation.duration = 0;
   Chart.defaults.transitions.active.animation.duration = 0;
+  // v86b (owner, TEAM's P/E chart: the box hid the lines): the box sits in a top corner of the chart, on the side away
+  // from the mouse, and is compact — what is under the mouse stays visible.
+  Chart.Tooltip.positioners.awayFromMouse = function(items, pos){
+    const a = this.chart.chartArea;
+    if(!a || !pos) return false;
+    const mouseRight = pos.x > (a.left + a.right) / 2;
+    return {x: mouseRight ? a.left + 2 : a.right - 2, y: a.top + 2, xAlign: mouseRight ? 'left' : 'right', yAlign: 'top'};
+  };
+  Object.assign(Chart.defaults.plugins.tooltip, {position: 'awayFromMouse', caretSize: 0, padding: 6, boxWidth: 8, boxHeight: 8,
+    boxPadding: 3, titleMarginBottom: 3, backgroundColor: 'rgba(15,18,22,.88)'});
+  Chart.defaults.plugins.tooltip.titleFont = {size: 11, weight: 'bold'};
+  Chart.defaults.plugins.tooltip.bodyFont = {size: 11};
 }
 document.addEventListener('DOMContentLoaded', chartHoverDefaults);
 function fundBarOptions(valueFormatter){
@@ -7986,10 +7998,14 @@ function renderFundamentals(data, containerId){
       {label:'-1σ', data:dates.map(()=>pb.std1_lower), borderColor:'rgba(62,207,126,.6)', borderDash:[2,3], borderWidth:1, pointRadius:0});
     if(fwd) sets.push({label:t?'P/E (NTM)':'P/E צפוי (NTM)', data:at(fwd), borderColor:FUND_FWD_PE_COLOR, borderWidth:2, pointRadius:0, tension:.1});
     peCtx.width = Math.max(dates.length * 4, 280); peCtx.height = 150;
+    const peOpts = fundLineOptions(v=>v.toFixed(1));
+    // v86b: "2026-08-31" under each other overlapped on a short chart — month/year, the full date stays in the box
+    const peLong = dates.length > 60;      // over ~a year of weeks: month/year; shorter: day.month
+    peOpts.scales.x.ticks.callback = function(v){ const s = String(this.getLabelForValue(v) || ''); return s.length < 10 ? s : peLong ? `${s.slice(5,7)}/${s.slice(2,4)}` : `${s.slice(8,10)}.${s.slice(5,7)}`; };
     safeChart(peCtx, {
       type:'line',
       data:{ labels:dates, datasets:sets },
-      options: fundLineOptions(v=>v.toFixed(1))
+      options: peOpts
     });
     scrollFundChartToEnd(peCtx);
   }
