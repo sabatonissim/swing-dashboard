@@ -558,6 +558,77 @@ def check_themes(cur) -> List[dict]:
                   f"{r['day']}: {'; '.join(odd) or str(len(p.get('themes') or [])) + ' themes, all sources answered'}", len(odd))]
 
 
+def check_theme_timeline(cur) -> List[dict]:
+    """v82: themes.py's one-year timeline (one row of theme_timeline) must be of the same day as the themes table."""
+    cur.execute("SELECT to_regclass('theme_timeline') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return [_line("value.themes_timeline", "info", "not built yet (themes.py v82 runs after the close)")]
+    cur.execute("SELECT day, length(payload) AS size FROM theme_timeline WHERE id = 1")
+    r = cur.fetchone()
+    cur.execute("SELECT MAX(day) AS day FROM theme_snapshots")
+    last = cur.fetchone()["day"]
+    if not r:
+        return [_line("value.themes_timeline", "warn", "the table exists but has no row")]
+    if last and r["day"] < last:
+        return [_line("value.themes_timeline", "warn", f"timeline of {r['day']}, the themes table of {last} — the timeline step failed (themes.py log: 'timeline')")]
+    return [_line("value.themes_timeline", "ok", f"{r['day']}, {int(r['size']) // 1024} KB")]
+
+
+REACTIONS_MIN_SHARE = 0.5      # v82: of the stocks rebuilt in the last 2 days, at least this share should have the card
+REACTION_EXTREME = 60.0
+
+
+def reactions_line(n: int, with_rx: int, extremes: list) -> dict:
+    """v82: fundamentals.earnings_reactions — how many fresh builds have it, and moves so large they are worth a look
+    (a takeover can be real; a price gap or a wrong report day is not)."""
+    if not with_rx:
+        return _line("value.reactions", "info", f"no stock has the past-reactions card yet ({n} rebuilt in 2 days) — fills after the nightly rebuild")
+    share = with_rx / n if n else 0
+    ex = ", ".join(f"{t} {d} {m:+.0f}%" for t, d, m in extremes[:10])
+    status = "warn" if share < REACTIONS_MIN_SHARE else "info" if extremes else "ok"
+    return _line("value.reactions", status, f"{with_rx} of {n} rebuilt stocks have past reactions"
+                 + (f"; moves of {REACTION_EXTREME:.0f}%+ to check: {ex}" if ex else ""), with_rx)
+
+
+def check_reactions(cur) -> List[dict]:
+    cur.execute("""SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE jsonb_typeof(data->'earnings_reactions') = 'array'
+                          AND jsonb_array_length(data->'earnings_reactions') > 0) AS with_rx
+                   FROM fundamentals_cache WHERE built_at > NOW() - INTERVAL '2 days'""")
+    r = cur.fetchone()
+    cur.execute("""SELECT f.ticker, x->>'date' AS d, (x->>'move')::float AS m FROM fundamentals_cache f,
+                          jsonb_array_elements(CASE WHEN jsonb_typeof(f.data->'earnings_reactions') = 'array'
+                                                    THEN f.data->'earnings_reactions' ELSE '[]'::jsonb END) x
+                   WHERE abs((x->>'move')::float) >= %s ORDER BY abs((x->>'move')::float) DESC LIMIT 10""", (REACTION_EXTREME,))
+    return [reactions_line(int(r["n"] or 0), int(r["with_rx"] or 0), [(e["ticker"], e["d"], e["m"]) for e in cur.fetchall()])]
+
+
+COLLECTOR_STALE_DAYS = 10
+
+
+def collector_line(info: Optional[dict], today: date) -> dict:
+    """v82: calendar_refresh.py — the yearly official dates, collected by itself. What it could not read or did not trust."""
+    if not info:
+        return _line("calendar.collector", "info", "the collector has not stored anything yet (calendar_refresh.py, a step of econ-refresh.yml)")
+    import calendar_refresh as cr
+    warn, note = [], []
+    age = (info.get("age_s") or 0) / 86400
+    if age > COLLECTOR_STALE_DAYS:
+        warn.append(f"last collection {age:.0f} days ago — the step did not run")
+    for src, st in sorted((info.get("status") or {}).items()):
+        if not st.get("ok") and (st.get("refused_runs") or 0) >= cr.REFUSED_WARN_RUNS:
+            warn.append(f"{src} not read {st['refused_runs']} times in a row ({st.get('error')})")
+        elif st.get("error") and st.get("ok"):
+            warn.append(f"{src}: {st['error']}")
+    warn += [f"{k} not used: {why}" for k, why in sorted((info.get("rejected") or {}).items())]
+    warn += list(info.get("notes") or [])
+    note += [f"{m['type']} {m['ref']} moved {m['from']} -> {m['to']}" for m in info.get("new_moves") or []]
+    until = info.get("until") or {}
+    base = f"collected {str(info.get('collected_at', ''))[:10]}; known until " + ", ".join(f"{k} {v}" for k, v in sorted(until.items()))
+    if warn:
+        return _line("calendar.collector", "warn", "; ".join(warn + note)[:600], len(warn))
+    return _line("calendar.collector", "info" if note else "ok", (base + ("; " + "; ".join(note) if note else ""))[:600], 0)
+
+
 def check_profiles(cur) -> List[dict]:
     """v35: the text a stock page opens with, and what search engines read. Only rows the job has already redone (facts->>'fv' = 2):
     until its first run after v35, every older row would be reported."""
@@ -588,9 +659,18 @@ def calendar_line(today: date) -> dict:
     soon = sorted((end, name) for name, end in ends.items() if (end - today).days <= CALENDAR_WARN_DAYS)
     first = min(ends.values())
     if soon:
-        text = "; ".join(f"{name} ends {end}" for end, name in soon) + " — copy the next year's official schedule into econ_calendar.py"
+        text = "; ".join(f"{name} ends {end}" for end, name in soon) + (" — the collector (calendar_refresh.py) has not found the"
+                " next year: see calendar.collector; if the agency has published it, copy it into econ_calendar.py by hand")
         return _line("calendar.tables", "warn", text, (first - today).days)
     return _line("calendar.tables", "ok", f"official dates until {first} (earliest table end)", (first - today).days)
+
+
+def calendar_lines(get_conn, today: date) -> List[dict]:
+    """v82: the collected official dates are added first, so calendar.tables counts them (a December with the collector
+    working = no warning and no hand copy)."""
+    import econ_calendar as ec
+    info = ec.apply_collected(get_conn, force=True)
+    return [calendar_line(today), collector_line(info, today)]
 
 
 def check_db_size(cur) -> List[dict]:
@@ -650,7 +730,9 @@ def main() -> int:
                           ("profiles", lambda: check_profiles(cur)), ("digest", lambda: check_digest(cur)),
                           ("ratings", lambda: check_ratings(cur, now)), ("themes", lambda: check_themes(cur)),
                           ("history", lambda: check_history(cur, now.date())),
-                          ("calendar", lambda: [calendar_line(now.date())]),
+                          ("themes timeline", lambda: check_theme_timeline(cur)),
+                          ("reactions", lambda: check_reactions(cur)),
+                          ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:
                 results += run()

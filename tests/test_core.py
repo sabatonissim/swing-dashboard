@@ -4970,3 +4970,180 @@ def test_v81_page_shows_the_comparison():
     for key in ("vs_spy_avg", "beat_spy", "regime_breakdown", "vs_spy_10d", "beat_spy_10d", "s.vs_spy"):
         assert key in html, key
     assert "const hasSpy = data.vs_spy_avg != null;" in html
+
+
+def test_v82_earnings_reactions():
+    """v82 (owner 7.12.2026): how the stock moved after each past report — the reaction day comes from the report time."""
+    import fundamentals as f
+    days = pd.bdate_range("2026-01-01", "2026-03-31")
+    close = pd.Series(100.0, index=days)
+    opn = pd.Series(100.0, index=days)
+    close[pd.Timestamp("2026-01-06")] = 110.0          # report before the open on Tue 6.1 -> reaction that day
+    opn[pd.Timestamp("2026-01-06")] = 105.0
+    close[pd.Timestamp("2026-01-07"):] = 110.0
+    close[pd.Timestamp("2026-02-06"):] = 99.0          # report after the close on Thu 5.2 -> reaction Fri 6.2 (110 -> 99)
+    hist = pd.DataFrame({"Open": opn, "Close": close})
+    hist.index = hist.index.tz_localize("America/New_York")
+    spy = pd.DataFrame({"Close": pd.Series(500.0, index=days)})
+    spy.loc[pd.Timestamp("2026-02-06"), "Close"] = 505.0
+    times = [pd.Timestamp("2026-01-06 07:00", tz="America/New_York"), pd.Timestamp("2026-02-05 16:05", tz="America/New_York"),
+             pd.Timestamp("2026-03-03 00:00", tz="America/New_York"),       # no time given: left out, not guessed
+             pd.Timestamp("2026-05-05 16:05", tz="America/New_York"),       # no prices after it yet
+             pd.Timestamp("2026-06-05 16:05", tz="America/New_York")]       # the next report: no figure
+    rows = f.earnings_reactions(times, [1.0, 2.0, 3.0, 4.0, None], [5.0, -2.0, 1.0, 1.0, None], hist, spy)
+    assert [r["date"] for r in rows] == ["2026-01-06", "2026-02-05"]
+    a, b = rows
+    assert a["session"] == "bmo" and a["move"] == 10.0 and a["gap"] == 5.0 and a["week"] == 10.0 and a["spy"] == 0.0
+    assert b["session"] == "amc" and b["move"] == -10.0 and b["spy"] == 1.0 and b["surprise"] == -2.0
+    assert f.report_session(pd.Timestamp("2026-01-06 12:00", tz="America/New_York")) == "bmo"     # during the session
+    assert f.report_session(pd.Timestamp("2026-01-06 21:05", tz="UTC")) == "amc"                  # 16:05 ET
+    assert f.earnings_reactions(times, [1.0] * 5, [None] * 5, None) == []
+    assert "earnings_reactions" in f._CARRIED_KEYS
+    new, old = {"has_fundamentals": True}, {"has_fundamentals": True, "earnings_reactions": rows}
+    f.carry_over_extras(new, old)
+    assert new["earnings_reactions"] == rows
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert html.count("earnReactionsSummary(") >= 3 and "data.earnings_reactions" in html
+
+
+def test_v82_theme_timeline_and_study(monkeypatch):
+    """v82: each day's label from the prices up to that day only; the story of a heating theme; the study's numbers."""
+    import themes as th
+    n = 400
+    days = pd.date_range("2025-06-02", periods=n, freq="B")
+    flat = np.full(n, 100.0)
+    rise = np.concatenate([np.full(340, 100.0), np.linspace(101, 160, 60)])      # the theme takes off at day 340
+    close = pd.DataFrame({"SPY": flat, "A": rise, "B": rise, "C": rise, "D": flat}, index=days)
+    vol = pd.DataFrame(1000.0, index=days, columns=close.columns)
+    vol.iloc[340:, 1:4] = 3000.0
+    spec = dict(key="test", he="בדיקה", en="Test", etf=None, members="A B C D", wiki=["X"], news=r"\y(x)\y")
+    monkeypatch.setattr(th, "THEMES", [spec])
+    tl = th.timeline(close, vol, days=120)
+    L = tl["themes"]["test"]["labels"]
+    assert len(L) == len(tl["days"]) == len(tl["spy"]) == len(tl["themes"]["test"]["idx"]) == 120
+    assert tl["days"][-1] == days[-1].date().isoformat()
+    first = L.find("w") if "w" in L else L.find("h")
+    assert L[:first] == "q" * first and L[-1] == "h"                 # quiet before the move, hot at the end
+    # no look-ahead: the label of a day = the label computed on the prices up to that day
+    k = len(days) - 120 + first
+    out, _, _ = th.theme_numbers(spec, close.iloc[:k + 1], vol.iloc[:k + 1], th.spy_returns(close.iloc[:k + 1]))
+    assert th.LABEL_CODE[out["label"]] == L[first]
+    assert th.signal_days(L, "wh") == [first] and th.signal_days("w" * 30, "wh") == []    # an episode needs quiet before it
+    st = th.heating_study(tl)
+    assert st["signals"]["heating"]["events"][0]["day"] == tl["days"][first]
+    assert st["baseline"]["5"]["n"] > 0 and st["signals"]["heating"]["by_h"]["5"]["avg"] > st["baseline"]["5"]["avg"]
+    weeks = [[(pd.Timestamp(tl["days"][0]) + pd.Timedelta(days=7 * i)).date().isoformat(), 100] for i in range(30)]
+    weeks[24][1] = 400                                                  # a Wikipedia jump shortly before the start
+    s = th.theme_story(tl["themes"]["test"], tl, weeks)
+    assert s["start"] == tl["days"][first] and s["sessions"] == 120 - first and s["theme_since"] > 0 and s["spy_since"] == 0
+    assert s.get("hot_from") and s["hot_from"] >= s["start"]
+    assert th.theme_story({"labels": "q" * 120, "idx": [0.0] * 120}, tl) is None              # not heating: no story
+    wk = th.weekly_views({f"202611{d:02d}": 10 for d in range(2, 16)} | {"20261116": 5})       # Mon 2.11 .. Sun 15.11, then a lone Monday
+    assert wk == [["2026-11-02", 70], ["2026-11-09", 70]]
+
+
+def test_v82_timeline_server_and_page():
+    src = (ROOT / "api_server.py").read_text(encoding="utf-8")
+    assert '@app.get("/api/themes/timeline")' in src and "FROM theme_timeline WHERE id = 1" in src
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    for key in ("/api/themes/timeline", "_themeHistoryHtml(t, en)", "_themeStudyHtml(en)", "t.since"):
+        assert key in html, key
+
+
+def _cal_fixture(name):
+    return (FIXTURES / f"cal_{name}.html").read_text(encoding="utf-8")
+
+
+def test_v82_calendar_parsers_on_the_real_pages():
+    """v82: the official pages as they were on 7.12.2026 (trimmed) — the parsers must read what we copied by hand on 1.12."""
+    import calendar_refresh as cr
+    import econ_calendar as ec
+    rows, times = cr.parse_bls_page(_cal_fixture("bls_cpi"))
+    assert ("2027-01-13", "2026-12") in rows and ("2027-12-10", "2027-11") in rows and set(times) == {"08:30 AM"}
+    assert set(r for r in rows if r[0] >= "2027") <= set(ec.BLS_STATIC["cpi"])            # = the hand copy of 1.12
+    jolts, jt = cr.parse_bls_page(_cal_fixture("bls_jolts"))
+    assert ("2027-03-09", "2027-01") in jolts and set(jt) == {"10:00 AM"}
+    bea = cr.parse_bea_page(_cal_fixture("bea_next"))
+    assert ("2027-01-28", "2026-10") in bea["gdp"] and ("2027-01-28", "2026-12") in bea["pce"]   # Q4 2026 -> January 2027
+    assert set(bea["pce"]) <= set(ec.BEA_STATIC["pce"]) and set(bea["gdp"]) <= set(ec.BEA_STATIC["gdp"])
+    census = cr.parse_census_page(_cal_fixture("census"))
+    assert ("2027-12-15", "2027-11") in census and all(r[1] != "2027-12" for r in census)       # "to be announced" skipped
+    assert set(census) <= set(ec.CENSUS_STATIC) | {("2026-10-15", "2026-09"), ("2026-11-17", "2026-10")}
+    fomc = cr.parse_fomc_page(_cal_fixture("fomc"))
+    days = [d for d, _ in fomc]
+    assert "2027-11-17" in days and "2027-01-27" in days and "2024-05-01" in days      # "Apr/May 30-1" = May 1
+    assert "2025-08-22" not in days                                                    # a notation vote is not a meeting
+    assert {d for d in days if d.startswith("2027")} == {d for d, t in ec.FOMC_DECISIONS if d.startswith("2027")}
+    nyse = cr.parse_nyse_page(_cal_fixture("nyse"))
+    assert "2026-04-03" in nyse[2026] and "2027-03-26" in nyse[2027] and "2028-01-01" not in nyse[2028]
+    assert cr.holiday_differences(nyse) == []                                          # our rule = the NYSE's list
+    for kind, got in (("cpi", rows), ("jolts", jolts), ("gdp", bea["gdp"]), ("pce", bea["pce"]), ("retail", census), ("fomc", fomc)):
+        assert cr.validate(kind, got) is None, kind
+
+
+def test_v82_calendar_checks_and_merge():
+    import calendar_refresh as cr
+    from datetime import date
+    assert cr.validate("cpi", [("2027-01-16", "2026-12")]) == "2027-01-16 is a weekend day"
+    assert "federal holiday" in cr.validate("cpi", [("2027-01-18", "2026-12")])            # MLK day
+    assert "days after the reference month" in cr.validate("cpi", [("2027-06-10", "2026-12")])
+    assert "two dates" in cr.validate("cpi", [("2027-01-13", "2026-12"), ("2027-01-14", "2026-12")])
+    assert cr.validate("cpi", []) == "no rows"
+    assert "Tuesday-Thursday" in cr.validate("fomc", [("2027-01-25", False)])
+    today = date(2026, 12, 7)
+    old = [("2026-11-10", "2026-10"), ("2026-12-10", "2026-11"), ("2027-01-13", "2026-12")]
+    new = [("2026-11-12", "2026-10"), ("2027-01-20", "2026-12"), ("2027-02-11", "2027-01")]
+    merged, moves = cr.merge(old, new, today, "cpi")
+    assert ("2026-11-10", "2026-10") in merged                       # the past is not rewritten
+    assert ("2027-01-20", "2026-12") in merged and ("2027-02-11", "2027-01") in merged and ("2026-12-10", "2026-11") in merged
+    assert moves == [{"type": "cpi", "ref": "2026-12", "from": "2027-01-13", "to": "2027-01-20"}]
+    # a full collection with every site refusing: the known dates stay, and every source counts a refusal
+    def refuse(url):
+        raise RuntimeError("HTTP 403")
+    cr.GAP_SEC = 0
+    res = cr.collect({"status": {"census": {"ok": False, "refused_runs": 2}}}, today, refuse)
+    assert res["tables"]["cpi"] and res["until"]["fomc"] >= "2027-11-17" and res["status"]["census"]["refused_runs"] == 3
+    # every site answering with the real pages
+    pages = {"bls_cpi": "bls_cpi", "bls_jolts": "bls_jolts", "bea_next": "bea_next", "census": "census", "fomc": "fomc", "nyse": "nyse"}
+    by_url = {cr.URLS[k]: _cal_fixture(v) for k, v in pages.items()}
+    res = cr.collect(None, today, lambda u: by_url.get(u, "<html></html>"))
+    assert res["rejected"] == {} and res["notes"] == [] and res["new_moves"] == []
+    assert res["until"]["cpi"] == "2027-12-10" and res["until"]["fomc"] == "2028-01-26"
+    import econ_calendar as ec
+    added = {d for d, _ in res["tables"]["fomc"]} - {d for d, _ in ec.FOMC_DECISIONS}
+    assert all(d >= "2026-08" for d in added)                             # the Fed's 2021-2025 list is not added
+    assert not [d for d, _ in res["tables"]["fomc"] if d < "2023"]
+
+
+def test_v82_calendar_applied_and_watched(monkeypatch):
+    import econ_calendar as ec
+    import data_health as dh
+    from datetime import date
+    stored = {"collected_at": "2027-12-05T23:00:00+00:00", "tables": {"cpi": [["2028-01-12", "2027-12"]],
+              "fomc": [["2028-01-26", False], ["2028-03-15", False]]}, "until": {"cpi": "2028-01-12"},
+              "status": {"bls_cpi": {"ok": True, "rows": 14}}, "rejected": {}, "new_moves": [], "notes": []}
+    monkeypatch.setattr(ec, "snap_load", lambda gc, key, max_age=None: (stored, 3600.0) if key == "official-schedule" else None)
+    cpi, fomc = list(ec.BLS_STATIC["cpi"]), list(ec.FOMC_DECISIONS)
+    try:
+        info = ec.apply_collected(lambda: None, force=True)
+        assert ("2028-01-12", "2027-12") in ec.BLS_STATIC["cpi"] and ec.BLS_STATIC["core_cpi"] is ec.BLS_STATIC["cpi"]
+        assert ("2028-01-26", False) in ec.FOMC_DECISIONS and ("2028-01-26", True) not in ec.FOMC_DECISIONS
+        assert info["age_s"] == 3600.0 and "tables" not in info
+        assert dh.collector_line(info, date(2027, 12, 6))["status"] == "ok"
+    finally:
+        ec.BLS_STATIC["cpi"][:] = cpi
+        ec.FOMC_DECISIONS[:] = fomc
+        ec._collected["at"] = 0.0
+    bad = dict(stored, status={"bls_cpi": {"ok": False, "refused_runs": 3, "error": "RuntimeError: HTTP 403"}},
+               rejected={"retail": "no rows"}, notes=["2027-07-05: NYSE closed, our rule open"], age_s=3600)
+    line = dh.collector_line(bad, date(2027, 12, 6))
+    assert line["status"] == "warn" and "bls_cpi not read 3 times" in line["detail"] and "retail not used" in line["detail"]
+    assert dh.collector_line(dict(stored, age_s=11 * 86400), date(2027, 12, 6))["status"] == "warn"
+    assert dh.collector_line(None, date(2027, 12, 6))["status"] == "info"
+    assert dh.reactions_line(100, 0, [])["status"] == "info"
+    assert dh.reactions_line(100, 30, [])["status"] == "warn"
+    assert dh.reactions_line(100, 90, [("XYZ", "2026-05-01", 75.0)])["status"] == "info"
+    for wf in (ROOT / ".github" / "workflows" / "econ-refresh.yml", ROOT / "WORKFLOW" / "econ-refresh.yml"):
+        if wf.exists():                                   # (the local check in the browser does not see .yml files)
+            text = wf.read_text(encoding="utf-8")
+            assert "python -u calendar_refresh.py" in text and "continue-on-error: true" in text

@@ -5473,6 +5473,48 @@ function _earnPct(v){
   return `<span class="earn-pct" style="color:${Math.abs(v) < 0.05 ? 'var(--text-dim)' : v > 0 ? 'var(--green)' : 'var(--red)'}">${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}%</span>`;
 }
 
+// v82 (owner 7.12.2026): how the stock moved after its past reports — fundamentals.earnings_reactions, built nightly from
+// Yahoo's report times and the price history. Facts only: the size of past moves, next to what the options expect now.
+function earnReactionsSummary(rows, implied, en){
+  const r = (rows || []).filter(x => x && x.move != null);
+  if(r.length < 3) return null;
+  const abs = r.map(x => Math.abs(x.move));
+  const avg = abs.reduce((a, b) => a + b, 0) / abs.length;
+  const up = r.filter(x => x.move > 0).length;
+  const big = r.reduce((a, b) => Math.abs(b.move) > Math.abs(a.move) ? b : a);
+  const f1 = v => v.toFixed(1);
+  let s = en
+    ? `In the last ${r.length} reports the stock moved <b dir="ltr">±${f1(avg)}%</b> on average on the reaction day (up ${up}, down ${r.length - up}); the biggest move: <b dir="ltr">${_sgn(big.move)}%</b>.`
+    : `ב-${r.length} הדוחות האחרונים המניה זזה בממוצע <b dir="ltr">±${f1(avg)}%</b> ביום התגובה (עלתה ${up} פעמים, ירדה ${r.length - up}); התזוזה הגדולה ביותר: <b dir="ltr">${_sgn(big.move)}%</b>.`;
+  if(implied != null && isFinite(implied)){
+    const im = Number(implied), more = im > avg * 1.15, less = im < avg * 0.85;
+    s += ' ' + (en
+      ? `The options now price about <b dir="ltr">±${f1(im)}%</b>${more ? ' — more than the past average' : less ? ' — less than the past average' : ' — close to the past average'}.`
+      : `האופציות מגלמות הפעם כ-<b dir="ltr">±${f1(im)}%</b>${more ? ' — יותר מהממוצע בעבר' : less ? ' — פחות מהממוצע בעבר' : ' — קרוב לממוצע בעבר'}.`);
+  }
+  return s;
+}
+function earnReactionsTable(rows, en){
+  const r = (rows || []).filter(x => x && x.move != null).slice().reverse();      // newest first
+  if(!r.length) return '';
+  const day = s => `${+s.slice(8, 10)}.${+s.slice(5, 7)}.${s.slice(2, 4)}`;
+  const sess = x => x.session === 'amc' ? (en ? 'after close' : 'אחרי הסגירה') : (en ? 'before open' : 'לפני הפתיחה');
+  const head = en ? ['Report', 'EPS vs estimate', 'Open', 'Reaction day', 'S&P 500', 'After a week']
+                  : ['דוח', 'EPS מול הצפי', 'פתיחה', 'ביום התגובה', 'S&P 500', 'אחרי שבוע'];
+  return `<div style="overflow-x:auto"><table class="bt-signals-table pf-table er-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${
+    r.map(x => `<tr><td><span class="mono">${day(x.date)}</span> <span class="pf-sub">${sess(x)}</span></td>
+      <td class="mono">${x.surprise != null ? _earnPct(x.surprise) : '—'}</td>
+      <td class="mono">${_earnPct(x.gap)}</td>
+      <td class="mono"><b>${_earnPct(x.move)}</b></td>
+      <td class="mono">${_earnPct(x.spy)}</td>
+      <td class="mono">${_earnPct(x.week)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function earnReactionsNote(en){
+  return en
+    ? 'Reaction day = the first regular session after the report reached the market (the same day for a report before the open, the next day for one after the close), against the last close before it. Reports with no known time are left out. Past moves do not tell the size or direction of the next one.'
+    : 'יום התגובה = יום המסחר הרגיל הראשון אחרי שהדוח הגיע לשוק (באותו יום לדוח לפני הפתיחה, למחרת לדוח אחרי הסגירה), מול הסגירה האחרונה שלפניו. דוחות שהשעה שלהם לא ידועה לא נכללים. תזוזות בעבר לא אומרות מה יהיו גודל התזוזה או כיוונה הפעם.';
+}
+
 function _earnDetailHtml(it, todayStr){
   const en = lang==='en';
   const st = _earnDetail[it.ticker] || {};
@@ -5552,6 +5594,10 @@ function _earnDetailHtml(it, todayStr){
       const summary = withEst.length ? `<div class="earn-note">${en ? `Above the estimate in ${beats} of the last ${withEst.length} quarters.` : `מעל הצפי ב-${beats} מתוך ${withEst.length} הרבעונים האחרונים.`}</div>` : '';
       out.push(`<div class="earn-dsec"><div class="earn-dsec-t">${en ? 'EPS — last quarters vs estimate' : 'EPS ברבעונים האחרונים מול הצפי'}</div><div class="earn-hist">${hist.join('')}</div>${summary}</div>`);
     }
+    // v82: how the stock moved after its past reports
+    const rxSum = earnReactionsSummary(f.earnings_reactions, it.reported ? null : it.implied_move_pct, en);
+    if(rxSum) out.push(`<div class="earn-dsec"><div class="earn-dsec-t">${en ? 'How the stock moved after past reports' : 'איך המניה זזה אחרי דוחות קודמים'}</div>
+        <div class="earn-note" style="margin-top:0">${rxSum}</div>${earnReactionsTable((f.earnings_reactions || []).slice(-6), en)}</div>`);
 
     const rev = Array.isArray(f.revenue) ? f.revenue : [];
     const labels = Array.isArray(f.income_labels) ? f.income_labels : [];
@@ -7758,6 +7804,13 @@ function renderFundamentals(data, containerId){
     ])}${fundChartCanvas('chart-pe')}${fwd ? `<div style="font-size:10px;color:var(--text-dim);margin-top:4px;">${t
       ? `The forward line starts on ${fwd.dates[0]}: the analysts' past estimates are kept from November 2026 (with 90 days before it), so it grows every day.`
       : `הקו של הרווח הצפוי מתחיל ב-${fwd.dates[0].split('-').reverse().join('.')}: הצפי של האנליסטים נשמר מנובמבר 2026 (עם 90 יום לפני כן), ולכן הקו מתארך כל יום.`}</div>` : ''}</div>`;
+  }
+  // v82: how the stock moved after its past reports
+  const rxSum = earnReactionsSummary(data.earnings_reactions, null, t);
+  if(rxSum){
+    html += `<div class="fund-card fund-wide"><div class="fund-card-title">${t ? 'How the stock moved after past reports' : 'איך המניה זזה אחרי דוחות קודמים'}</div>
+      <div class="hx-note" style="margin:0 0 8px">${rxSum}</div>${earnReactionsTable(data.earnings_reactions, t)}
+      <div style="font-size:10px;color:var(--text-dim);margin-top:6px;">${earnReactionsNote(t)}</div></div>`;
   }
   html += `</div>`;
 
@@ -10234,6 +10287,128 @@ function _themeChartSvg(t, d, en){
     <div class="th-axis"><span>${fmt(days[0])}</span><span>${fmt(days[days.length - 1])}</span></div>`;
 }
 
+// ---- v82 (owner 7.12.2026): "when did it start, could I have seen it earlier?" — /api/themes/timeline (themes.py): each
+// theme's state on every session of the last year (rebuilt from prices with the same rules, each day only from the prices
+// known that day), its line and SPY's, its story, and the study of what followed "heating" across all themes.
+var themesTimeline = null, _themesTlLoading = false, themesStudyOpen = false;
+var TL_BAND = {h: 'var(--green)', w: 'var(--amber)', c: 'var(--sky)', k: 'var(--red)'};
+async function loadThemeTimeline(){
+  if(themesTimeline || _themesTlLoading) return;
+  _themesTlLoading = true;
+  try {
+    const r = await fetchWithTimeout(`${API_BASE}/api/themes/timeline`, 25000);
+    themesTimeline = r.ok ? await r.json() : {available: false, failed: true};
+  } catch(e){ themesTimeline = {available: false, failed: true}; }
+  _themesTlLoading = false;
+  renderThemes();
+}
+function _tlDay(s, en){ return s ? `${+s.slice(8, 10)}.${+s.slice(5, 7)}.${s.slice(2, 4)}` : ''; }
+function _tlRet(idx, i, j){
+  if(i == null || j == null || idx[i] == null || idx[j] == null) return null;
+  return ((1 + idx[j] / 100) / (1 + idx[i] / 100) - 1) * 100;
+}
+function _themeYearSvg(th, tl, startDay){
+  const a = th.idx || [], b = tl.spy || [], L = th.labels || '', n = a.length;
+  if(n < 20 || b.length !== n) return '';
+  const vals = a.concat(b).filter(v => v != null);
+  const W = 600, H = 170, P = 6;
+  let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+  if(hi - lo < 1){ hi += 0.5; lo -= 0.5; }
+  const x = i => P + i * (W - 2 * P) / (n - 1), y = v => P + (hi - v) * (H - 2 * P) / (hi - lo);
+  let bands = '', i = 0;
+  while(i < n){                         // one rectangle per run of the same state
+    let j = i;
+    while(j + 1 < n && L[j + 1] === L[i]) j++;
+    const col = TL_BAND[L[i]];
+    if(col) bands += `<rect x="${x(i).toFixed(1)}" y="0" width="${Math.max(1, x(j) - x(i) + (W - 2 * P) / (n - 1)).toFixed(1)}" height="${H}" fill="${col}" opacity="0.16"/>`;
+    i = j + 1;
+  }
+  const line = (s, color, w) => `<polyline fill="none" stroke="${color}" stroke-width="${w}" points="${
+    s.map((v, k) => v == null ? '' : `${x(k).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean).join(' ')}"/>`;
+  const si = startDay ? (tl.days || []).indexOf(startDay) : -1;
+  const mark = si >= 0 ? `<line x1="${x(si).toFixed(1)}" x2="${x(si).toFixed(1)}" y1="0" y2="${H}" stroke="var(--text)" stroke-dasharray="4 3" stroke-width="1"/>` : '';
+  const d = tl.days || [], mid = Math.floor(n / 2);
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:170px;direction:ltr;display:block">
+      ${bands}<line x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}" stroke="var(--line-hover)" stroke-dasharray="3 3"/>
+      ${line(b, 'var(--text-dim)', 1.4)}${line(a, 'var(--amber)', 2)}${mark}
+    </svg>
+    <div class="th-axis"><span>${_tlDay(d[0])}</span><span>${_tlDay(d[mid])}</span><span>${_tlDay(d[n - 1])}</span></div>`;
+}
+function _themeHistoryHtml(t, en){
+  const tl = themesTimeline;
+  const title = `<div class="earn-dsec-t" style="margin-top:12px">${en ? 'The last year: when did it start?' : 'השנה האחרונה: מתי זה התחיל?'}</div>`;
+  if(!tl){ loadThemeTimeline(); return title + `<div class="hx-note">${UI[lang].loading}</div>`; }
+  const th = tl.available && tl.themes ? tl.themes[t.key] : null;
+  if(!th || !(th.labels || '').length) return title + `<div class="hx-note">${tl.failed
+    ? (en ? 'Not available right now.' : 'לא זמין כרגע.')
+    : (en ? 'The year view fills after the next market close.' : 'התצוגה של השנה תתמלא אחרי סגירת המסחר הבאה.')}</div>`;
+  const L = th.labels, days = tl.days || [], idx = th.idx || [], spy = tl.spy || [];
+  const name = c => { const k = {h: 'hot', w: 'heating', c: 'cooling', k: 'weak', q: 'quiet'}[c]; const o = THEME_LABELS[k]; return o ? (en ? o.en : o.he) : ''; };
+  const num = v => v == null ? '—' : `<b dir="ltr">${_sgn(v)}%</b>`;
+  const last = days.length - 1, s = th.story;
+  const lines = [];
+  if(s){
+    const si = days.indexOf(s.start), hi = s.hot_from ? days.indexOf(s.hot_from) : -1;
+    lines.push(en
+      ? `${name(L[last])} since <b>${_tlDay(s.start)}</b> (${s.sessions} sessions; it started as "${name(s.start_label === 'hot' ? 'h' : 'w')}"). Since then: the theme ${num(s.theme_since)}, the S&P 500 ${num(s.spy_since)}.`
+      : `${name(L[last])} מאז <b>${_tlDay(s.start)}</b> (${s.sessions} ימי מסחר; התחיל כ"${name(s.start_label === 'hot' ? 'h' : 'w')}"). מאז: הנושא ${num(s.theme_since)}, S&amp;P 500 ${num(s.spy_since)}.`);
+    if(s.hot_from && hi > si){
+      lines.push(en
+        ? `It turned hot on <b>${_tlDay(s.hot_from)}</b>. From the first "heating" day to that day the theme moved ${num(_tlRet(idx, si, hi))} (S&P 500 ${num(_tlRet(spy, si, hi))}) — what "heating" gave before "hot"; since turning hot: ${num(s.theme_since_hot)}.`
+        : `הפך ל"חם" ב-<b>${_tlDay(s.hot_from)}</b>. מהיום הראשון של "מתחמם" ועד אז הנושא זז ${num(_tlRet(idx, si, hi))} (S&amp;P 500 ${num(_tlRet(spy, si, hi))}) — זה מה ש"מתחמם" נתן לפני "חם"; מאז שהפך לחם: ${num(s.theme_since_hot)}.`);
+    }
+    if(s.wiki_jump) lines.push(en
+      ? `Before that: Wikipedia views of the theme's pages jumped ×${s.wiki_jump.ratio} in the week of ${_tlDay(s.wiki_jump.week)}.`
+      : `לפני כן: הצפיות בדפי הנושא בוויקיפדיה קפצו פי ${s.wiki_jump.ratio} בשבוע של ${_tlDay(s.wiki_jump.week)}.`);
+  } else {
+    let i = last;
+    while(i > 0 && L[i - 1] === L[last]) i--;
+    if(L[last] !== '.') lines.push(en
+      ? `${name(L[last])} since <b>${_tlDay(days[i])}</b>${i > 0 ? `; before that ${name(L[i - 1])}` : ''}.`
+      : `${name(L[last])} מאז <b>${_tlDay(days[i])}</b>${i > 0 ? `; לפני כן ${name(L[i - 1])}` : ''}.`);
+  }
+  // the earlier episodes of this theme in the year (new heating / hot), with what followed a month later
+  const ev = ((tl.study && tl.study.signals && tl.study.signals.heating && tl.study.signals.heating.events) || []).filter(e => e.key === t.key);
+  if(ev.length) lines.push((en ? 'New "heating" this year: ' : '"מתחמם" חדש השנה: ') + ev.map(e =>
+    `${_tlDay(e.day)}${e.after && e.after['21'] != null ? ` (${en ? 'a month later' : 'אחרי חודש'} ${num(e.after['21'])} ${en ? 'vs S&P' : 'מול S&P'})` : ''}`).join(' · ') + '.');
+  const legend = ['h', 'w', 'c', 'k'].map(c => `<span class="fund-legend-item"><span style="width:12px;height:10px;background:${TL_BAND[c]};opacity:.45;display:inline-block"></span>${name(c)}</span>`).join('');
+  return `${title}<div class="fund-legend" style="margin:0 0 6px;">
+      <span class="fund-legend-item"><span style="width:12px;height:3px;background:var(--amber);display:inline-block"></span>${escH(en ? t.en : t.he)}</span>
+      <span class="fund-legend-item"><span style="width:12px;height:3px;background:var(--text-dim);display:inline-block"></span>S&amp;P 500</span>${legend}</div>
+    ${_themeYearSvg(th, tl, s && s.start)}
+    ${lines.length ? `<div class="hx-note" style="margin:6px 0 0">${lines.join(' ')}</div>` : ''}
+    <div class="hx-note" style="margin:4px 0 0;font-size:11px">${en
+      ? 'Each day\'s state is computed again from the prices known on that day only, with today\'s rules and today\'s list of stocks.'
+      : 'המצב של כל יום חושב מחדש רק מהמחירים שהיו ידועים באותו יום, לפי הכללים ורשימת המניות של היום.'}</div>`;
+}
+function _themeStudyHtml(en){
+  const tl = themesTimeline;
+  const st = tl && tl.available && tl.study;
+  if(!st || !st.signals) return '';
+  const H = [['5', en ? 'After a week' : 'אחרי שבוע'], ['10', en ? 'After 2 weeks' : 'אחרי שבועיים'], ['21', en ? 'After a month' : 'אחרי חודש']];
+  const cell = o => !o || o.avg == null ? '—' : `<span class="${_pfCls(o.avg)}" dir="ltr">${_sgn(o.avg)}%</span> <span class="pf-sub">${o.beat}% ${en ? 'above' : 'מעל'}</span>`;
+  const row = (title, by, n) => `<tr><td>${title}${n != null ? ` <span class="pf-sub">(${n})</span>` : ''}</td>${H.map(([h]) => `<td class="mono">${cell(by && by[h])}</td>`).join('')}</tr>`;
+  const sh = st.signals.heating || {}, so = st.signals.hot || {};
+  const names = {};
+  (themesData && themesData.themes || []).forEach(t => { names[t.key] = en ? t.en : t.he; });
+  const recent = (sh.events || []).slice(-8).reverse().map(e => `<li>${_tlDay(e.day)} · ${escH(names[e.key] || e.key)}${
+    e.after && e.after['21'] != null ? ` · ${en ? 'a month later' : 'אחרי חודש'} <span class="${_pfCls(e.after['21'])}" dir="ltr">${_sgn(e.after['21'])}%</span> ${en ? 'vs S&P' : 'מול S&P'}` : ` · ${en ? 'a month has not passed yet' : 'עוד לא עבר חודש'}`}</li>`).join('');
+  return `<details class="th-how th-study" ontoggle="themesStudyOpen=this.open"${themesStudyOpen ? ' open' : ''}><summary>${en ? 'Did "heating" come before rises? The last year, all themes' : 'האם "מתחמם" הקדים עליות? השנה האחרונה, כל הנושאים'}</summary>
+      <div style="overflow-x:auto;margin-top:6px"><table class="bt-signals-table pf-table"><thead><tr><th>${en ? 'From the day of' : 'מהיום של'}</th>${H.map(h => `<th>${h[1]}</th>`).join('')}</tr></thead><tbody>
+        ${row(en ? 'Any theme, any day (the usual)' : 'נושא כלשהו, יום כלשהו (הרגיל)', st.baseline, null)}
+        ${row(en ? 'Started heating' : 'התחיל להתחמם', sh.by_h, (sh.events || []).length)}
+        ${row(en ? 'Turned hot' : 'הפך לחם', so.by_h, (so.events || []).length)}
+      </tbody></table></div>
+      <div class="hx-note">${en
+        ? `The theme's return minus the S&P 500's, on average, and how often it was above it, from ${_tlDay(st.from)} to ${_tlDay(st.to)}. "Started heating" = heating or hot after ${10} sessions with neither. If "started heating" is not clearly above the usual line, the label alone did not give an edge this year.`
+        : `התשואה של הנושא פחות של S&P 500, בממוצע, ובכמה מהפעמים היא הייתה מעליו, מ-${_tlDay(st.from)} עד ${_tlDay(st.to)}. "התחיל להתחמם" = מתחמם או חם אחרי ${10} ימי מסחר בלי אף אחד מהם. אם השורה של "התחיל להתחמם" לא גבוהה בבירור מהשורה של "הרגיל", התווית לבדה לא נתנה יתרון השנה.`}</div>
+      ${recent ? `<div class="hx-note" style="margin-top:6px">${en ? 'The latest new "heating":' : '"מתחמם" חדש לאחרונה:'}<ul style="margin:4px 0 0;padding:0;list-style:none">${recent}</ul></div>` : ''}
+      <div class="hx-note" style="font-size:11px">${en
+        ? 'Limits: one year only; today\'s stock lists (chosen in 2026, when some themes were already hot — this flatters the result); a description of what happened, not a forecast or a recommendation.'
+        : 'מגבלות: שנה אחת בלבד; רשימות המניות של היום (נבחרו ב-2026, כשחלק מהנושאים כבר היו חמים — זה מייפה את התוצאה); תיאור של מה שקרה, לא תחזית ולא המלצה.'}</div>
+    </details>`;
+}
+
 function _themeDetail(t, d, en){
   const pct = v => v == null ? '—' : `<span class="${_pfCls(v)}">${_pfPct(v)}</span>`;
   const rows = (t.members || []).map(m => {
@@ -10260,6 +10435,7 @@ function _themeDetail(t, d, en){
     : `כותרות בחדשות שלנו שהזכירו את הנושא: ${t.news.last7} ב-7 הימים האחרונים (ממוצע שבועי לפני: ${t.news.prev_week_avg}).`);
   return `<div class="th-detail">
       ${_themeChartSvg(t, d, en)}
+      ${_themeHistoryHtml(t, en)}
       ${etf}
       ${att.length ? `<div class="hx-note" style="margin:6px 0 0">${att.join(' ')}</div>` : ''}
       <div style="overflow-x:auto;margin-top:8px"><table class="bt-signals-table pf-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
@@ -10292,7 +10468,7 @@ function renderThemes(){
     const why = themeWhy(t, loud, en);
     return `<tr class="th-row${open ? ' th-open' : ''}${why.length ? ' th-has-why' : ''}" onclick="toggleTheme(${key})">
         <td><span class="th-caret">${open ? '▾' : '▸'}</span> <b>${escH(en ? t.en : t.he)}</b></td>
-        <td>${_themeChip(t.label, en)} ${changed}</td>
+        <td>${_themeChip(t.label, en)} ${changed}${t.since && (t.label === 'hot' || t.label === 'heating') ? ` <span class="pf-sub" style="white-space:nowrap">${en ? 'since' : 'מאז'} ${_tlDay(t.since)}</span>` : ''}</td>
         <td class="mono"><b>${pct(t['r' + p])}</b></td>
         <td class="mono th-x">${t.up_1w}/${t.n}</td>
         <td class="mono th-x">${t.above50}/${t.n}</td>
@@ -10326,7 +10502,9 @@ function renderThemes(){
       <div style="overflow-x:auto;"><table class="bt-signals-table pf-table th-table"><thead><tr>${head.map((h, i) => `<th${i >= 3 ? ' class="th-x"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
       ${rest.length > restShown.length ? `<button class="scan-more-btn" onclick="themesShowAll=true;renderThemes()">${en ? `Show all ${all.length} themes` : `הצג את כל ${all.length} הנושאים`}</button>` : ''}
       <details class="th-how"><summary>${en ? 'How is it computed?' : 'איך זה מחושב?'}</summary><div class="hx-note">${R}${en ? ` Data of ${day}, after the close.` : ` נתוני ${day}, אחרי הסגירה.`}</div></details>
+      ${_themeStudyHtml(en)}
     </div>`;
+  if(!themesTimeline) setTimeout(loadThemeTimeline, 1500);      // v82: the year view + the study, after the table is on screen
   renderDiscover();      // v80d
 }
 

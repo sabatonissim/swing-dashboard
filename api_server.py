@@ -8032,6 +8032,38 @@ def get_themes():
     return data
 
 
+_theme_tl: dict = {}         # "v" -> (the themes table's day, the timeline answer)
+
+
+@app.get("/api/themes/timeline")
+def get_theme_timeline():
+    """v82 (owner 7.12.2026): each theme's state on every session of the last year, its line and SPY's, its story (since
+    when it is heating / hot) and the study of what followed "heating" — written by themes.py into ONE row of
+    theme_timeline (~60KB). Read once per new day of the themes table (from /api/themes' memory), never per visitor."""
+    head = get_themes()
+    if not isinstance(head, dict) or not head.get("available"):
+        return {"available": False}
+    day = head.get("day")
+    hit = _theme_tl.get("v")
+    if hit and hit[0] == day:
+        return hit[1]
+    with db_cursor() as (conn, cur):
+        if not _table_exists(cur, "theme_timeline"):
+            data = {"available": False}
+            _theme_tl["v"] = (day, data)
+            return data
+        cur.execute("SELECT day, payload FROM theme_timeline WHERE id = 1")
+        row = cur.fetchone()
+    if not row:
+        data = {"available": False}
+    else:
+        data = json.loads(row[1])
+        data["available"] = True
+        data["day"] = row[0].isoformat()
+    _theme_tl["v"] = (day, data)          # by the table's day: a missing / older timeline is not read again until tomorrow
+    return data
+
+
 @app.get("/api/themes/tags")
 @_cached_answer(max_keys=1)
 def get_theme_tags():

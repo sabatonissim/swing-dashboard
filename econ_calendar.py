@@ -263,6 +263,7 @@ HISTORY_KIND = {"cpi": "cpi", "core_cpi": "cpi", "nfp": "nfp", "unemployment": "
 def past_release_dates(kind, until):
     """The release days of `kind` up to and including `until` (a date), oldest first: the copied history + the days of
     the static schedules that have passed since."""
+    apply_collected(_conn_factory)
     days = set(RELEASE_HISTORY.get(kind, []))
     if kind == "fomc":
         days |= {d for d, _ in FOMC_DECISIONS}
@@ -594,6 +595,58 @@ CENSUS_STATIC = [("2026-10-15", "2026-09"), ("2026-11-17", "2026-10"), ("2026-12
                  ("2027-02-17", "2027-01"), ("2027-03-16", "2027-02"), ("2027-04-16", "2027-03"), ("2027-05-14", "2027-04"),
                  ("2027-06-16", "2027-05"), ("2027-07-16", "2027-06"), ("2027-08-16", "2027-07"), ("2027-09-16", "2027-08"),
                  ("2027-10-15", "2027-09"), ("2027-11-16", "2027-10"), ("2027-12-15", "2027-11")]
+
+
+# v82: the dates calendar_refresh.py collects from the official pages (one row of econ_snapshots) are added to the tables
+# above in memory — the built-in rows stay as the floor, so a failed collection never empties the calendar. A future date
+# that the agency moved is replaced (by reference month; FOMC by month); a past one is never changed.
+COLLECTED_SKEY = "official-schedule"
+COLLECTED_TTL = 12 * 3600
+_collected = {"at": 0.0, "info": None}
+
+
+def _merge_into(dst, rows, today, by_month=False):
+    key = (lambda r: r[0][:7]) if by_month else (lambda r: r[1])
+    pos = {key(r): i for i, r in enumerate(dst)}
+    for r in rows:
+        r = tuple(r)
+        i = pos.get(key(r))
+        if i is None:
+            dst.append(r)
+            pos[key(r)] = len(dst) - 1
+        elif dst[i] != r and date.fromisoformat(r[0]) >= today and date.fromisoformat(dst[i][0]) >= today - timedelta(days=1):
+            dst[i] = r
+    dst.sort()
+
+
+def apply_collected(get_conn=None, force=False):
+    """Add the collected official dates to BLS_STATIC / BEA_STATIC / CENSUS_STATIC / FOMC_DECISIONS. At most once per
+    COLLECTED_TTL (one small row); never raises. -> the stored object's summary, or None."""
+    if not get_conn or (not force and time.time() - _collected["at"] < COLLECTED_TTL):
+        return _collected["info"]
+    _collected["at"] = time.time()
+    try:
+        got = snap_load(get_conn, COLLECTED_SKEY, max_age=10 * 365 * 86400)
+        if not got:
+            return None
+        obj, age = got
+        tables = obj.get("tables") or {}
+        today = datetime.now(UTC).astimezone(ET).date()
+        for t in ("cpi", "ppi", "nfp", "jolts"):
+            if tables.get(t):
+                _merge_into(BLS_STATIC[t], tables[t], today)
+        for t in ("gdp", "pce"):
+            if tables.get(t):
+                _merge_into(BEA_STATIC[t], tables[t], today)
+        if tables.get("retail"):
+            _merge_into(CENSUS_STATIC, tables["retail"], today)
+        if tables.get("fomc"):
+            _merge_into(FOMC_DECISIONS, [(d, bool(x)) for d, x in tables["fomc"]], today, by_month=True)
+        _collected["info"] = {k: v for k, v in obj.items() if k != "tables"} | {"age_s": age}
+        _set_status("collected", True, None)
+    except Exception as e:  # noqa: BLE001 — the built-in tables keep working
+        _set_status("collected", False, e)
+    return _collected["info"]
 
 
 def _static_rows(table, start, end, source):
@@ -1293,6 +1346,7 @@ def _build(get_conn, days, limit):
 
 
 def _build_range(get_conn, start, end, lookback_days, limit=None):
+    apply_collected(get_conn)                     # v82: the official dates calendar_refresh.py collected (once per 12h)
     now_utc = datetime.now(UTC)
     today = now_utc.astimezone(ET).date()
 

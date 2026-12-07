@@ -129,6 +129,17 @@ SERIES_DAYS = 63          # chart: the last ~3 months
 # v80b (owner 27.11: "the month's return is not the same number" as the chart): one line per period the table sorts by,
 # each starting at 0 on that period's first day, so its last point = the return in the table (the equal-weight average)
 PERIOD_DAYS = {"1w": 5, "1m": 21, "3m": SERIES_DAYS}
+YEAR_SESSIONS = 252
+# v82 (owner 7.12.2026: "cyber is hot and quantum is heating — when did it happen, could I have seen it earlier?"):
+# the label of every theme on every one of the last TIMELINE_DAYS sessions, rebuilt from prices with the same rules
+# (no look-ahead: each day sees only the prices up to that day), and what followed "heating" / "hot" across all of them.
+TIMELINE_DAYS = 250
+TIMELINE_WINDOW = 330                       # sessions of history each day is computed on (3 months + 50-day average + margin)
+LABEL_CODE = {"hot": "h", "heating": "w", "cooling": "c", "weak": "k", "quiet": "q"}
+CODE_LABEL = {v: k for k, v in LABEL_CODE.items()}
+STUDY_HORIZONS = (5, 10, 21)                # sessions after the signal day
+EPISODE_GAP = 10                            # a "new" heating/hot needs this many sessions without either before it
+WIKI_HISTORY_DAYS = 400                     # one request per article (as before), just a longer range
 
 
 def members_of(theme: dict) -> List[str]:
@@ -144,15 +155,16 @@ def all_tickers() -> List[str]:
     return sorted(out)
 
 
-def download(tickers: List[str]):
-    """(close, volume) DataFrames: dates x tickers, real prices (auto_adjust=False, like the scanner)."""
+def download(tickers: List[str], period: str = "1y"):
+    """(close, volume) DataFrames: dates x tickers, real prices (auto_adjust=False, like the scanner).
+    v82: the themes' own download takes 2 years — the timeline needs a year of days, each with 3 months + 50 days before it."""
     import yfinance as yf
     closes, vols = [], []
     for i in range(0, len(tickers), CHUNK):
         chunk = tickers[i:i + CHUNK]
         for attempt in range(3):
             try:
-                df = yf.download(chunk, period="1y", interval="1d", group_by="column", auto_adjust=False,
+                df = yf.download(chunk, period=period, interval="1d", group_by="column", auto_adjust=False,
                                  threads=True, progress=False)
                 if df is not None and not df.empty:
                     closes.append(df["Close"])
@@ -170,7 +182,7 @@ def download(tickers: List[str]):
     if lost:                     # threads=True can drop a random ticker (market_breadth.py v31b) — once more, one at a time
         time.sleep(2)
         try:
-            df = yf.download(lost, period="1y", interval="1d", group_by="column", auto_adjust=False,
+            df = yf.download(lost, period=period, interval="1d", group_by="column", auto_adjust=False,
                              threads=False, progress=False)
             if df is not None and not df.empty:
                 as_frame = lambda s: s.to_frame(lost[0]) if isinstance(s, pd.Series) else s
@@ -210,7 +222,7 @@ def member_stats(close: pd.Series, volume: pd.Series) -> Optional[dict]:
     if len(c) < 22:
         return None
     last = float(c.iloc[-1])
-    hi = float(c.max())
+    hi = float(c.iloc[-YEAR_SESSIONS:].max())          # v82: the download is 2 years now — the high stays the 52-week one
     dv = (close * volume).dropna()
     vol_ratio = None
     if len(dv) >= 30:
@@ -258,7 +270,9 @@ def theme_label(s: dict) -> str:
     return "quiet"
 
 
-def theme_stats(theme: dict, close: pd.DataFrame, volume: pd.DataFrame, spy: dict) -> Optional[dict]:
+def theme_numbers(theme: dict, close: pd.DataFrame, volume: pd.DataFrame, spy: dict):
+    """(the theme's numbers + its label, its members' numbers, members with no usable prices), or (None, [], missing)
+    when fewer than 3 members have prices. Shared by today's table and the timeline (v82), so both use one rule."""
     members, missing = [], []
     for t in members_of(theme):
         st = member_stats(close[t], volume[t]) if t in close.columns else None
@@ -267,7 +281,7 @@ def theme_stats(theme: dict, close: pd.DataFrame, volume: pd.DataFrame, spy: dic
         else:
             members.append(dict(ticker=t, **st))
     if len(members) < 3:
-        return None
+        return None, members, missing
     vols = sorted(m["vol_ratio"] for m in members if m["vol_ratio"] is not None)
     out = {
         "key": theme["key"], "he": theme["he"], "en": theme["en"], "n": len(members), "missing": missing,
@@ -281,11 +295,23 @@ def theme_stats(theme: dict, close: pd.DataFrame, volume: pd.DataFrame, spy: dic
     for p in ("1w", "1m", "3m"):
         a, b = out[f"r{p}"], spy.get(f"r{p}")
         out[f"rel_{p}"] = round(a - b, 2) if a is not None and b is not None else None
+    out["label"] = theme_label(out)
+    return out, members, missing
+
+
+def spy_returns(close: pd.DataFrame) -> dict:
+    s = close["SPY"]
+    return {"r1d": _ret(s, 1), "r1w": _ret(s, 5), "r1m": _ret(s, 21), "r3m": _ret(s, 63)}
+
+
+def theme_stats(theme: dict, close: pd.DataFrame, volume: pd.DataFrame, spy: dict) -> Optional[dict]:
+    out, members, missing = theme_numbers(theme, close, volume, spy)
+    if out is None:
+        return None
     etf = theme.get("etf")
     if etf and etf in close.columns:
         c = close[etf]
         out["etf"] = {"ticker": etf, "r1w": _ret(c, 5), "r1m": _ret(c, 21), "r3m": _ret(c, 63)}
-    out["label"] = theme_label(out)
     names = [m["ticker"] for m in members]
     out["series"] = {p: basket_series(close, names, n) for p, n in PERIOD_DAYS.items()}
     out["members"] = sorted(members, key=lambda m: -(m["r1w"] if m["r1w"] is not None else -999))
@@ -294,7 +320,12 @@ def theme_stats(theme: dict, close: pd.DataFrame, volume: pd.DataFrame, spy: dic
 
 def wiki_views(titles: List[str], end: date) -> Optional[dict]:
     """Sum of the theme's articles: views of the last 7 days, the weekly average of the 4 weeks before, and the ratio."""
-    start = end - timedelta(days=40)
+    return attention(wiki_daily(titles, end, 40))
+
+
+def wiki_daily(titles: List[str], end: date, back_days: int) -> Dict[str, int]:
+    """{yyyymmdd: views summed over the theme's articles} for the last `back_days` days (one request per article)."""
+    start = end - timedelta(days=back_days)
     days: Dict[str, int] = {}
     for title in titles:
         url = ("https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/"
@@ -316,7 +347,130 @@ def wiki_views(titles: List[str], end: date) -> Optional[dict]:
                 d = str(it.get("timestamp", ""))[:8]
                 days[d] = days.get(d, 0) + int(it.get("views") or 0)
             break
-    return attention(days)
+    return days
+
+
+def weekly_views(days: Dict[str, int]) -> List[list]:
+    """[[monday yyyy-mm-dd, views], ...] — full weeks only (a week with a missing day is left out, not shown short)."""
+    weeks: Dict[date, list] = {}
+    for k, v in days.items():
+        d = date(int(k[:4]), int(k[4:6]), int(k[6:8]))
+        w = d - timedelta(days=d.weekday())
+        weeks.setdefault(w, []).append(v)
+    return [[w.isoformat(), sum(v)] for w, v in sorted(weeks.items()) if len(v) == 7]
+
+
+# ------------------------------------------------------------------ v82: the timeline, each theme's story, the study
+def timeline(close: pd.DataFrame, volume: pd.DataFrame, days: int = TIMELINE_DAYS) -> Optional[dict]:
+    """Every theme's label on each of the last `days` sessions, each day computed only from the prices up to it, plus each
+    theme's equal-weight line and SPY's over the same days (% from the first day). Codes: LABEL_CODE, "." = too few prices."""
+    if "SPY" not in close.columns:
+        return None
+    n = len(close)
+    first = max(SERIES_DAYS + 1, n - days)
+    if n - first < 20:
+        return None
+    labels = {t["key"]: [] for t in THEMES}
+    for end in range(first, n):
+        lo = max(0, end + 1 - TIMELINE_WINDOW)
+        c, v = close.iloc[lo:end + 1], volume.iloc[lo:end + 1]
+        spy = spy_returns(c)
+        for t in THEMES:
+            out, _, _ = theme_numbers(t, c, v, spy)
+            labels[t["key"]].append(LABEL_CODE[out["label"]] if out else ".")
+    span = n - first
+    themes = {}
+    for t in THEMES:
+        names = [m for m in members_of(t) if m in close.columns]
+        themes[t["key"]] = {"labels": "".join(labels[t["key"]]),
+                            "idx": basket_series(close, names, span - 1) if names else []}
+    return {"days": [d.date().isoformat() for d in close.index[first:]],
+            "spy": basket_series(close, ["SPY"], span - 1), "themes": themes}
+
+
+def _fwd_excess(idx: list, spy: list, i: int, h: int) -> Optional[float]:
+    """The theme's return over the h sessions after day i, minus SPY's (percentage points)."""
+    j = i + h
+    if j >= len(idx) or j >= len(spy) or None in (idx[i], idx[j], spy[i], spy[j]):
+        return None
+    a = (1 + idx[j] / 100) / (1 + idx[i] / 100) - 1
+    b = (1 + spy[j] / 100) / (1 + spy[i] / 100) - 1
+    return round((a - b) * 100, 2)
+
+
+def signal_days(labels: str, codes: str) -> List[int]:
+    """Days a theme's label entered one of `codes` after EPISODE_GAP sessions with none of them (a new episode)."""
+    out = []
+    for i, c in enumerate(labels):
+        if c in codes and i >= EPISODE_GAP and not any(x in codes for x in labels[i - EPISODE_GAP:i]):
+            out.append(i)
+    return out
+
+
+def heating_study(tl: dict) -> Optional[dict]:
+    """What followed a NEW "heating" and a NEW "hot" across all themes over the timeline, against the average theme day
+    (every theme, every day): the theme minus SPY after 5 / 10 / 21 sessions. In-sample, today's member lists — the site says so."""
+    if not tl or not tl.get("themes"):
+        return None
+    spy = tl["spy"]
+    res = {"from": tl["days"][0], "to": tl["days"][-1], "signals": {}}
+    base = {h: [] for h in STUDY_HORIZONS}
+    for th in tl["themes"].values():
+        for i in range(len(th["idx"])):
+            for h in STUDY_HORIZONS:
+                x = _fwd_excess(th["idx"], spy, i, h)
+                if x is not None:
+                    base[h].append(x)
+    summary = lambda xs: {"n": len(xs), "avg": round(sum(xs) / len(xs), 2) if xs else None,
+                          "beat": round(100 * sum(1 for x in xs if x > 0) / len(xs)) if xs else None}
+    res["baseline"] = {str(h): summary(base[h]) for h in STUDY_HORIZONS}
+    for name, codes in (("heating", "wh"), ("hot", "h")):
+        events, per_h = [], {h: [] for h in STUDY_HORIZONS}
+        for key, th in tl["themes"].items():
+            for i in signal_days(th["labels"], codes):
+                ex = {str(h): _fwd_excess(th["idx"], spy, i, h) for h in STUDY_HORIZONS}
+                for h in STUDY_HORIZONS:
+                    if ex[str(h)] is not None:
+                        per_h[h].append(ex[str(h)])
+                events.append({"key": key, "day": tl["days"][i], "label": CODE_LABEL[th["labels"][i]], "after": ex})
+        res["signals"][name] = {"events": sorted(events, key=lambda e: e["day"]),
+                                "by_h": {str(h): summary(per_h[h]) for h in STUDY_HORIZONS}}
+    return res
+
+
+def theme_story(th: dict, tl: dict, wiki_weeks: Optional[List[list]] = None) -> Optional[dict]:
+    """For a theme that is heating / hot on the last day: since when (the stretch of heating/hot days, gaps of up to
+    EPISODE_GAP sessions allowed), when it first turned hot, the theme and SPY since then — and whether Wikipedia views
+    jumped (a week at 1.5x the 4 before) in the 8 weeks before it started. None for any other theme."""
+    labels, idx, spy, days = th.get("labels") or "", th.get("idx") or [], tl.get("spy") or [], tl.get("days") or []
+    if not labels or labels[-1] not in "wh" or len(idx) != len(labels):
+        return None
+    start, gap = len(labels) - 1, 0
+    for i in range(len(labels) - 1, -1, -1):
+        if labels[i] in "wh":
+            start, gap = i, 0
+        else:
+            gap += 1
+            if gap > EPISODE_GAP:
+                break
+    hot = next((i for i in range(start, len(labels)) if labels[i] == "h"), None)
+    since = lambda i: (_fwd_excess(idx, [0.0] * len(idx), i, len(idx) - 1 - i), _fwd_excess(spy, [0.0] * len(spy), i, len(spy) - 1 - i))
+    out = {"start": days[start], "start_label": CODE_LABEL[labels[start]], "sessions": len(labels) - start}
+    out["theme_since"], out["spy_since"] = since(start)
+    if hot is not None:
+        out["hot_from"] = days[hot]
+        out["theme_since_hot"], out["spy_since_hot"] = since(hot)
+    if wiki_weeks and len(wiki_weeks) > 5:
+        st = date.fromisoformat(days[start])
+        for k in range(4, len(wiki_weeks)):
+            wk = date.fromisoformat(wiki_weeks[k][0])
+            if wk > st or (st - wk).days > 56:
+                continue
+            prev = sum(w[1] for w in wiki_weeks[k - 4:k]) / 4
+            if prev and wiki_weeks[k][1] >= 1.5 * prev:
+                out["wiki_jump"] = {"week": wiki_weeks[k][0], "ratio": round(wiki_weeks[k][1] / prev, 1)}
+                break
+    return out
 
 
 def attention(days: Dict[str, int]) -> Optional[dict]:
@@ -345,11 +499,29 @@ def news_counts(cur) -> Dict[str, dict]:
     return out
 
 
+NEWS_WEEKS = 13          # macro_news is kept 90 days
+
+
+def news_weekly(cur) -> Dict[str, List[list]]:
+    """v82: headlines that named each theme, per week (Monday), over the weeks macro_news still holds. One query."""
+    parts, params = [], []
+    for t in THEMES:
+        parts.append("COUNT(*) FILTER (WHERE summary_en ~* %s)")
+        params.append(t["news"])
+    cur.execute(f"""SELECT date_trunc('week', timestamp)::date AS w, {', '.join(parts)} FROM macro_news
+                    WHERE timestamp >= date_trunc('week', NOW()) - INTERVAL '{NEWS_WEEKS} weeks' GROUP BY 1 ORDER BY 1""", params)
+    out: Dict[str, List[list]] = {t["key"]: [] for t in THEMES}
+    for row in cur.fetchall():
+        for i, t in enumerate(THEMES):
+            out[t["key"]].append([row[0].isoformat(), int(row[i + 1] or 0)])
+    return out
+
+
 def build(close: pd.DataFrame, volume: pd.DataFrame) -> dict:
     if "SPY" not in close.columns:
         raise RuntimeError("no SPY prices")
     s = close["SPY"]
-    spy = {"r1d": _ret(s, 1), "r1w": _ret(s, 5), "r1m": _ret(s, 21), "r3m": _ret(s, 63)}
+    spy = spy_returns(close)
     themes, skipped = [], []
     for t in THEMES:
         st = theme_stats(t, close, volume, spy)
@@ -597,7 +769,29 @@ def subindustry_stats(close: pd.DataFrame, groups: Dict[str, dict], spy: dict) -
 
 
 # ------------------------------------------------------------------ store
-def save(payload: dict, reddit: Optional[Dict[str, dict]] = None, quotes: Optional[Dict[str, dict]] = None) -> None:
+def save_timeline(cur, day: str, tl: dict) -> None:
+    """v82: one row, replaced every day (~60KB) — the server reads it only when a theme is opened, once per new day."""
+    try:
+        cur.execute("SAVEPOINT tl")
+        try:
+            tl["news"] = news_weekly(cur)
+        except Exception as e:  # noqa: BLE001
+            cur.execute("ROLLBACK TO SAVEPOINT tl")
+            cur.execute("SAVEPOINT tl")
+            print(f"[warn] themes: weekly news counts failed: {type(e).__name__}: {e}")
+        cur.execute("""CREATE TABLE IF NOT EXISTS theme_timeline (
+                id SMALLINT PRIMARY KEY, day DATE NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW(), payload TEXT NOT NULL)""")
+        cur.execute("""INSERT INTO theme_timeline (id, day, updated_at, payload) VALUES (1, %s, NOW(), %s)
+                       ON CONFLICT (id) DO UPDATE SET day = EXCLUDED.day, updated_at = NOW(), payload = EXCLUDED.payload""",
+                    (day, json.dumps(tl, separators=(",", ":"))))
+        cur.execute("RELEASE SAVEPOINT tl")
+    except Exception as e:  # noqa: BLE001 — the day's table is saved either way
+        cur.execute("ROLLBACK TO SAVEPOINT tl")
+        print(f"[warn] themes: timeline not saved: {type(e).__name__}: {e}")
+
+
+def save(payload: dict, reddit: Optional[Dict[str, dict]] = None, quotes: Optional[Dict[str, dict]] = None,
+         tl: Optional[dict] = None) -> None:
     import psycopg2
     conn = psycopg2.connect(os.environ["DATABASE_URL"])          # opened only now: the database sleeps while we download
     try:
@@ -667,6 +861,8 @@ def save(payload: dict, reddit: Optional[Dict[str, dict]] = None, quotes: Option
                     (payload["day"], labels, json.dumps(payload, separators=(",", ":")),
                      json.dumps(extra, separators=(",", ":")) if extra else None))
         cur.execute("DELETE FROM theme_snapshots WHERE day < %s", (date.fromisoformat(payload["day"]) - timedelta(days=KEEP_DAYS),))
+        if tl:
+            save_timeline(cur, payload["day"], tl)
         conn.commit()
     finally:
         conn.close()
@@ -689,15 +885,38 @@ def reddit_quotes(rd: Dict[str, dict]) -> Dict[str, dict]:
 def main() -> int:
     started = time.time()
     tickers = all_tickers()
-    close, volume = download(tickers)
+    close, volume = download(tickers, period="2y")
     never = sorted(set(tickers) - set(close.columns))
     if never:
         print(f"[warn] themes: no prices at all for: {', '.join(never)}")
     payload = build(close, volume)
     end = date.fromisoformat(payload["day"])
+    wiki_weeks = {}
     for th in payload["themes"]:
         spec = next(x for x in THEMES if x["key"] == th["key"])
-        th["wiki"] = wiki_views(spec["wiki"], end)
+        days = wiki_daily(spec["wiki"], end, WIKI_HISTORY_DAYS)       # v82: a year of days in the same one request
+        th["wiki"] = attention(days)
+        wiki_weeks[th["key"]] = weekly_views(days)
+    # v82: the timeline (a failure only leaves it out; today's table is saved either way)
+    tl = None
+    try:
+        t0 = time.time()
+        tl = timeline(close, volume)
+        if tl:
+            tl["wiki"] = wiki_weeks
+            tl["study"] = heating_study(tl)
+            for th in payload["themes"]:
+                story = theme_story(tl["themes"].get(th["key"]) or {}, tl, wiki_weeks.get(th["key"]))
+                tl["themes"].setdefault(th["key"], {})["story"] = story
+                if story:
+                    th["since"] = story["start"]          # the table's "since" — the rest only when a theme is opened
+            if tl["days"][-1] != payload["day"]:
+                print(f"[warn] themes: timeline ends {tl['days'][-1]}, the table is of {payload['day']}")
+            print(f"themes: timeline {tl['days'][0]}..{tl['days'][-1]} in {int(time.time() - t0)}s; new heating "
+                  f"{len(tl['study']['signals']['heating']['events'])}, new hot {len(tl['study']['signals']['hot']['events'])}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] themes: timeline failed: {type(e).__name__}: {e}")
+        tl = None
     # v80d: S&P 500 sub-industries (a separate download — a failure only leaves this part out)
     try:
         groups = sp500_groups()
@@ -710,7 +929,7 @@ def main() -> int:
         print(f"[warn] themes: reddit answered with {len(reddit)} tickers — left out today")
         reddit = {}
     quotes = reddit_quotes(reddit)                  # before the database is opened: it sleeps while we download
-    save(payload, reddit, quotes)
+    save(payload, reddit, quotes, tl)
     size = len(json.dumps(payload, separators=(",", ":")))
     print(f"themes: saved {payload['day']} — {len(payload['themes'])} themes, {size // 1024}KB, "
           f"{len(payload.get('subind') or [])} sub-industries, reddit {len(reddit)} tickers, "

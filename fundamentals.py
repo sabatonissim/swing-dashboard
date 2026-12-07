@@ -338,8 +338,9 @@ def _estimates_ahead(ticker: str) -> list:
 
 
 def _analyst_eps(ticker: str):
-    """(labels, actual, estimate, surprise %) from Yahoo's earnings dates — SEC has no estimates."""
-    labels, actual, estimate, surprise = [], [], [], []
+    """(labels, actual, estimate, surprise %, report times) from Yahoo's earnings dates — SEC has no estimates.
+    v82: the 5th list = each row's report time (a Timestamp, Eastern time when Yahoo gives one), for earnings_reactions."""
+    labels, actual, estimate, surprise, times = [], [], [], [], []
     ed = yf.Ticker(ticker).get_earnings_dates(limit=ANALYST_EPS_ROWS)
     if ed is not None and not ed.empty:
         ed = analyst_eps_rows(ed, pd.Timestamp.now(tz="UTC"))
@@ -349,7 +350,92 @@ def _analyst_eps(ticker: str):
             estimate.append(round(float(row.get("EPS Estimate")), 2) if pd.notna(row.get("EPS Estimate")) else None)
             sp = row.get("Surprise(%)")
             surprise.append(round(float(sp), 1) if pd.notna(sp) else None)
-    return labels, actual, estimate, surprise
+            times.append(idx)
+    return labels, actual, estimate, surprise, times
+
+
+# ------------------------------------------------------------------ v82: how the stock reacted to its past reports
+# (owner 7.12.2026). For a swing trader the riskiest question is holding through a report: the options say how big a move
+# the market expects (implied_move), this says how big the moves really were. All from what the build already downloads:
+# Yahoo's report times (the EPS rows above) and the 10-year price history; SPY once per process (spy_history).
+REACTION_ROWS = 12
+REACTION_MAX_GAP_DAYS = 5          # the reaction day must follow the report within this many calendar days (a price gap = no row)
+ET_ZONE = "America/New_York"
+
+
+def report_session(ts) -> Optional[str]:
+    """'bmo' (before the open, or during the session: the same day's close carries the reaction), 'amc' (after the close:
+    the next session), or None when Yahoo gave no time (00:00) — a wrong reaction day is worse than none."""
+    try:
+        t = pd.Timestamp(ts)
+        t = t.tz_convert(ET_ZONE) if t.tzinfo is not None else t
+    except Exception:
+        return None
+    if t.hour == 0 and t.minute == 0:
+        return None
+    return "amc" if t.hour >= 16 else "bmo"
+
+
+def _closes_by_day(hist, col="Close") -> Optional[pd.Series]:
+    if hist is None or getattr(hist, "empty", True) or col not in hist.columns:
+        return None
+    s = pd.to_numeric(hist[col], errors="coerce")
+    idx = pd.DatetimeIndex(s.index)
+    idx = idx.tz_localize(None) if idx.tz is not None else idx
+    s.index = idx.normalize()
+    return s[~s.index.duplicated(keep="last")].dropna().sort_index()
+
+
+def earnings_reactions(times, actual, surprise, hist, spy_hist=None) -> list:
+    """[{date, session, eps, surprise, move, gap, week, spy}] oldest first, at most REACTION_ROWS reported quarters:
+    move = the reaction day's close against the last close before the report reached the market (%), gap = the reaction
+    day's open against it, week = the 5th session's close (reaction day included), spy = SPY over the same day.
+    Reports with no known time, or with no prices around them, are left out (not guessed)."""
+    close, opn = _closes_by_day(hist), _closes_by_day(hist, "Open")
+    if close is None or len(close) < 30:
+        return []
+    spy = _closes_by_day(spy_hist)
+    days = close.index
+    out = []
+    for ts, a, sp in zip(times or [], actual or [], surprise or []):
+        if a is None:
+            continue
+        sess = report_session(ts)
+        if sess is None:
+            continue
+        t = pd.Timestamp(ts)
+        d = pd.Timestamp((t.tz_convert(ET_ZONE) if t.tzinfo is not None else t).date())
+        i = int(days.searchsorted(d, side="left" if sess == "bmo" else "right"))   # the reaction day's position
+        if i <= 0 or i >= len(days) or (days[i] - d).days > REACTION_MAX_GAP_DAYS:
+            continue
+        base, react = float(close.iloc[i - 1]), float(close.iloc[i])
+        if not base or base <= 0:
+            continue
+        row = {"date": d.date().isoformat(), "session": sess, "eps": a, "surprise": sp,
+               "move": round((react / base - 1) * 100, 1)}
+        o = opn.get(days[i]) if opn is not None else None
+        row["gap"] = round((float(o) / base - 1) * 100, 1) if o is not None and pd.notna(o) and o > 0 else None
+        row["week"] = round((float(close.iloc[i + 4]) / base - 1) * 100, 1) if i + 4 < len(days) else None
+        row["spy"] = None
+        if spy is not None and days[i] in spy.index and days[i - 1] in spy.index and spy[days[i - 1]]:
+            row["spy"] = round((float(spy[days[i]]) / float(spy[days[i - 1]]) - 1) * 100, 1)
+        out.append(row)
+    return out[-REACTION_ROWS:]
+
+
+_spy_cache: dict = {}
+
+
+def spy_history():
+    """SPY's daily prices for the reactions' market column: one download per process every 6 hours (the nightly warm-up
+    builds ~900 stocks — one SPY for all of them)."""
+    hit = _spy_cache.get("v")
+    if hit and time.time() - hit[0] < 6 * 3600:
+        return hit[1]
+    h = yf.Ticker("SPY").history(period="10y", interval="1d", auto_adjust=False)
+    if h is not None and not h.empty:
+        _spy_cache["v"] = (time.time(), h)
+    return h
 
 
 def price_history(ticker: str):
@@ -682,7 +768,7 @@ def _build_fundamentals_yf(ticker: str, cik10: Optional[str], sec_currency: Opti
     nd_dates = sorted(nd)[-32:]
 
     # analyst EPS vs estimate: already on the ADR/USD basis Yahoo reports it in
-    eps_labels, eps_actual, eps_estimate, eps_surprise_pct = side.get("analyst_eps") or ([], [], [], [])
+    eps_labels, eps_actual, eps_estimate, eps_surprise_pct = (side.get("analyst_eps") or ([], [], [], [], []))[:4]
 
     price = side.get("price")
     market_cap = info.get("marketCap")
@@ -942,6 +1028,7 @@ def build_fundamentals(ticker: str, cik_map: dict, info_getter: Optional[Callabl
         "analyst_eps": lambda: _analyst_eps(ticker),
         "price": lambda: last_price(ticker),
         "ahead": lambda: _estimates_ahead(ticker),
+        "spy": spy_history,                      # v82: cached per process, for the reactions' market column
     }
     if info_getter:
         calls["info"] = lambda: info_getter(yf.Ticker(ticker), ticker) or {}
@@ -962,7 +1049,12 @@ def build_fundamentals(ticker: str, cik_map: dict, info_getter: Optional[Callabl
     diluted_eps_labels = [dt.strptime(d, "%Y-%m-%d").strftime("%b %Y") for d in eps_dates]
     diluted_eps = [round(float(v), 4) if (v := eps_s.get(d)) is not None else None for d in eps_dates]
     pe_band = compute_pe_band_sec(ticker, eps_dates, diluted_eps, hist)
-    eps_labels, eps_actual, eps_estimate, eps_surprise_pct = side.get("analyst_eps") or ([], [], [], [])
+    eps_labels, eps_actual, eps_estimate, eps_surprise_pct, eps_times = side.get("analyst_eps") or ([], [], [], [], [])
+    try:
+        reactions = earnings_reactions(eps_times, eps_actual, eps_surprise_pct, hist, side.get("spy"))
+    except Exception as e:  # noqa: BLE001 — never lose the build over this card
+        print(f"[warn] fundamentals({ticker}): earnings reactions: {type(e).__name__}: {e}")
+        reactions = []
     info = side.get("info") or {}
     price = side.get("price")
 
@@ -1020,6 +1112,7 @@ def build_fundamentals(ticker: str, cik_map: dict, info_getter: Optional[Callabl
         "eps_actual": eps_actual,
         "eps_estimate": eps_estimate,
         "eps_surprise_pct": eps_surprise_pct,
+        "earnings_reactions": reactions,         # v82
         "pe_band": pe_band,
         "trailing_pe": trailing_pe,
         "forward_pe": info.get("forwardPE"),
@@ -1126,6 +1219,8 @@ def carry_over_extras(new: dict, old: Optional[dict]) -> None:
     if not new.get("estimates_ahead") and old.get("estimates_ahead"):          # v80o: blocked from Render
         last = (new.get("_income_dates") or [None])[-1]
         new["estimates_ahead"] = ahead_after(old["estimates_ahead"], last)
+    if not new.get("earnings_reactions") and old.get("earnings_reactions"):    # v82: Yahoo's dates or prices failed this time
+        new["earnings_reactions"] = old["earnings_reactions"]
 
 
 def finalize(data: dict) -> dict:
@@ -1198,7 +1293,7 @@ def db_load(cur, ticker: str):
 
 
 _CARRIED_KEYS = ("has_fundamentals", "eps_labels", "eps_actual", "eps_estimate", "eps_surprise_pct", "pe_band",
-                 "estimates_ahead")
+                 "estimates_ahead", "earnings_reactions")
 PRIVATE_KEYS = ("_income_dates", "_weekly", "_splits")     # only for apply_history, never stored or sent
 
 
