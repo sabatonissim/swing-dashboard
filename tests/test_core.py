@@ -5147,3 +5147,26 @@ def test_v82_calendar_applied_and_watched(monkeypatch):
         if wf.exists():                                   # (the local check in the browser does not see .yml files)
             text = wf.read_text(encoding="utf-8")
             assert "python -u calendar_refresh.py" in text and "continue-on-error: true" in text
+
+
+def test_v82b_theme_climb():
+    """v82b: the bigger picture behind "since" — cyber was "hot since 2.12" while it had climbed from the April low."""
+    import themes
+    n = 60
+    idx = [-3.0 * i for i in range(11)] + [-30.0 + 2.0 * (i - 10) for i in range(11, n)]     # low on day 10, then up
+    spy = [0.1 * i for i in range(n)]
+    labels = "k" * 11 + "q" * 9 + "w" + "h" * 5 + "q" * 24 + "h" * 10
+    days = [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(n)]
+    tl = {"days": days, "spy": spy}
+    s = themes.theme_story({"labels": labels, "idx": idx}, tl)
+    assert s["start"] == days[50]                                        # the current stretch (a 24-day gap before it)
+    c = s["climb"]
+    assert c["low"] == days[10] and c["signal"] == days[20] and c["signal_label"] == "heating"
+    assert c["sessions"] == 40 and c["sessions_on"] == 16
+    whole = (1 + idx[-1] / 100) / (1 + idx[10] / 100)
+    parts = (1 + c["before_signal"] / 100) * (1 + (c["after_signal"] + 0) / 100)
+    assert abs(whole - parts) < 0.01 and c["rise"] > 15
+    # no climb to tell: a theme near its low, or a low inside the current stretch
+    flat = [0.0] * n
+    assert "climb" not in themes.theme_story({"labels": labels, "idx": flat}, tl)
+    assert themes.theme_climb(labels, idx, spy, days, 0) is None

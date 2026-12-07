@@ -438,6 +438,35 @@ def heating_study(tl: dict) -> Optional[dict]:
     return res
 
 
+CLIMB_MIN_RISE = 15.0      # % from the year's low to today: below this there is no "climb" to tell
+
+
+def theme_climb(labels: str, idx: list, spy: list, days: list, start: int) -> Optional[dict]:
+    """v82b (owner 7.12.2026: "when did it start, could I have seen it earlier?"): the labels flicker (hot for a few days,
+    quiet, hot again), so "since" tells only the last stretch — cyber "since 2.12" while it climbed from April. This is the
+    bigger picture: the lowest point of the theme before the current stretch, the first heating/hot day after it, how much
+    of the climb came before that first signal and how much after, and on how many days since then the label was on."""
+    n = len(labels)
+    if n < 2 or start <= 0 or len(idx) != n or len(spy) != n:
+        return None
+    vals = [(v, i) for i, v in enumerate(idx[:start + 1]) if v is not None]
+    if not vals or idx[-1] is None:
+        return None
+    low = min(vals)[1]
+    rise = _fwd_excess(idx, [0.0] * n, low, n - 1 - low)
+    if rise is None or rise < CLIMB_MIN_RISE:
+        return None
+    sig = next((i for i in range(low + 1, n) if labels[i] in "wh"), None)
+    if sig is None:
+        return None
+    on = sum(1 for c in labels[sig:] if c in "wh")
+    move = lambda s, a, b: _fwd_excess(s, [0.0] * n, a, b - a) if b > a else 0.0
+    return {"low": days[low], "rise": round(rise, 1), "spy_rise": move(spy, low, n - 1),
+            "signal": days[sig], "signal_label": CODE_LABEL[labels[sig]],
+            "before_signal": move(idx, low, sig), "after_signal": move(idx, sig, n - 1),
+            "spy_after_signal": move(spy, sig, n - 1), "sessions_on": on, "sessions": n - sig}
+
+
 def theme_story(th: dict, tl: dict, wiki_weeks: Optional[List[list]] = None) -> Optional[dict]:
     """For a theme that is heating / hot on the last day: since when (the stretch of heating/hot days, gaps of up to
     EPISODE_GAP sessions allowed), when it first turned hot, the theme and SPY since then — and whether Wikipedia views
@@ -460,6 +489,9 @@ def theme_story(th: dict, tl: dict, wiki_weeks: Optional[List[list]] = None) -> 
     if hot is not None:
         out["hot_from"] = days[hot]
         out["theme_since_hot"], out["spy_since_hot"] = since(hot)
+    climb = theme_climb(labels, idx, spy, days, start)
+    if climb:
+        out["climb"] = climb
     if wiki_weeks and len(wiki_weeks) > 5:
         st = date.fromisoformat(days[start])
         for k in range(4, len(wiki_weeks)):
