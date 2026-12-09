@@ -5355,27 +5355,41 @@ function toggleEarnDetail(key){
 // far while it trades, and the after-hours / pre-market price before it opens. Asked again every 3 minutes while any of
 // them can still change, every 30 once all are final; only while the calendar is on the screen.
 const _earnMoves = {};          // "TICKER|date" -> move
+// v87 (owner 9.12.2026: SNPS's reaction "took about half a minute and then said it could not load"): every day loads on
+// its own (one flag for all used to hold a day you switched to behind the previous one), a failed or timed-out request is
+// tried again after 15 seconds, and "unavailable" is shown only after three failures in a row — until then "loading".
 const _earnMovesAt = {};        // day -> when it was last asked
-let _earnMovesBusy = false, _earnMovesErr = false;
+const _earnMovesBusy = {};      // day -> a request is out
+const _earnMovesGot = {};       // day -> an answer has arrived at least once
+const _earnMovesFails = {};     // day -> failures in a row
+const EARN_MOVES_TIMEOUT_MS = 40000, EARN_MOVES_RETRY_MS = 15000, EARN_MOVES_MAX_FAILS = 3;
+function _earnMovesErr(day){ return !_earnMovesGot[day] && (_earnMovesFails[day] || 0) >= EARN_MOVES_MAX_FAILS; }
 function _earnLoadMoves(day, items){
   const el = document.getElementById('earnings-cal-wrap');
   const want = (items || []).filter(it => it.reported).sort((a, b) => (b.market_cap || 0) - (a.market_cap || 0)).slice(0, 60);
-  if(!want.length || _earnMovesBusy || !el || el.offsetParent === null || document.hidden) return;
+  if(!want.length || _earnMovesBusy[day] || !el || el.offsetParent === null || document.hidden) return;
   const keys = want.map(it => `${it.ticker}|${it.report_date}`);
   const settled = keys.every(k => _earnMoves[k] && _earnMoves[k].state === 'closed');
-  if(Date.now() - (_earnMovesAt[day] || 0) < (settled ? 1800000 : 180000)) return;
-  _earnMovesBusy = true;
+  const fails = _earnMovesFails[day] || 0;
+  const wait = fails && fails < EARN_MOVES_MAX_FAILS ? EARN_MOVES_RETRY_MS : (settled ? 1800000 : 180000);
+  if(Date.now() - (_earnMovesAt[day] || 0) < wait) return;
+  _earnMovesBusy[day] = true;
   const q = want.map(it => `${it.ticker}:${it.report_date}:${it.session || 'unknown'}`).join(',');
-  fetchWithTimeout(`${API_BASE}/api/earnings-moves?items=${encodeURIComponent(q)}`, 25000)
+  fetchWithTimeout(`${API_BASE}/api/earnings-moves?items=${encodeURIComponent(q)}`, EARN_MOVES_TIMEOUT_MS)
     .then(r => r.ok ? r.json() : Promise.reject())
     .then(j => {
       const got = (j && j.moves) || {};
       for(const k of keys){ if(got[k]) _earnMoves[k] = got[k]; else delete _earnMoves[k]; }
-      _earnMovesErr = false;
+      _earnMovesGot[day] = true;
+      _earnMovesFails[day] = 0;
     })
-    .catch(() => { _earnMovesErr = true; })
+    .catch(() => {
+      _earnMovesFails[day] = (_earnMovesFails[day] || 0) + 1;
+      if(_earnMovesFails[day] < EARN_MOVES_MAX_FAILS)
+        setTimeout(() => { if(lastEarningsCalItems) renderEarningsCalendar(lastEarningsCalItems); }, EARN_MOVES_RETRY_MS + 200);
+    })
     .finally(() => {
-      _earnMovesBusy = false;
+      _earnMovesBusy[day] = false;
       _earnMovesAt[day] = Date.now();
       if(lastEarningsCalItems) renderEarningsCalendar(lastEarningsCalItems);
     });
@@ -5593,8 +5607,8 @@ function _earnDetailHtml(it, todayStr){
           ? (en ? 'A price from trading outside regular hours: few shares change hands, and the price can be quite different at the open. The full reaction is known after the first regular session closes.'
                 : 'מחיר מהמסחר שמחוץ לשעות הרגילות: מעט מניות מחליפות ידיים, והמחיר יכול להשתנות לא מעט בפתיחה. התגובה המלאה ידועה אחרי שיום המסחר הרגיל הראשון נסגר.')
           : (en ? 'The session is still trading — this figure changes until the close.' : 'יום המסחר עוד לא נגמר — המספר משתנה עד הסגירה.')}</div>`;
-    } else if(_earnMovesErr) body = `<div class="earn-note">${en ? 'Price data unavailable right now.' : 'נתוני מחיר לא זמינים כרגע.'}</div>`;
-    else if(!_earnMovesAt[it.report_date]) body = loadingTxt;
+    } else if(_earnMovesErr(it.report_date)) body = `<div class="earn-note">${en ? 'Price data unavailable right now.' : 'נתוני מחיר לא זמינים כרגע.'}</div>`;
+    else if(!_earnMovesGot[it.report_date]) body = loadingTxt;
     else body = `<div class="earn-note">${en ? 'No trading since the report yet.' : 'עוד לא היה מסחר מאז הדוח.'}</div>`;
     out.push(`<div class="earn-dsec"><div class="earn-dsec-t">${en ? 'Stock reaction' : 'תגובת המניה'}</div>${body}</div>`);
     out.push(_earnGuideSection(it, todayStr));

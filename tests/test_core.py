@@ -5207,3 +5207,78 @@ def test_v82b_theme_climb():
     flat = [0.0] * n
     assert "climb" not in themes.theme_story({"labels": labels, "idx": flat}, tl)
     assert themes.theme_climb(labels, idx, spy, days, 0) is None
+
+
+def test_v87_slow_requests_are_reported(api):
+    """v87: how long each kind of request took today (memory) -> /api/data-health live.speed; a stock symbol = one kind."""
+    assert api._speed_key("/api/lookup/SNPS") == "/api/lookup/*"
+    assert api._speed_key("/api/earnings-moves") == "/api/earnings-moves"
+    h = api.speed_health
+    assert h({})["status"] == "info"
+    k = lambda n, slow, very, mx: {"n": n, "slow": slow, "very_slow": very, "max_sec": mx, "total_sec": n * 1.0}
+    assert h({"day": "d", "kinds": {"/api/a": k(50, 0, 0, 3.0)}})["status"] == "ok"
+    assert h({"day": "d", "kinds": {"/api/a": k(50, 1, 1, 26.0)}})["status"] == "ok"          # one outlier
+    assert h({"day": "d", "kinds": {"/api/a": k(50, 2, 2, 31.0)}})["status"] == "warn"
+    assert h({"day": "d", "kinds": {"/api/a": k(20, 5, 0, 12.0)}})["status"] == "warn"         # a quarter slow
+    assert h({"day": "d", "kinds": {"/api/a": k(100, 5, 0, 12.0)}})["status"] == "ok"
+    r = h({"day": "d", "kinds": {"/api/a": k(10, 2, 2, 30.0), "/api/b": k(10, 1, 0, 9.0)}})
+    assert [x["kind"] for x in r["slowest"]] == ["/api/a", "/api/b"] and "/api/a" in r["detail"]
+    import copy
+    saved = copy.deepcopy(api._speed_stats)
+    try:
+        api._speed_stats.clear()
+        api._speed_note("/api/lookup/AAPL", 0.5)
+        api._speed_note("/api/lookup/MSFT", api.SPEED_VERY_SLOW_SEC + 1)
+        s = api._speed_stats["kinds"]["/api/lookup/*"]
+        assert (s["n"], s["slow"], s["very_slow"]) == (2, 1, 1) and s["last_slow_at"]
+    finally:
+        api._speed_stats.clear()
+        api._speed_stats.update(saved)
+
+
+def test_v87_fundamentals_not_rebuilt_on_render_between_warmups(api):
+    """v87: the nightly warm-up rebuilds copies older than WARM_SKIP_IF_YOUNGER_H once a day; the server must not start its
+    own SEC build (0.1 CPU, holds up every request) for a copy the next warm-up will rebuild anyway."""
+    import fundamentals as fl
+    assert api._FUND_DB_STALE_SEC >= (24 + fl.WARM_SKIP_IF_YOUNGER_H / 3) * 3600
+    assert api._FUND_DB_STALE_SEC < api._FUND_DB_MAX_AGE_SEC
+
+
+def test_v87_stock_news_translated_side_by_side(api, monkeypatch):
+    """v87: the headlines of a stock are translated at the same time, each once, and keep their order."""
+    import sys as _sys, threading, time as _t
+    if _sys.platform == "emscripten":
+        pytest.skip("no threads in the browser check; GitHub Actions runs it")
+    raw = [{"title": f"Headline {i}", "link": f"https://x/{i}"} for i in range(6)] + [{"title": "Headline 0", "link": "https://x/9"}]
+    monkeypatch.setattr(api, "_stock_news_raw", lambda t: raw)
+    calls, lock, live = [], threading.Lock(), {"now": 0, "max": 0}
+
+    def fake(text):
+        with lock:
+            calls.append(text)
+            live["now"] += 1
+            live["max"] = max(live["max"], live["now"])
+        _t.sleep(0.05)
+        with lock:
+            live["now"] -= 1
+        return "HE " + text
+    monkeypatch.setattr(api, "_translate_headline_free", fake)
+    out = api.stock_news("ZZZ", limit=7, lang="he")
+    assert [o["title"] for o in out] == ["HE " + r["title"] for r in raw]
+    assert [o["title_en"] for o in out] == [r["title"] for r in raw]
+    assert sorted(calls) == sorted(set(r["title"] for r in raw))          # the repeated headline: once
+    assert live["max"] > 1                                                # side by side
+    assert [o["title"] for o in api.stock_news("ZZZ", limit=3, lang="en")] == [r["title"] for r in raw[:3]]
+
+
+def test_v87_earnings_moves_skip_the_intraday_download_for_old_reports(api, monkeypatch):
+    """v87: a request whose reports are all older than _EM_INTRADAY_DAYS asks Yahoo only for daily bars."""
+    import datetime as _dt
+    asked = []
+    monkeypatch.setattr(api, "_em_frames", lambda tickers, intraday=True: asked.append(intraday) or {})
+    today = _dt.datetime.now(api._EM_NY).date()
+    old = (today - _dt.timedelta(days=api._EM_INTRADAY_DAYS + 3)).isoformat()
+    new = (today - _dt.timedelta(days=1)).isoformat()
+    api.earnings_moves(items=f"AAPL:{old}:amc")
+    api.earnings_moves(items=f"AAPL:{old}:amc,MSFT:{new}:bmo")
+    assert asked == [False, True]

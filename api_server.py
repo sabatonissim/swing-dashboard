@@ -220,6 +220,66 @@ def _refuse(request: Request, status: int, detail: str, headers: Optional[dict] 
     return JSONResponse({"detail": detail}, status_code=status, headers=headers)
 
 
+# v87 (owner 9.12.2026: SNPS's reaction "took about half a minute and then said it could not load — surely there are more
+# places like this"): how long each kind of request took today, in this server's memory (no database), so a slow screen
+# is seen at the start of a work session in /api/data-health -> live.speed instead of by chance. A stock symbol in the
+# path counts as one kind ("/api/lookup/*"). The site gives up on most requests after 20–25 seconds.
+SPEED_SLOW_SEC = 8              # a visitor notices
+SPEED_VERY_SLOW_SEC = 20        # the site may already have shown "could not load"
+SPEED_WARN_VERY_SLOW = 2        # this many very slow answers of one kind today = warn
+SPEED_WARN_SLOW_SHARE = 0.2     # ... or at least 5 slow ones that are this share of that kind
+_speed_stats: dict = {}
+_speed_lock = threading.Lock()
+
+
+def _speed_key(path: str) -> str:
+    m = _TICKER_PATH_RE.match(path)
+    return path[:m.start(1)] + "*" if m else path
+
+
+def _speed_note(path: str, sec: float) -> None:
+    day = dt.now(ZoneInfo("America/New_York")).date().isoformat()
+    key = _speed_key(path)
+    with _speed_lock:
+        if _speed_stats.get("day") != day:
+            _speed_stats.clear()
+            _speed_stats.update({"day": day, "kinds": {}})
+        kinds = _speed_stats["kinds"]
+        if key not in kinds and len(kinds) >= 300:
+            return
+        k = kinds.setdefault(key, {"n": 0, "slow": 0, "very_slow": 0, "max_sec": 0.0, "total_sec": 0.0})
+        k["n"] += 1
+        k["total_sec"] += sec
+        k["max_sec"] = max(k["max_sec"], sec)
+        if sec >= SPEED_SLOW_SEC:
+            k["slow"] += 1
+            k["last_slow_at"] = dt.now(timezone.utc).isoformat(timespec="seconds")
+        if sec >= SPEED_VERY_SLOW_SEC:
+            k["very_slow"] += 1
+
+
+def speed_health(stats: Optional[dict] = None) -> dict:
+    """{'status': ok|warn|info, 'slowest': [...]} — the kinds of request that were slow today (see above)."""
+    with _speed_lock:
+        s = json.loads(json.dumps(_speed_stats if stats is None else stats))
+    kinds = s.get("kinds") or {}
+    if not kinds:
+        return {"status": "info", "detail": "no request since the server started today"}
+    rows = []
+    for key, k in kinds.items():
+        if k["slow"]:
+            rows.append({"kind": key, "n": k["n"], "slow": k["slow"], "very_slow": k["very_slow"],
+                         "avg_sec": round(k["total_sec"] / k["n"], 1), "max_sec": round(k["max_sec"], 1),
+                         "last_slow_at": k.get("last_slow_at")})
+    rows.sort(key=lambda r: (-r["very_slow"], -r["max_sec"]))
+    bad = [r for r in rows if r["very_slow"] >= SPEED_WARN_VERY_SLOW
+           or (r["slow"] >= 5 and r["slow"] >= SPEED_WARN_SLOW_SHARE * r["n"])]
+    n = sum(k["n"] for k in kinds.values())
+    return {"day": s.get("day"), "requests": n, "status": "warn" if bad else "ok", "slowest": rows[:8],
+            "detail": (f"slow today: {', '.join(r['kind'] for r in bad)}" if bad
+                       else f"{n} requests today, {sum(r['slow'] for r in rows)} over {SPEED_SLOW_SEC} s")}
+
+
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
     path = request.url.path
@@ -243,10 +303,13 @@ async def security_middleware(request: Request, call_next):
     if m and not _TICKER_OK_RE.match(m.group(1)):
         return _refuse(request, 404, "ticker not found")
     meter = db_meter.set_source(db_meter.request_source(path))
+    started = time.perf_counter()
     try:
         response = await call_next(request)
     finally:
         db_meter.reset_source(meter)
+        if path.startswith("/api/") and request.method != "OPTIONS":
+            _speed_note(path, time.perf_counter() - started)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -2212,7 +2275,8 @@ def get_data_health():
             "personal_db_today_mb": round(_personal_db_mb_today(), 2), "personal_db_budget_mb": PERSONAL_DB_BUDGET_MB,
             # v62: what this server saw today (memory, no database) — not part of `status`, which is the morning report's
             "live": {"stock_news": stock_news_health(),
-                      "visits": visits.LOG.state()},
+                      "visits": visits.LOG.state(),
+                      "speed": speed_health()},          # v87: slow requests today
             "status": rows[0]["status"], "results": rows[0]["results"],
             "recent": [{"day": r["day"].isoformat(), "status": r["status"]} for r in rows]}
 
@@ -2310,12 +2374,23 @@ def stock_news(ticker: str, limit: int = 6, lang: str = Query(default="en", patt
     the same headline gets requested repeatedly while it's current."""
     ticker = _canon_ticker(ticker)
     limit = max(1, min(limit, 12))
-    raw = _stock_news_raw(ticker)
-    items = []
-    for it in raw[:limit]:
-        display_title = _translate_headline_free(it["title"]) if lang == "he" else it["title"]
-        items.append({**it, "title": display_title, "title_en": it["title"]})   # v59: the site searches the English one
-    return items
+    raw = _stock_news_raw(ticker)[:limit]
+    titles = [it["title"] for it in raw]
+    if lang == "he":
+        # v87: the headlines were translated one after another — 8 web calls in a row, ~10 s for a stock nobody opened
+        # lately (measured on CASY 9.12.2026). Now side by side; a headline already translated comes from memory.
+        unique = list(dict.fromkeys(titles))
+        if len(unique) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(unique), STOCK_NEWS_TRANSLATE_PARALLEL)) as ex:
+                got = dict(zip(unique, ex.map(_translate_headline_free, unique)))
+        else:
+            got = {t: _translate_headline_free(t) for t in unique}
+        titles = [got[t] for t in titles]
+    return [{**it, "title": shown, "title_en": it["title"]}      # v59: the site searches the English one
+            for it, shown in zip(raw, titles)]
+
+
+STOCK_NEWS_TRANSLATE_PARALLEL = 6
 
 
 # v28 (owner 3.11.2026: "every company I open has no news"): yf.Ticker().news failed from Render for EVERY ticker
@@ -5923,15 +5998,20 @@ def get_quotes(tickers: str = Query(..., min_length=1, max_length=800)):
 # (.history/.download work from Render), cached 2 minutes per stock whoever asks.
 # ------------------------------------------------------------------
 _EM_TTL_SEC = 120
-_em_cache: dict = {}                 # ticker -> (timestamp, (daily closes by date, intraday closes by NY time))
+_em_cache: dict = {}                 # ticker -> (timestamp, (daily closes, intraday closes by NY time), intraday asked)
 _EM_OPEN, _EM_CLOSE = 9 * 60 + 30, 16 * 60
 _EM_SETTLE_MIN = 5                   # the day's bar counts as final this long after the bell
 _EM_NY = ZoneInfo("America/New_York")
 
 
-def _em_frames(tickers: List[str]) -> dict:
+_EM_INTRADAY_DAYS = 4      # v87: a report older than this has its reaction day closed — the daily bars are enough
+
+
+def _em_frames(tickers: List[str], intraday: bool = True) -> dict:
+    """v87: intraday=False skips the 15-minute download (the slower half) when every asked report is old enough."""
     now = time.time()
-    out = {t: _em_cache[t][1] for t in tickers if t in _em_cache and now - _em_cache[t][0] < _EM_TTL_SEC}
+    out = {t: _em_cache[t][1] for t in tickers
+           if t in _em_cache and now - _em_cache[t][0] < _EM_TTL_SEC and (_em_cache[t][2] or not intraday)}
     missing = [t for t in tickers if t not in out]
 
     def closes(df, symbols):
@@ -5944,7 +6024,7 @@ def _em_frames(tickers: List[str]) -> dict:
         daily = closes(yf.download(symbols, period="1mo", interval="1d", group_by="column", auto_adjust=False,
                                    threads=threads, progress=False), symbols)
         intra = closes(yf.download(symbols, period="5d", interval="15m", prepost=True, group_by="column",
-                                   auto_adjust=False, threads=threads, progress=False), symbols)
+                                   auto_adjust=False, threads=threads, progress=False), symbols) if intraday else None
         for t in symbols:
             if daily is None or t not in daily.columns:
                 continue
@@ -5957,7 +6037,7 @@ def _em_frames(tickers: List[str]) -> dict:
                 i.index = idx.tz_convert(_EM_NY) if idx.tz is not None else idx.tz_localize("UTC").tz_convert(_EM_NY)
             if len(d):
                 out[t] = (d, i)
-                _em_cache[t] = (now, (d, i))
+                _em_cache[t] = (now, (d, i), intraday)
 
     if missing:
         try:
@@ -6036,8 +6116,9 @@ def earnings_moves(items: str = Query(..., min_length=1, max_length=1500)):
             req.append((t, d, parts[2] if parts[2] in ("bmo", "amc") else "unknown"))
     if not req:
         return {"moves": {}}
-    frames = _em_frames(sorted({t for t, _, _ in req} | {"SPY"}))
     now_et = dt.now(_EM_NY)
+    recent = any(d >= now_et.date() - timedelta(days=_EM_INTRADAY_DAYS) for _, d, _ in req)
+    frames = _em_frames(sorted({t for t, _, _ in req} | {"SPY"}), intraday=recent)
     spy = frames.get("SPY")
     moves = {}
     for t, d, s in req:
@@ -7666,7 +7747,12 @@ def _build_fundamentals(ticker: str) -> dict:
 _fundamentals_cache = {}  # ticker -> (timestamp, data)
 FUNDAMENTALS_CACHE_TTL_SEC = 900           # memory copy of a good result (the stored copy behind it lives longer)
 FUNDAMENTALS_NEGATIVE_CACHE_TTL_SEC = 45   # a "no data" result is usually a passing hiccup — retry soon
-_FUND_DB_STALE_SEC = 12 * 3600             # stored copy older than this: served, and rebuilt in the background
+# stored copy older than this: served, and rebuilt in the background. v87 (owner 9.12.2026, "SNPS's reaction took half a
+# minute and then said it could not load"): it was 12 hours, but the nightly warm-up (fundamentals.py, 05:00 ET every day)
+# only rebuilds copies older than 18 — so from ~17:00 ET every stock opened started a full SEC build HERE, on Render's
+# 0.1 CPU, holding up every other request for many seconds. The warm-up keeps the ~1,500 stocks it covers under ~25 hours
+# old; 30 means Render only rebuilds a stock the warm-up missed.
+_FUND_DB_STALE_SEC = 30 * 3600
 _FUND_DB_MAX_AGE_SEC = 10 * 86400          # older than this: rebuilt first (still the fallback if that fails)
 _FUND_PRICE_TTL_SEC = 300
 
