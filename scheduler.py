@@ -86,13 +86,25 @@ JOBS = [
     # during the day; both on minutes when the news job keeps the database awake anyway
     # v57 (owner, 16.11.2026): ready half an hour before the open — 09:00 ET (the run takes ~4 min, the summary's stored
     # answer is renewed at :07, so on the site by ~09:07); the database is awake then anyway (news, quick, econ, insider)
-    dict(name="ratings_am",  workflow="analyst-ratings.yml", kind="daily",    at=(9, 0),   market_days_only=True, grace_min=120),
-    dict(name="ratings_pm",  workflow="analyst-ratings.yml", kind="daily",    at=(17, 40), market_days_only=True, grace_min=180),
+    # v88 (owner, 9.12.2026: the 09:00 run failed and the owner had to start it by hand after GitHub's e-mail):
+    # retry_failed = the run's end is checked on GitHub, and a failed run is started once more (see _check_watched)
+    dict(name="ratings_am",  workflow="analyst-ratings.yml", kind="daily",    at=(9, 0),   market_days_only=True, grace_min=120, retry_failed=True),
+    dict(name="ratings_pm",  workflow="analyst-ratings.yml", kind="daily",    at=(17, 40), market_days_only=True, grace_min=180, retry_failed=True),
     # v32: read-only data check (data_health.py) — after the evening jobs and the first quick refresh of the morning
     dict(name="data_health", workflow="data-health.yml",     kind="daily",    at=(7, 30),  weekdays_only=True,  grace_min=300),
     # v35c: encrypted copy of the personal data, under 1 MB, right after other morning jobs so it wakes nothing up
     dict(name="backup",      workflow="backup-personal.yml", kind="daily",    at=(7, 32),  weekdays_only=True,  grace_min=300),
 ]
+
+# v88: a job with retry_failed=True is watched after it is dispatched. From WATCH_FIRST_MIN minutes on, every
+# WATCH_EVERY_MIN, the server asks GitHub (one small API call, no database) how the run started for the slot ended;
+# a failure = the same workflow is started ONCE more (claimed as "<slot>|retry" so two instances never both retry).
+# Nothing is known after WATCH_GIVE_UP_MIN or across a restart of the server: then no retry (GitHub's e-mail stays).
+WATCH_FIRST_MIN = 6
+WATCH_EVERY_MIN = 2
+WATCH_GIVE_UP_MIN = 75
+_watch = {}       # slot key -> {"workflow", "since" (UTC dispatch time), "next" (UTC next check), "retry" (bool)}
+_retries = []     # what the watch did today, for /api/scheduler/status
 
 _done = {}        # slot key -> outcome (this process)
 _attempts = {}    # slot key -> failed attempts
@@ -241,19 +253,123 @@ def _open(get_conn):
 
 
 # ------------------------------------------------------------------ GitHub dispatch
+def _gh_headers():
+    return {
+        "Authorization": f"Bearer {os.environ.get(TOKEN_ENV, '')}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "swing-desk-scheduler",
+    }
+
+
 def _dispatch(workflow):
     r = requests.post(
         f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/{workflow}/dispatches",
-        headers={
-            "Authorization": f"Bearer {os.environ.get(TOKEN_ENV, '')}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "swing-desk-scheduler",
-        },
+        headers=_gh_headers(),
         json={"ref": GIT_REF},
         timeout=20,
     )
     return r.status_code, r.text[:200]
+
+
+def _list_runs(workflow, since_utc):
+    """GitHub's runs of this workflow started by a dispatch from a minute before `since_utc` on (newest first)."""
+    r = requests.get(
+        f"https://api.github.com/repos/{GITHUB_REPO}/actions/workflows/{workflow}/runs",
+        headers=_gh_headers(),
+        params={"event": "workflow_dispatch", "per_page": 10,
+                "created": ">=" + (since_utc - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+        timeout=20,
+    )
+    r.raise_for_status()
+    return (r.json() or {}).get("workflow_runs") or []
+
+
+def run_outcome(runs, since_utc):
+    """How the run that our dispatch at `since_utc` started has ended: the EARLIEST dispatched run created from a minute
+    before it on (a run the owner starts by hand later is a later one). "missing" (not listed yet), "pending",
+    "success", "failure" (also timed out / could not start), or "other" (cancelled, skipped...: someone chose that)."""
+    floor = since_utc - timedelta(minutes=1)
+    mine = []
+    for run in runs or []:
+        if run.get("event") != "workflow_dispatch":
+            continue
+        try:
+            created = datetime.strptime(run.get("created_at") or "", "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        if created >= floor:
+            mine.append((created, run))
+    if not mine:
+        return "missing"
+    run = min(mine, key=lambda x: x[0])[1]
+    if run.get("status") != "completed":
+        return "pending"
+    c = run.get("conclusion")
+    if c == "success":
+        return "success"
+    if c in ("failure", "timed_out", "startup_failure"):
+        return "failure"
+    return "other"
+
+
+def _check_watched(get_conn, now):
+    """v88: the watched runs whose time to check has come — one GitHub call each; a failure = one more run."""
+    for key, w in list(_watch.items()):
+        if now < w["next"]:
+            continue
+        if now - w["since"] > timedelta(minutes=WATCH_GIVE_UP_MIN):
+            print(f"[scheduler] {w['workflow']} for {key}: no ending seen in {WATCH_GIVE_UP_MIN} min — stopped watching")
+            _watch.pop(key, None)
+            continue
+        w["next"] = now + timedelta(minutes=WATCH_EVERY_MIN)
+        try:
+            outcome = run_outcome(_list_runs(w["workflow"], w["since"]), w["since"])
+        except Exception as e:  # noqa: BLE001
+            print(f"[scheduler] could not ask GitHub how {key} ended ({type(e).__name__}: {e}); asking again later")
+            continue
+        if outcome in ("missing", "pending"):
+            continue
+        _watch.pop(key, None)
+        if outcome != "failure" or w["retry"]:
+            if w["retry"]:
+                _retries.append({"slot": key, "at": now.isoformat(), "what": f"the second run ended: {outcome}"})
+                print(f"[scheduler] the second run of {w['workflow']} for {key} ended: {outcome}")
+            continue
+        _retry(get_conn, key, w["workflow"], now)
+
+
+def _retry(get_conn, key, workflow, now):
+    """Start a failed run once more. The claim "<slot>|retry" keeps it to one retry across server instances."""
+    rkey = key + "|retry"
+    conn = _open(get_conn)
+    try:
+        claim = _claim_all(conn, [rkey]).get(rkey)
+        if claim is False:
+            print(f"[scheduler] {workflow} for {key} failed; another instance already started it again")
+            return
+        try:
+            status, body = _dispatch(workflow)
+        except Exception as e:  # noqa: BLE001
+            status, body = 0, f"{type(e).__name__}: {e}"
+        if status == 204:
+            if claim:
+                _record(conn, [rkey], [], False)
+            _watch[rkey] = {"workflow": workflow, "since": now, "next": now + timedelta(minutes=WATCH_FIRST_MIN), "retry": True}
+            _retries.append({"slot": key, "at": now.isoformat(), "what": "the run failed — started once more"})
+            print(f"[scheduler] {workflow} for {key} FAILED on GitHub — started once more")
+        else:
+            if claim:
+                _record(conn, [], [rkey], False)
+            _last_error.update(msg=f"retry of {workflow}: HTTP {status} {body}", at=now.isoformat())
+            _retries.append({"slot": key, "at": now.isoformat(), "what": f"the run failed; starting it again failed (HTTP {status})"})
+            print(f"[scheduler] {workflow} for {key} failed, and starting it again failed: HTTP {status} {body}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def tick(get_conn, now_utc=None):
@@ -278,9 +394,12 @@ def tick(get_conn, now_utc=None):
                     conn.close()
                 except Exception:  # noqa: BLE001
                     pass
+    if _watch:
+        _check_watched(get_conn, now)
     for k in [k for k in _done if k.split("|", 1)[1] < (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%MZ")]:
         _done.pop(k, None)
         _attempts.pop(k, None)
+    _retries[:] = [r for r in _retries if r["at"] >= (now - timedelta(days=2)).isoformat()]
     return did
 
 
@@ -303,6 +422,9 @@ def _fire(get_conn, conn, due, now):
             late = int((now - slot).total_seconds() // 60)
             print(f"[scheduler] {job['workflow']} dispatched for slot {key}" + (f" ({late} min late — catch-up)" if late >= 3 else ""))
             did.append((key, "dispatched"))
+            if job.get("retry_failed"):          # v88: check later how it ended
+                _watch[key] = {"workflow": job["workflow"], "since": now,
+                               "next": now + timedelta(minutes=WATCH_FIRST_MIN), "retry": False}
         else:
             _attempts[key] = _attempts.get(key, 0) + 1
             _last_error.update(msg=f"{job['workflow']}: HTTP {status} {body}", at=now.isoformat())
@@ -390,5 +512,7 @@ def status(get_conn=None):
             for j in JOBS
         ],
         "last_error": _last_error,
+        "watching": sorted(_watch),           # v88: dispatched runs whose ending is still being checked
+        "retries": list(_retries),            # v88: failed runs started once more (last 2 days, this process)
         "recent_runs": recent,
     }

@@ -3159,7 +3159,94 @@ def _fresh_scheduler(monkeypatch):
     monkeypatch.setattr(s, "_attempts", {})
     monkeypatch.setattr(s, "_last_prune", {"at": 0.0})
     monkeypatch.setattr(s, "_table_ready", {"v": False})
+    monkeypatch.setattr(s, "_watch", {})
+    monkeypatch.setattr(s, "_retries", [])
+
+    def no_network(*a, **k):
+        raise RuntimeError("no GitHub in tests")
+    monkeypatch.setattr(s, "_list_runs", no_network)
     return s
+
+
+def _gh_run(created, status="completed", conclusion="success", event="workflow_dispatch"):
+    return {"created_at": created, "status": status, "conclusion": conclusion, "event": event}
+
+
+def test_scheduler_run_outcome_reads_the_run_it_started():
+    """v88: the EARLIEST dispatched run from a minute before our dispatch on is ours; one the owner starts later is not."""
+    import datetime as _dt
+    import scheduler as s
+    since = _dt.datetime(2026, 12, 9, 14, 0, 20, tzinfo=s.UTC)
+    assert s.run_outcome([], since) == "missing"
+    assert s.run_outcome([_gh_run("2026-12-09T14:00:23Z", "in_progress", None)], since) == "pending"
+    assert s.run_outcome([_gh_run("2026-12-09T14:00:23Z", conclusion="failure")], since) == "failure"
+    assert s.run_outcome([_gh_run("2026-12-09T14:00:23Z", conclusion="timed_out")], since) == "failure"
+    assert s.run_outcome([_gh_run("2026-12-09T14:00:23Z", conclusion="cancelled")], since) == "other"
+    # 9.12.2026: ours failed at 14:00, the owner's run at 14:08 succeeded — ours is still the failure
+    runs = [_gh_run("2026-12-09T14:08:13Z"), _gh_run("2026-12-09T14:00:23Z", conclusion="failure")]
+    assert s.run_outcome(runs, since) == "failure"
+    # an older run (yesterday's) or a scheduled / push run is not ours
+    assert s.run_outcome([_gh_run("2026-12-08T22:40:07Z", conclusion="failure")], since) == "missing"
+    assert s.run_outcome([_gh_run("2026-12-09T14:00:23Z", conclusion="failure", event="schedule")], since) == "missing"
+
+
+def test_scheduler_starts_a_failed_ratings_run_once_more(monkeypatch):
+    """v88 (owner, 9.12.2026): the 09:00 ET analyst run failed and had to be started by hand. Now the server checks how it
+    ended and starts it ONCE more; a second failure is left (GitHub's e-mail). Other jobs are not watched."""
+    import datetime as _dt
+    s = _fresh_scheduler(monkeypatch)
+    fired = []
+    monkeypatch.setattr(s, "_dispatch", lambda wf: (fired.append(wf), (204, ""))[1])
+    log = []
+    t0 = _dt.datetime(2026, 12, 9, 9, 0, tzinfo=s.ET).astimezone(s.UTC)          # a Wednesday, 09:00 ET
+    s.tick(lambda: _FakeConn(log), t0)
+    assert fired.count("analyst-ratings.yml") == 1
+    assert list(s._watch) == [k for k in s._watch if k.startswith("ratings_am|")] and len(s._watch) == 1
+    asked = []
+    answer = {"runs": [_gh_run(t0.strftime("%Y-%m-%dT%H:%M:%SZ"), "in_progress", None)]}
+    monkeypatch.setattr(s, "_list_runs", lambda wf, since: (asked.append(wf), answer["runs"])[1])
+    s.tick(lambda: _FakeConn(log), t0 + _dt.timedelta(minutes=3))                # too early to ask
+    assert asked == []
+    s.tick(lambda: _FakeConn(log), t0 + _dt.timedelta(minutes=6))                # still running: ask again later
+    assert asked == ["analyst-ratings.yml"] and fired.count("analyst-ratings.yml") == 1
+    answer["runs"] = [_gh_run(t0.strftime("%Y-%m-%dT%H:%M:%SZ"), conclusion="failure")]
+    s.tick(lambda: _FakeConn(log), t0 + _dt.timedelta(minutes=8))
+    assert fired.count("analyst-ratings.yml") == 2                              # started once more
+    assert any("|retry" in str(p) for q, p in log if "INSERT INTO scheduler_runs" in q)   # claimed: one retry per slot
+    assert any("started once more" in r["what"] for r in s._retries)
+    # the second run fails too: no third run
+    t1 = t0 + _dt.timedelta(minutes=8)
+    answer["runs"] = [_gh_run(t1.strftime("%Y-%m-%dT%H:%M:%SZ"), conclusion="failure")]
+    for m in (15, 20, 30):
+        s.tick(lambda: _FakeConn(log), t0 + _dt.timedelta(minutes=m))
+    assert fired.count("analyst-ratings.yml") == 2 and not s._watch
+    assert any("second run ended: failure" in r["what"] for r in s._retries)
+
+
+def test_scheduler_does_not_retry_a_good_run_or_one_already_retried(monkeypatch):
+    import datetime as _dt
+    s = _fresh_scheduler(monkeypatch)
+    fired = []
+    monkeypatch.setattr(s, "_dispatch", lambda wf: (fired.append(wf), (204, ""))[1])
+    t0 = _dt.datetime(2026, 12, 9, 17, 40, tzinfo=s.ET).astimezone(s.UTC)
+    s.tick(lambda: _FakeConn([]), t0)
+    monkeypatch.setattr(s, "_list_runs", lambda wf, since: [_gh_run(t0.strftime("%Y-%m-%dT%H:%M:%SZ"))])
+    s.tick(lambda: _FakeConn([]), t0 + _dt.timedelta(minutes=7))
+    assert fired.count("analyst-ratings.yml") == 1 and not s._watch
+    # failed, but another server instance already claimed the retry: not started twice
+    s = _fresh_scheduler(monkeypatch)
+    fired.clear()
+    s.tick(lambda: _FakeConn([]), t0)
+    monkeypatch.setattr(s, "_list_runs", lambda wf, since: [_gh_run(t0.strftime("%Y-%m-%dT%H:%M:%SZ"), conclusion="failure")])
+    s.tick(lambda: _FakeConn([], claimed=set()), t0 + _dt.timedelta(minutes=7))
+    assert fired.count("analyst-ratings.yml") == 1
+    # GitHub never answers: the watch ends by itself
+    s = _fresh_scheduler(monkeypatch)
+    s.tick(lambda: _FakeConn([]), t0)
+    assert s._watch
+    s.tick(lambda: _FakeConn([]), t0 + _dt.timedelta(minutes=s.WATCH_GIVE_UP_MIN + 1))
+    assert not s._watch
+    assert all(not j.get("retry_failed") or j["workflow"] == "analyst-ratings.yml" for j in s.JOBS)
 
 
 def test_scheduler_uses_one_connection_per_minute(monkeypatch):
