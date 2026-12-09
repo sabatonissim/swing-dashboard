@@ -260,7 +260,7 @@
   :root[data-theme="light"] .tag-critical{background:rgba(196,22,28,.12);}
   *{box-sizing:border-box;}
   html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:'Heebo',sans-serif;}
-  .mono{font-family:'JetBrains Mono',monospace;}
+  .mono{font-family:'JetBrains Mono','Heebo',monospace;}
 
   /* ---- Header ---- */
   header{
@@ -315,7 +315,7 @@
   .market-charts-title-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;}
   .market-charts-title{font-size:11px;letter-spacing:1.5px;color:var(--text-dim);text-transform:uppercase;}
   .chart-tabs{display:flex;gap:7px;margin-bottom:10px;flex-wrap:wrap;}
-  .chart-tab{padding:5px 13px;border-radius:20px;font-size:12px;font-family:'JetBrains Mono',monospace;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--text-dim);transition:all .15s;}
+  .chart-tab{padding:5px 13px;border-radius:20px;font-size:12px;font-family:'JetBrains Mono','Heebo',monospace;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--text-dim);transition:all .15s;}
   .chart-tab.active{background:var(--btn);color:var(--on-btn);border-color:var(--btn);font-weight:700;}
   .chart-tab:hover:not(.active){border-color:var(--line-hover);color:var(--text);}
   #market-tv-chart{height:250px;border-radius:10px;overflow:hidden;background:var(--panel);direction:ltr;}
@@ -349,9 +349,9 @@
   .mover-row{display:flex;align-items:center;gap:10px;padding:7px 2px;border-bottom:1px solid var(--line);cursor:pointer;}
   .mover-row:last-child{border-bottom:none;}
   .mover-row:hover .mover-ticker{color:var(--amber);}
-  .mover-ticker{font-family:'JetBrains Mono',monospace;font-weight:600;font-size:13px;min-width:52px;transition:color .15s;}
+  .mover-ticker{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;font-size:13px;min-width:52px;transition:color .15s;}
   .mover-trigger{flex:1;font-size:11.5px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .mover-pct{font-family:'JetBrains Mono',monospace;font-weight:600;font-size:13px;min-width:56px;text-align:left;}
+  .mover-pct{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;font-size:13px;min-width:56px;text-align:left;}
   .mover-pct.up{color:var(--green);}
   .mover-pct.down{color:var(--red);}
   .movers-empty{color:var(--text-dim);font-size:12.5px;padding:14px 6px;text-align:center;}
@@ -472,16 +472,16 @@
   /* ---- Stock rows ---- */
   .stock-row{display:flex;align-items:center;gap:14px;padding:13px 15px;margin-bottom:9px;background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:pointer;transition:transform .15s,border-color .15s;}
   .stock-row:hover{border-color:var(--amber-dim);transform:translateX(-2px);}
-  .stock-row .ticker{font-family:'JetBrains Mono',monospace;font-weight:600;font-size:15px;min-width:55px;}
+  .stock-row .ticker{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;font-size:15px;min-width:55px;}
   .stock-row .trend{font-size:17px;width:20px;text-align:center;}
   .trend.up{color:var(--green);}.trend.down{color:var(--red);}
   .stock-row .trigger{flex:1;font-size:13px;color:var(--text-dim);}
-  .win-rate-badge{font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;padding:2px 7px;border:1px solid;border-radius:20px;white-space:nowrap;}
+  .win-rate-badge{font-family:'JetBrains Mono','Heebo',monospace;font-size:11px;font-weight:700;padding:2px 7px;border:1px solid;border-radius:20px;white-space:nowrap;}
   .bt-stats-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px;}
   .bt-stat-card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;text-align:center;}
   .bt-stat-card.bt-vs{border-color:var(--amber);}
   .bt-stat-card .k{font-size:10.5px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px;}
-  .bt-stat-card .v{font-family:'JetBrains Mono',monospace;font-size:19px;font-weight:700;}
+  .bt-stat-card .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:19px;font-weight:700;}
   .bt-stat-card .sub{font-size:10.5px;color:var(--text-dim);margin-top:2px;}
   .demo-controls{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px;}
   .demo-ctl-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;}
@@ -500,17 +500,17 @@
   .bt-rs-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:16px;}
   .bt-rs-card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;}
   .bt-rs-card .label{font-size:11px;color:var(--text-dim);margin-bottom:6px;}
-  .bt-rs-card .row{display:flex;justify-content:space-between;font-family:'JetBrains Mono',monospace;font-size:12.5px;}
+  .bt-rs-card .row{display:flex;justify-content:space-between;font-family:'JetBrains Mono','Heebo',monospace;font-size:12.5px;}
   .bt-signals-table{width:100%;border-collapse:collapse;font-size:12.5px;}
   .bt-signals-table th{text-align:start;color:var(--text-dim);font-weight:600;font-size:10.5px;text-transform:uppercase;padding:6px 8px;border-bottom:1px solid var(--line);}
-  .bt-signals-table td{padding:7px 8px;border-bottom:1px solid var(--line);font-family:'JetBrains Mono',monospace;}
+  .bt-signals-table td{padding:7px 8px;border-bottom:1px solid var(--line);font-family:'JetBrains Mono','Heebo',monospace;}
   .bt-signals-table tr:hover td{background:var(--panel-2);}
   .bt-empty{color:var(--text-dim);padding:40px 20px;text-align:center;font-size:13px;line-height:1.6;}
   .dd-search-row{display:flex;gap:8px;margin-bottom:18px;}
   .dd-header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:10px;margin-bottom:16px;}
-  .dd-header .ticker{font-family:'JetBrains Mono',monospace;font-size:26px;font-weight:700;}
+  .dd-header .ticker{font-family:'JetBrains Mono','Heebo',monospace;font-size:26px;font-weight:700;}
   .dd-header .name{color:var(--text-dim);font-size:13px;margin-left:8px;}
-  .dd-header .price{font-family:'JetBrains Mono',monospace;font-size:20px;font-weight:700;}
+  .dd-header .price{font-family:'JetBrains Mono','Heebo',monospace;font-size:20px;font-weight:700;}
   .dd-chart-wrap{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:16px;height:340px;}
   /* v26c (owner: "sometimes the chart doesn't fit its frame"): the TradingView widget goes into an inner layer that
      exactly fills the frame inside its padding, and nothing can spill outside it */
@@ -519,13 +519,13 @@
   .dd-stats-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:16px;}
   .dd-stat-card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;text-align:center;}
   .dd-stat-card .k{font-size:10px;color:var(--text-dim);text-transform:uppercase;margin-bottom:4px;}
-  .dd-stat-card .v{font-family:'JetBrains Mono',monospace;font-size:14.5px;font-weight:700;}
+  .dd-stat-card .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:14.5px;font-weight:700;}
   .dd-stat-card .s{font-size:11px;color:var(--text-dim);margin-top:3px;}
   .dd-section-title{font-size:13px;font-weight:700;margin:20px 0 10px;color:var(--text);}
   .dd-sector-compare{display:flex;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:10px;}
   .dd-sector-compare .col{flex:1;text-align:center;}
   .dd-sector-compare .col .k{font-size:11px;color:var(--text-dim);margin-bottom:6px;}
-  .dd-sector-compare .col .v{font-family:'JetBrains Mono',monospace;font-size:18px;font-weight:700;}
+  .dd-sector-compare .col .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:18px;font-weight:700;}
   .dd-news-item{padding:10px 0;border-bottom:1px solid var(--line);}
   .dd-news-item a{color:var(--text);text-decoration:none;font-size:13px;line-height:1.5;}
   .dd-news-item a:hover{color:var(--teal);}
@@ -533,20 +533,20 @@
   .cs-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;}
   .cs-input-wrap{position:relative;margin-bottom:8px;}
   .cs-input-icon{position:absolute;top:50%;transform:translateY(-50%);left:12px;font-size:13px;color:var(--text-dim);pointer-events:none;display:flex;}
-  .cs-input{width:100%;background:var(--panel-2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:10px 12px;padding-left:34px;font-size:14px;outline:none;font-family:'JetBrains Mono',monospace;}
+  .cs-input{width:100%;background:var(--panel-2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:10px 12px;padding-left:34px;font-size:14px;outline:none;font-family:'JetBrains Mono','Heebo',monospace;}
   .cs-input:focus{border-color:var(--teal-dim);}
   .cs-list{max-height:320px;overflow-y:auto;margin-top:6px;}
   #tk-list{max-height:min(60vh,520px);}      /* v80f: up to 30 recent stocks */
   .cs-item{display:flex;align-items:center;gap:10px;padding:11px 10px;border-radius:8px;cursor:pointer;transition:background .12s;border-bottom:1px solid var(--line);}
   .cs-item:last-child{border-bottom:none;}
   .cs-item:hover,.cs-item.sel{background:var(--panel-2);}
-  .cs-item .cs-ticker{font-family:'JetBrains Mono',monospace;font-weight:700;font-size:13.5px;min-width:52px;}
+  .cs-item .cs-ticker{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;font-size:13.5px;min-width:52px;}
   .cs-item .cs-trigger{font-size:11.5px;color:var(--text-dim);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .cs-item .tk-inlist{font-size:11px;color:var(--text-dim);white-space:nowrap;}   /* v83: already in the watchlist */
   .cs-empty{color:var(--text-dim);font-size:12.5px;padding:14px 4px;text-align:center;}
   .cs-freeform{border-top:1px solid var(--line);margin-top:8px;padding-top:10px;}
-  .score-badge{font-family:'JetBrains Mono',monospace;font-weight:600;font-size:13px;padding:4px 9px;border-radius:20px;min-width:36px;text-align:center;}
-  .repeat-badge{font-family:'JetBrains Mono',monospace;font-weight:600;font-size:10px;padding:3px 7px;border-radius:20px;background:rgba(232,163,61,.12);color:var(--amber);white-space:nowrap;}
+  .score-badge{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;font-size:13px;padding:4px 9px;border-radius:20px;min-width:36px;text-align:center;}
+  .repeat-badge{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;font-size:10px;padding:3px 7px;border-radius:20px;background:rgba(232,163,61,.12);color:var(--amber);white-space:nowrap;}
   /* v20e: a small tag on its own line under the signal text (as a separate column it squeezed the text on a phone) */
   .earn-soon-badge{display:table;margin-top:4px;font-size:10px;font-weight:600;padding:1px 7px;border-radius:20px;border:1px solid var(--line-hover);color:var(--text);white-space:nowrap;font-family:'Heebo',sans-serif;}
   html[lang="he"] .earn-soon-badge{margin-left:auto;}
@@ -562,15 +562,15 @@
   @media(max-width:480px){.hx-stats{grid-template-columns:repeat(2,minmax(0,1fr));}}
   .hx-stat{background:var(--panel-2);border-radius:8px;padding:6px 8px;min-width:0;}
   .hx-stat .k{font-size:10.5px;color:var(--text-dim);}
-  .hx-stat .v{font-size:15px;font-weight:700;font-family:'JetBrains Mono',monospace;color:var(--text);}
+  .hx-stat .v{font-size:15px;font-weight:700;font-family:'JetBrains Mono','Heebo',monospace;color:var(--text);}
   .hx-stat .s{font-size:10px;color:var(--text-dim);}
   .hx-note{font-size:10.5px;color:var(--text-dim);margin-top:7px;line-height:1.5;}
   .hx-link{color:var(--text);cursor:pointer;text-decoration:underline;}
   .hx-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 2px;border-bottom:1px solid var(--line);cursor:pointer;font-size:12.5px;}
   .hx-row:last-child{border-bottom:none;}
-  .hx-row .tk{font-family:'JetBrains Mono',monospace;font-weight:700;min-width:52px;}
+  .hx-row .tk{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;min-width:52px;}
   .hx-row .who{color:var(--text-dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .hx-row .val{font-family:'JetBrains Mono',monospace;color:var(--green);white-space:nowrap;}
+  .hx-row .val{font-family:'JetBrains Mono','Heebo',monospace;color:var(--green);white-space:nowrap;}
   .hx-row .dt{font-size:11px;color:var(--text-dim);white-space:nowrap;}
   .breadth-chart{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px;}
   /* v26: first-visit guide (startTour) — a dimmed page, a highlighted area and a small card */
@@ -595,7 +595,7 @@
   .pf-bar .al-btn.primary{margin-top:0;}
   .pf-table td,.pf-table th{white-space:nowrap;}
   .pf-table td.note{white-space:normal;min-width:120px;max-width:260px;font-size:11.5px;color:var(--text-dim);}
-  .pf-tk{font-family:'JetBrains Mono',monospace;font-weight:700;cursor:pointer;color:var(--text);}
+  .pf-tk{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;cursor:pointer;color:var(--text);}
   .pf-act{background:none;border:1px solid var(--line);color:var(--text-dim);border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer;font-family:'Heebo',sans-serif;margin:0 1px;}
   .pf-act:hover{color:var(--text);border-color:var(--line-hover);}
   .pf-up{color:var(--green);} .pf-down{color:var(--red);}
@@ -610,7 +610,7 @@
   .hx-regime:empty{display:none;}
   .rg-label{font-size:12px;font-weight:700;color:var(--text);}
   .rg-chip{font-size:11.5px;font-weight:600;padding:3px 10px;border-radius:20px;border:1px solid var(--line-hover);color:var(--text);background:var(--panel);white-space:nowrap;cursor:help;}
-  .rg-chip b{font-family:'JetBrains Mono',monospace;font-weight:700;}
+  .rg-chip b{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;}
   /* v80: hot market themes */
   .th-chip{font-size:11px;font-weight:700;padding:1px 8px;border-radius:20px;border:1px solid;white-space:nowrap;}
   .th-row{cursor:pointer;} .th-row:hover td{background:var(--panel);}
@@ -619,7 +619,7 @@
   /* v80b (owner: "the Hebrew font is not nice"): .bt-signals-table puts every cell in JetBrains Mono, which has no Hebrew letters —
      names and sentences in Heebo, only numbers and tickers stay monospaced */
   .th-table td{font-family:'Heebo',sans-serif;font-size:13px;}
-  .th-table td.mono, .th-table .pf-tk, .th-detail .bt-signals-table td{font-family:'JetBrains Mono',monospace;}
+  .th-table td.mono, .th-table .pf-tk, .th-detail .bt-signals-table td{font-family:'JetBrains Mono','Heebo',monospace;}
   .th-detail .hx-note{font-size:12px;line-height:1.65;}
   .th-detail .fund-legend-item{font-family:'Heebo',sans-serif;}
   .th-detail{white-space:normal;padding:8px 2px 4px;width:0;min-width:100%;}   /* width:0 = the open theme never widens the table; its own stock table scrolls inside */
@@ -631,7 +631,7 @@
     .th-table td, .th-table th{white-space:normal;}
   }
   .th-caret{display:inline-block;width:10px;color:var(--text-dim);}
-  .th-mini td{font-family:'Heebo',sans-serif;font-size:12.5px;} .th-mini td.mono, .th-mini .pf-tk{font-family:'JetBrains Mono',monospace;}
+  .th-mini td{font-family:'Heebo',sans-serif;font-size:12.5px;} .th-mini td.mono, .th-mini .pf-tk{font-family:'JetBrains Mono','Heebo',monospace;}
   .th-name{max-width:170px;overflow:hidden;text-overflow:ellipsis;}
   .th-members .pf-tk{font-size:11.5px;margin-right:6px;font-weight:600;}
   .th-sub-name{white-space:normal !important;min-width:150px;}
@@ -639,20 +639,20 @@
   .th-phrase{padding:6px 0;border-bottom:1px solid var(--line);font-size:12.5px;}
 
   .th-example{text-align:left;font-size:11px;margin-top:2px;} .th-ph-line{font-size:13px;color:var(--text);margin-bottom:2px;}
-  .th-phrase .pf-sub b{color:var(--amber);font-family:'JetBrains Mono',monospace;font-weight:600;margin:0;}
+  .th-phrase .pf-sub b{color:var(--amber);font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;margin:0;}
   .th-tag{cursor:pointer;}
   .th-sub{display:none;} .th-table tr.th-sub > td{padding-top:0;padding-bottom:9px;}
   /* v80k (owner 28.11: "the stock list scrolls up and down too, instead of the page"): a box that scrolls sideways becomes
      scrollable up/down as well when something sticks out of it (the 40px touch area of a ticker on a phone) — sideways only */
   #themes-wrap div[style*="overflow-x:auto"], #discover-wrap div[style*="overflow-x:auto"]{overflow-y:hidden;overscroll-behavior-x:contain;}
   .th-stats{display:flex;flex-wrap:wrap;gap:3px 12px;font-family:'Heebo',sans-serif;font-size:12.5px;line-height:1.5;color:var(--text);white-space:normal;}
-  .th-stat > span{color:var(--text-dim);} .th-stat b{font-family:'JetBrains Mono',monospace;font-weight:600;color:var(--text);}
+  .th-stat > span{color:var(--text-dim);} .th-stat b{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;color:var(--text);}
   .th-stat b.th-stat-text{font-family:'Heebo',sans-serif;font-weight:600;} .th-mini tr.th-sub > td{padding-top:0;padding-bottom:9px;}
   .th-spy{font-size:13px;color:var(--text);margin:0 0 8px;}
   .th-group td{font-size:12px;font-weight:700;padding:12px 8px 4px !important;border-bottom:1px solid var(--line);font-family:'Heebo',sans-serif !important;}
   .th-g-hot td{color:var(--amber);} .th-g-cool td{color:var(--sky);} .th-g-rest td{color:var(--text-dim);}
   .th-why{font-family:'Heebo',sans-serif;font-size:12.5px;line-height:1.5;color:var(--text);white-space:normal;}
-  .th-why > span{color:var(--text-dim);} .th-why b{font-family:'JetBrains Mono',monospace;font-weight:600;}
+  .th-why > span{color:var(--text-dim);} .th-why b{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
   .th-how{margin-top:10px;} .th-how summary{cursor:pointer;color:var(--text);text-decoration:underline;text-underline-offset:3px;font-size:12.5px;list-style:none;} .th-how summary::-webkit-details-marker{display:none;}
   .th-how summary::after{content:" ▾";} .th-how[open] summary::after{content:" ▴";}
   .th-axis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--text-dim);direction:ltr;margin-top:2px;}
@@ -690,7 +690,7 @@
   /* ---- Macro items ---- */
   .macro-item{display:flex;gap:12px;padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer;}
   .macro-item:hover .macro-text{color:var(--amber);}
-  .macro-tag{font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:600;padding:4px 8px;border-radius:6px;height:fit-content;white-space:nowrap;}
+  .macro-tag{font-family:'JetBrains Mono','Heebo',monospace;font-size:11px;font-weight:600;padding:4px 8px;border-radius:6px;height:fit-content;white-space:nowrap;}
   .tag-critical{background:rgba(239,91,91,.15);color:var(--red);}
   .tag-high{background:rgba(53,179,163,.15);color:var(--teal);}
   .macro-text{font-size:13.5px;line-height:1.5;transition:color .15s;}
@@ -719,7 +719,7 @@
   .drawer{width:min(460px,92vw);background:var(--panel-2);height:100%;border-right:1px solid var(--line);padding:24px 22px;overflow-y:auto;transform:translateX(-100%);transition:transform .25s ease;}
   .overlay.open .drawer{transform:translateX(0);}
   .drawer-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;}
-  .drawer-head h2{font-family:'JetBrains Mono',monospace;font-size:22px;margin:0;}
+  .drawer-head h2{font-family:'JetBrains Mono','Heebo',monospace;font-size:22px;margin:0;}
   .close-btn{background:none;border:1px solid var(--line);color:var(--text-dim);width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:15px;}
   .close-btn:hover{color:var(--text);}
   .tv-chart-box{height:260px;border-radius:10px;overflow:hidden;margin-bottom:16px;background:var(--panel);direction:ltr;}
@@ -736,15 +736,15 @@
   .news-item a{color:var(--text);font-size:13px;text-decoration:none;line-height:1.5;display:block;}
   .news-item a:hover{color:var(--amber);}
   .gauge-wrap{display:flex;align-items:center;gap:16px;margin-bottom:16px;}
-  .gauge-num{font-family:'JetBrains Mono',monospace;font-size:28px;font-weight:600;}
+  .gauge-num{font-family:'JetBrains Mono','Heebo',monospace;font-size:28px;font-weight:600;}
   .gauge-label{color:var(--text-dim);font-size:12px;}
   .stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:16px;}
   .stat{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px 12px;}
   .stat .k{color:var(--text-dim);font-size:11px;margin-bottom:3px;}
-  .stat .v{font-family:'JetBrains Mono',monospace;font-size:14px;}
+  .stat .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:14px;}
   .ai-box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:13px;font-size:13px;line-height:1.6;margin-bottom:16px;}
   .trend-stage-badge{display:inline-block;padding:4px 11px;border:1px solid;border-radius:20px;font-size:11px;font-weight:700;margin:2px 0 10px;}
-  .trend-ma-row{display:flex;justify-content:space-between;font-size:12.5px;padding:5px 0;border-bottom:1px solid var(--line);font-family:'JetBrains Mono',monospace;}
+  .trend-ma-row{display:flex;justify-content:space-between;font-size:12.5px;padding:5px 0;border-bottom:1px solid var(--line);font-family:'JetBrains Mono','Heebo',monospace;}
   .trend-ma-row:last-child{border-bottom:none;}
   .pattern-stats-blurb{margin-top:10px;padding:9px 11px;border-left:3px solid;border-radius:6px;background:var(--panel-2);font-size:12px;line-height:1.5;color:var(--text-dim);}
   .risk-calc-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:200;align-items:center;justify-content:center;padding:16px;}
@@ -753,12 +753,12 @@
   .risk-calc-modal h3{margin:0 0 14px;font-size:16px;}
   .risk-field{margin-bottom:12px;}
   .risk-field label{display:block;font-size:11px;color:var(--text-dim);margin-bottom:5px;}
-  .risk-field input{width:100%;box-sizing:border-box;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:9px 10px;color:var(--text);font-family:'JetBrains Mono',monospace;font-size:14px;}
+  .risk-field input{width:100%;box-sizing:border-box;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:9px 10px;color:var(--text);font-family:'JetBrains Mono','Heebo',monospace;font-size:14px;}
   .risk-field input:focus{outline:none;border-color:var(--line-hover);}
   .risk-calc-results{margin-top:14px;padding:13px;background:var(--panel-2);border-radius:10px;border:1px solid var(--line);}
   .risk-result-row{display:flex;justify-content:space-between;padding:6px 0;font-size:13px;border-bottom:1px solid var(--line);}
   .risk-result-row:last-child{border-bottom:none;}
-  .risk-result-row .v{font-family:'JetBrains Mono',monospace;font-weight:700;}
+  .risk-result-row .v{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;}
   .risk-calc-warning{margin-top:10px;font-size:11.5px;color:var(--red);line-height:1.5;}
   .risk-calc-close{display:block;width:100%;text-align:center;padding:10px;border-radius:9px;background:transparent;border:1px solid var(--line);color:var(--text-dim);cursor:pointer;font-size:12.5px;margin-top:14px;font-family:'Heebo',sans-serif;}
   .risk-calc-close:hover{color:var(--text);border-color:var(--text-dim);}
@@ -799,8 +799,8 @@
   .heatmap-grid{position:relative;width:100%;overflow:hidden;border-radius:8px;}
   .heatmap-tile{position:absolute;box-sizing:border-box;border:1px solid var(--bg);border-radius:2px;padding:4px 6px;cursor:pointer;transition:filter .1s;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;z-index:1;}
   .heatmap-tile:hover{filter:brightness(1.25);z-index:3;}
-  .heatmap-tile .ticker{font-family:'JetBrains Mono',monospace;font-weight:700;color:#0a0a0a;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;}
-  .heatmap-tile .pct{font-family:'JetBrains Mono',monospace;color:#0a0a0a;opacity:.85;line-height:1.15;white-space:nowrap;}
+  .heatmap-tile .ticker{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;color:#0a0a0a;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;}
+  .heatmap-tile .pct{font-family:'JetBrains Mono','Heebo',monospace;color:#0a0a0a;opacity:.85;line-height:1.15;white-space:nowrap;}
   .heatmap-sector-box{position:absolute;box-sizing:border-box;border:1px solid var(--line);border-radius:3px;overflow:hidden;pointer-events:none;z-index:0;}
   .heatmap-sector-label{position:absolute;box-sizing:border-box;height:20px;line-height:20px;font-size:10.5px;color:var(--text-dim);padding:0 8px;background:var(--panel-2);border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:2;direction:ltr;text-align:start;}
   .fg-gauge-box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;text-align:center;}
@@ -810,7 +810,7 @@
   html[lang="he"] .earn-days{direction:rtl;}          /* Hebrew: days run right-to-left, like a Hebrew calendar */
   .earn-day{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:1px;min-width:64px;padding:7px 10px;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--text-dim);cursor:pointer;font-family:'Heebo',sans-serif;}
   .earn-day .d1{font-size:12px;font-weight:600;color:var(--text);}
-  .earn-day .d2{font-size:10.5px;font-family:'JetBrains Mono',monospace;}
+  .earn-day .d2{font-size:10.5px;font-family:'JetBrains Mono','Heebo',monospace;}
   .earn-day:hover{border-color:var(--line-hover);}
   .earn-day.active{background:var(--panel-2);border-color:var(--sel-line);}
   .earn-day.active .d1{color:var(--text);}
@@ -823,7 +823,7 @@
   .earn-row-main:hover{background:var(--panel-2);}
   .earn-row-main:focus-visible{outline:2px solid var(--amber);outline-offset:-2px;}
   .earn-id{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;}
-  .earn-tk{font-family:'JetBrains Mono',monospace;font-weight:700;font-size:13.5px;}
+  .earn-tk{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;font-size:13.5px;}
   .earn-name{font-size:11.5px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .earn-im{font-size:10.5px;color:var(--sky);white-space:nowrap;}
   /* v27 today's focus */
@@ -833,7 +833,7 @@
   .focus-more{margin-left:auto;background:none;border:1px solid var(--line);border-radius:6px;color:var(--text-dim);font-size:11px;padding:3px 8px;cursor:pointer;font-family:'Heebo',sans-serif;}
   .focus-row{display:flex;align-items:baseline;gap:10px;padding:7px 4px;border-top:1px solid var(--line);cursor:pointer;}
   .focus-row:hover{background:var(--panel-2);}
-  .focus-tk{font-family:'JetBrains Mono',monospace;font-weight:700;font-size:13.5px;min-width:52px;}
+  .focus-tk{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;font-size:13.5px;min-width:52px;}
   .focus-why{font-size:11.5px;color:var(--text-dim);line-height:1.45;}
   .focus-empty,.focus-rec{font-size:12px;color:var(--text-dim);line-height:1.5;padding:6px 2px 0;}
   .focus-details{font-size:12px;line-height:1.55;color:var(--text-dim);border-top:1px dashed var(--line);margin-top:8px;padding-top:8px;}
@@ -841,18 +841,18 @@
   .focus-table th,.focus-table td{padding:3px 4px;text-align:center;border-bottom:1px solid var(--line);}
   .earn-more{display:block;width:100%;margin:4px 0 8px;padding:8px;border:1px dashed var(--line);border-radius:8px;background:none;color:var(--text-dim);font-size:12px;cursor:pointer;font-family:'Heebo',sans-serif;}
   .earn-more:hover{color:var(--text);border-color:var(--text-dim);}
-  .earn-im b{font-family:'JetBrains Mono',monospace;font-weight:600;}
+  .earn-im b{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
   .earn-rx{font-size:10.5px;color:var(--text-dim);white-space:nowrap;}   /* v40: the stock's reaction, under the name */
-  .earn-rx b{font-family:'JetBrains Mono',monospace;font-weight:600;}
+  .earn-rx b{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
   .earn-gd{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1.3fr) minmax(0,1fr) auto;gap:5px 10px;font-size:12px;align-items:baseline;}   /* v40 guidance */
   .earn-gd .k{font-size:10.5px;color:var(--text-dim);}
-  .earn-gd .mono{font-family:'JetBrains Mono',monospace;}
-  .earn-fig{flex:0 0 96px;display:flex;flex-direction:column;align-items:flex-end;gap:1px;font-family:'JetBrains Mono',monospace;}
+  .earn-gd .mono{font-family:'JetBrains Mono','Heebo',monospace;}
+  .earn-fig{flex:0 0 96px;display:flex;flex-direction:column;align-items:flex-end;gap:1px;font-family:'JetBrains Mono','Heebo',monospace;}
   .earn-fig .k{font-size:9.5px;color:var(--text-dim);font-family:'Heebo',sans-serif;}
   .earn-fig .v{font-size:12.5px;font-weight:600;}
   .earn-fig .e{font-size:10px;color:var(--text-dim);}
   .earn-pct{direction:ltr;unicode-bidi:isolate;display:inline-block;}   /* "+5.7%" stays in that order inside Hebrew text */
-  .earn-chip{direction:ltr;unicode-bidi:isolate;display:inline-block;font-family:'JetBrains Mono',monospace;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:5px;}
+  .earn-chip{direction:ltr;unicode-bidi:isolate;display:inline-block;font-family:'JetBrains Mono','Heebo',monospace;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:5px;}
   .earn-chip.up{background:rgba(62,207,126,.13);color:var(--green);}
   .earn-chip.down{background:rgba(239,91,91,.13);color:var(--red);}
   .earn-chip.flat{background:var(--panel-2);color:var(--text-dim);}
@@ -886,26 +886,26 @@
   .earn-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;}
   .earn-kv > div{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px;}
   .earn-kv .k{font-size:10.5px;color:var(--text-dim);margin-bottom:2px;}
-  .earn-kv .v{font-family:'JetBrains Mono',monospace;font-size:13.5px;font-weight:600;}
-  .earn-kv .s{font-size:10.5px;color:var(--text-dim);margin-top:2px;font-family:'JetBrains Mono',monospace;}
+  .earn-kv .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:13.5px;font-weight:600;}
+  .earn-kv .s{font-size:10.5px;color:var(--text-dim);margin-top:2px;font-family:'JetBrains Mono','Heebo',monospace;}
   .earn-hist{display:flex;gap:6px;flex-wrap:wrap;}
   .earn-hist > div{flex:1 1 64px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 8px;text-align:center;}
-  .earn-hist .q{font-size:10px;color:var(--text-dim);font-family:'JetBrains Mono',monospace;}
+  .earn-hist .q{font-size:10px;color:var(--text-dim);font-family:'JetBrains Mono','Heebo',monospace;}
   .earn-bars{display:flex;align-items:flex-end;gap:4px;height:56px;padding:0 2px;}
   .earn-bars > div{flex:1;background:var(--line-hover);border-radius:2px 2px 0 0;min-height:2px;}
   .earn-bars > div.last{background:var(--amber);}
-  .earn-bars-x{display:flex;justify-content:space-between;font-size:9.5px;color:var(--text-dim);font-family:'JetBrains Mono',monospace;margin-top:3px;}
+  .earn-bars-x{display:flex;justify-content:space-between;font-size:9.5px;color:var(--text-dim);font-family:'JetBrains Mono','Heebo',monospace;margin-top:3px;}
   .earn-note{font-size:11px;color:var(--text-dim);line-height:1.5;margin-top:6px;}
   .earn-actions{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;}
   .earn-btn{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:7px 12px;font-size:12.5px;cursor:pointer;font-family:'Heebo',sans-serif;}
   .earn-btn:hover{border-color:var(--amber);}
   @media(max-width:480px){ .earn-fig{flex-basis:84px;} .earn-row-main{gap:8px;padding:10px;} }
-  .fg-score{font-family:'JetBrains Mono',monospace;font-size:46px;font-weight:700;}
+  .fg-score{font-family:'JetBrains Mono','Heebo',monospace;font-size:46px;font-weight:700;}
   .fg-rating{font-size:15px;font-weight:700;margin-top:4px;}
   .fg-history-row{display:flex;justify-content:space-between;margin-top:16px;padding-top:14px;border-top:1px solid var(--line);font-size:11.5px;}
   .fg-history-item{text-align:center;flex:1;}
   .fg-history-item .k{color:var(--text-dim);margin-bottom:3px;}
-  .fg-history-item .v{font-family:'JetBrains Mono',monospace;font-weight:700;}
+  .fg-history-item .v{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;}
   .fg-components{margin-top:16px;display:grid;grid-template-columns:repeat(auto-fit, minmax(140px,1fr));gap:8px;}
   .fg-component{background:var(--panel-2);border-radius:8px;padding:9px 11px;font-size:11.5px;}
   .fg-component .name{color:var(--text-dim);margin-bottom:3px;}
@@ -917,7 +917,7 @@
   .ticker-tape:active{cursor:grabbing;}
   .ticker-tape-track{position:absolute;top:0;left:0;height:100%;display:flex;align-items:center;white-space:nowrap;will-change:transform;}
   .ticker-tape-seg{display:flex;align-items:center;flex-shrink:0;gap:26px;padding-right:26px;}
-  .ticker-item{display:inline-flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:11.5px;white-space:nowrap;}
+  .ticker-item{display:inline-flex;align-items:center;gap:6px;font-family:'JetBrains Mono','Heebo',monospace;font-size:11.5px;white-space:nowrap;}
   .ticker-item .t-name{color:var(--text-dim);}
   .ticker-item .t-price{color:var(--text);}
   .ticker-item .t-chg{font-weight:700;}
@@ -929,7 +929,7 @@
   .digest-overlay.open{display:flex;}
   .digest-modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:26px 30px;width:100%;max-width:860px;max-height:88vh;overflow-y:auto;}
   .digest-modal .macro-text{font-size:14.5px;}
-  .digest-hot-count{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-dim);margin-left:8px;}
+  .digest-hot-count{font-family:'JetBrains Mono','Heebo',monospace;font-size:11px;color:var(--text-dim);margin-left:8px;}
   .digest-note{color:var(--text-dim);font-size:12px;margin:-4px 0 16px;}
   .digest-section{margin-bottom:18px;}
   .digest-section-title{font-size:11px;letter-spacing:1px;color:var(--text-dim);text-transform:uppercase;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--line);}
@@ -947,7 +947,7 @@
   .dg-lead{font-size:16px;line-height:1.6;font-weight:500;margin:4px 0 14px;}
   .dg-market{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px;}
   .dg-chip{display:inline-flex;gap:6px;align-items:center;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:5px 9px;font-size:12px;}
-  .dg-chip b{font-family:'JetBrains Mono',monospace;font-weight:600;}
+  .dg-chip b{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
   .dg-h{font-size:13px;font-weight:700;color:var(--text-dim);margin:18px 0 8px;}
   .dg-topic{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);}
   .dg-topic:last-of-type{border-bottom:none;}
@@ -990,7 +990,7 @@
   .ts-legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;margin:2px 0 12px;color:var(--text);line-height:1.4;}
   .ts-legend-item{display:inline-flex;align-items:center;gap:6px;}
   .ts-badge{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1.6px solid;font-size:10px;font-weight:700;flex:none;}
-  .ts-lg-val{font-family:'JetBrains Mono',monospace;font-weight:600;}
+  .ts-lg-val{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
   .ts-lg-note{color:var(--text-dim);font-size:11px;}
   .ts-dot{display:inline-block;width:8px;height:8px;border-radius:50%;border:1.6px solid var(--struct);flex:none;margin:0 4px;}
   /* v60: alert on a line of the chart — a bell after the line's entry in the legend; filled = an open alert on it */
@@ -1004,7 +1004,7 @@
   .al-choice{text-align:inherit;background:var(--panel-2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:10px 12px;font-size:13.5px;cursor:pointer;font-family:'Heebo',sans-serif;}
   .al-choice.on{background:var(--sel-bg);border-color:var(--sel-line);color:var(--text);font-weight:700;}
   .al-toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,20px);opacity:0;pointer-events:none;z-index:260;
-    display:flex;align-items:center;gap:10px;max-width:calc(100% - 32px);box-sizing:border-box;background:var(--panel);
+    display:flex;align-items:center;gap:10px;width:max-content;max-width:min(560px,calc(100% - 32px));box-sizing:border-box;background:var(--panel);font-family:'Heebo',sans-serif;
     border:1px solid var(--amber);border-radius:12px;padding:10px 12px;box-shadow:0 6px 24px rgba(0,0,0,.35);transition:opacity .2s,transform .2s;font-size:13px;}
   .al-toast.show{opacity:1;transform:translate(-50%,0);pointer-events:auto;}
   .al-toast-text{flex:1;min-width:0;}
@@ -1017,12 +1017,12 @@
   .fund-stat-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
   .fund-stat{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:8px 12px;flex:1;min-width:90px;}
   .fund-stat .k{color:var(--text-dim);font-size:10.5px;margin-bottom:2px;}
-  .fund-stat .v{font-family:'JetBrains Mono',monospace;font-size:13px;}
+  .fund-stat .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:13px;}
   .fund-empty{color:var(--text-dim);font-size:12.5px;padding:10px 2px;}
   .fg-row{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-bottom:9px;}
   .fg-row .fg-gap{width:10px;}
   .fg-now{font-size:12px;color:var(--text-dim);margin-bottom:8px;min-height:17px;}
-  .fg-now b{color:var(--text);font-family:'JetBrains Mono',monospace;font-weight:600;}
+  .fg-now b{color:var(--text);font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
   .fund-legend{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:8px;font-size:11px;color:var(--text-dim);}
   .fund-legend-item{display:flex;align-items:center;gap:5px;}
   .fund-legend-dot{width:9px;height:9px;border-radius:2px;display:inline-block;}
@@ -1039,10 +1039,10 @@
   .compare-btn{display:block;width:100%;text-align:center;padding:11px;border-radius:9px;background:transparent;border:1px solid var(--line-hover);color:var(--text);font-weight:700;cursor:pointer;font-size:13px;margin-bottom:16px;font-family:'Heebo',sans-serif;}
   .compare-btn:hover{background:var(--btn);border-color:var(--btn);color:var(--on-btn);}
   .cmp-head{display:grid;gap:6px;margin-bottom:4px;align-items:center;}
-  .cmp-ticker{font-family:'JetBrains Mono',monospace;font-weight:700;font-size:13.5px;text-align:center;color:var(--amber);position:relative;}
+  .cmp-ticker{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;font-size:13.5px;text-align:center;color:var(--amber);position:relative;}
   .cmp-row{display:grid;gap:6px;padding:8px 0;border-bottom:1px solid var(--line);align-items:center;}
   .cmp-row:last-of-type{border-bottom:none;}
-  .cmp-val{font-family:'JetBrains Mono',monospace;font-size:12.5px;text-align:center;}
+  .cmp-val{font-family:'JetBrains Mono','Heebo',monospace;font-size:12.5px;text-align:center;}
   .cmp-trend{font-family:'Heebo',sans-serif;font-size:9px;color:var(--text-dim);text-align:center;margin-top:3px;line-height:1.3;}
   .idx-badges{display:inline-flex;gap:5px;vertical-align:middle;margin-left:8px;}
   .idx-badges:empty{display:none;}
@@ -1092,7 +1092,7 @@
   .econ-num{background:var(--panel);border-radius:7px;padding:6px 8px;}
   .econ-nums.two{grid-template-columns:repeat(2,1fr);}
   .econ-num .k{font-size:10px;color:var(--text-dim);letter-spacing:.5px;text-transform:uppercase;}
-  .econ-num .v{font-family:'JetBrains Mono',monospace;font-size:13.5px;margin-top:2px;white-space:nowrap;}
+  .econ-num .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:13.5px;margin-top:2px;white-space:nowrap;}
   .econ-num.actual .v.above{color:var(--teal);}
   .econ-num.actual .v.below{color:var(--amber);}
   .econ-surprise{font-size:11.5px;margin-top:6px;}
@@ -1178,7 +1178,7 @@
   /* v86c: the floating window over a chart (chartFloatTip) — above the chart, over the page */
   .chart-tip{position:fixed;z-index:10050;pointer-events:none;display:none;max-width:min(320px,calc(100vw - 16px));
     background:rgba(15,18,22,.94);color:#e8ebef;border:1px solid rgba(255,255,255,.16);border-radius:7px;
-    box-shadow:0 6px 18px rgba(0,0,0,.35);padding:6px 9px;font:11.5px/1.45 'JetBrains Mono',monospace;white-space:nowrap;}
+    box-shadow:0 6px 18px rgba(0,0,0,.35);padding:6px 9px;font:11.5px/1.45 'JetBrains Mono','Heebo',monospace;white-space:nowrap;}
   .chart-tip .ct-title{font-weight:700;margin-bottom:2px;}
   .chart-tip .ct-dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:0;}
   .al-how{margin-top:10px;} .al-how summary{cursor:pointer;font-size:12.5px;color:var(--text-dim);text-decoration:underline;text-underline-offset:3px;}
@@ -1192,9 +1192,19 @@
   .al-form{display:grid;grid-template-columns:1fr auto 1fr auto;gap:6px;align-items:center;}
   .al-form .search-input{min-width:0;padding:7px 8px;}
   .al-form .al-btn.primary{margin-top:0;}
-  .al-item{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px;}
+  .al-item{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13.5px;font-family:'Heebo',sans-serif;line-height:1.5;}
   .al-item.done{opacity:.6;}
-  .al-item .al-when{flex:1;color:var(--text-dim);font-size:11.5px;}
+  .al-item .al-when{flex:1;color:var(--text-dim);font-size:12px;}
+  /* v88: the row = text block + ✕; the ticker in the code font, the rest in the site's font; a price/range never breaks */
+  .al-main{flex:1;min-width:0;cursor:pointer;border-radius:6px;}
+  .al-main:hover .al-tk{text-decoration:underline;text-underline-offset:3px;}
+  .al-main .al-when{margin-top:2px;}
+  .al-tk{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;letter-spacing:.02em;}
+  .al-num{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600;}
+  .al-dim{color:var(--text-dim);font-size:12.5px;}
+  .al-panel{font-family:'Heebo',sans-serif;}
+  .pe-note{font-family:'Heebo',sans-serif;font-size:11.5px;font-weight:400;color:var(--text-dim);white-space:nowrap;}
+  #line-alert-modal .al-text .al-num{font-weight:600;}
   .al-x{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:13px;padding:2px 6px;}
   .al-x:hover{color:var(--red);}
   /* installed app (standalone window): no browser bar, so leave room for the phone's status bar */
@@ -1310,7 +1320,7 @@
     <button class="search-btn" onclick="handleSearch()" id="search-btn-label">חפש</button>
   </div>
   <div style="display:flex;flex-direction:row-reverse;align-items:center;gap:12px;">
-    <button id="lang-toggle" onclick="toggleLang()" style="background:var(--panel);border:1px solid var(--line);color:var(--text-dim);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;font-family:'JetBrains Mono',monospace;transition:all .15s;" onmouseover="this.style.borderColor='var(--line-hover)'" onmouseout="this.style.borderColor='var(--line)'">EN</button>
+    <button id="lang-toggle" onclick="toggleLang()" style="background:var(--panel);border:1px solid var(--line);color:var(--text-dim);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;font-family:'JetBrains Mono','Heebo',monospace;transition:all .15s;" onmouseover="this.style.borderColor='var(--line-hover)'" onmouseout="this.style.borderColor='var(--line)'">EN</button>
     <button id="tour-btn" class="tour-btn" onclick="startTour()" title="מדריך קצר לאתר" aria-label="מדריך קצר לאתר">?</button>
     <button id="install-btn" class="install-btn" style="display:none;" onclick="installApp()">התקן אפליקציה</button>
     <div class="clock mono" id="clock"></div>
@@ -3045,6 +3055,7 @@ async function loadDeepDive(){
         if(mc) mc.textContent = formatMarketCap(quote.market_cap);
       }
       quote.pe_nm = fundData.trailing_pe_nm || null;
+      quote.ni_ltm = fundData.net_income_ltm != null ? fundData.net_income_ltm : null;     // v88: a P/E above 300 is shown
       if(quote.pe_ratio == null && fundData.trailing_pe != null) quote.pe_ratio = fundData.trailing_pe;
       // Keep NTM (forward) and LTM (trailing) separately so the header
       // P/E stat can default to NTM with a toggle to LTM, instead of
@@ -3095,7 +3106,7 @@ function renderDeepDive(quote, sector, signals, news){
       </div>
       <div>
         <span class="price">$${quote.price}</span>
-        <span style="color:${changeColor};font-family:'JetBrains Mono',monospace;font-size:14px;margin-left:8px;">${quote.change_pct>=0?'+':''}${quote.change_pct}%</span>
+        <span style="color:${changeColor};font-family:'JetBrains Mono','Heebo',monospace;font-size:14px;margin-left:8px;">${quote.change_pct>=0?'+':''}${quote.change_pct}%</span>
       </div>
     </div>
     <div class="dd-actions">
@@ -7580,7 +7591,7 @@ function renderDeepDivePeCard(){
   const t = lang === 'en';
   const q = _dd_lastQuote;
   const ntm = q.pe_ratio_ntm != null ? Number(q.pe_ratio_ntm).toFixed(1) : '—';
-  const ltm = q.pe_ratio_ltm != null ? Number(q.pe_ratio_ltm).toFixed(1) : fundPeText({trailing_pe_nm: q.pe_nm});
+  const ltm = q.pe_ratio_ltm != null ? Number(q.pe_ratio_ltm).toFixed(1) : fundPeText({trailing_pe_nm: q.pe_nm, market_cap: q.market_cap, net_income_ltm: q.ni_ltm}, true);
   card.innerHTML = `
     <div class="k">P/E (NTM / LTM)</div>
     <div class="v" style="font-size:15px;">${ntm} <span style="color:var(--text-dim);font-weight:400;">/</span> ${ltm}</div>
@@ -7643,10 +7654,22 @@ async function fetchFundamentalsData(ticker){
 }
 
 // "Loss" / "N/M" instead of a misleading P/E (server sets trailing_pe_nm, v21)
-function fundPeText(data){
+// v88 (owner, TEAM 12.2026: "the LTM P/E matters despite the gap"): a P/E above 300 is shown as its real number with
+// a short note, instead of "not meaningful". It is market cap ÷ the last 4 quarters' net income (both already in the
+// answer, the market cap at today's price) — the same calculation as the server's, only not hidden. A loss stays "Loss".
+function fundPeHigh(data){
+  const mc = Number(data && data.market_cap), ni = Number(data && data.net_income_ltm);
+  return data && data.trailing_pe_nm === 'high' && mc > 0 && ni > 0 ? mc / ni : null;
+}
+function fundPeText(data, short){
   if(data && data.trailing_pe != null) return Number(data.trailing_pe).toFixed(1);
   const t = lang === 'en';
   if(data && data.trailing_pe_nm === 'loss') return t ? 'Loss' : 'הפסד';
+  const hi = fundPeHigh(data);
+  if(hi != null){
+    const n = Math.round(hi).toLocaleString('en-US');
+    return short ? n : `${n} <span class="pe-note">${t ? '(very small profit)' : '(רווח קטן מאוד)'}</span>`;
+  }
   if(data && data.trailing_pe_nm === 'high') return t ? 'N/M' : 'לא משמעותי';
   return '—';
 }
@@ -7933,7 +7956,7 @@ function renderFundamentals(data, containerId){
   }
 
   Chart.defaults.color = '#8a93a3';
-  Chart.defaults.font.family = "'JetBrains Mono', monospace";
+  Chart.defaults.font.family = "'JetBrains Mono', 'Heebo',monospace";
   chartHoverDefaults();
 
   function safeChart(ctx, config){
@@ -9142,7 +9165,7 @@ function signOut(){
 
 const statusEl = document.createElement("div");
 statusEl.className = "status-pill";
-statusEl.style.cssText="position:fixed;bottom:12px;left:16px;font-size:11px;font-family:'JetBrains Mono',monospace;padding:4px 9px;border-radius:6px;z-index:60;";
+statusEl.style.cssText="position:fixed;bottom:12px;left:16px;font-size:11px;font-family:'JetBrains Mono','Heebo',monospace;padding:4px 9px;border-radius:6px;z-index:60;";
 document.body.appendChild(statusEl);
 
 let lastConnectedState = null;
@@ -12175,9 +12198,10 @@ async function renderLineAlert(){
   const en = lang === 'en';
   const L = d.line;
   const close = `<button class="risk-calc-close" onclick="closeLineAlert()">${en?'Close':'סגירה'}</button>`;
+  box.setAttribute('dir', en ? 'ltr' : 'rtl');     // v88: the whole small window reads in the language's direction
   const head = `<h3>${en?'Alert on this line':'התראה על הקו'}</h3>
-    <div class="al-text"><b class="mono">${escH(d.ticker)}</b> · ${en?'line':'קו'} ${Number(L.num)} · ${escH(_lineName(L))}
-      <span dir="ltr" style="unicode-bidi:isolate;" class="mono">${escH(_lineValueText(L))}</span></div>`;
+    <div class="al-text"><b class="al-tk">${escH(d.ticker)}</b> · ${en?'line':'קו'} ${Number(L.num)} · ${escH(_lineName(L))}
+      ${_lineValueHtml(L)}</div>`;
   if(!authToken){
     box.innerHTML = head + `<div class="al-text dim">${en
       ? 'Sign in with Google (the person icon at the top) to set an alert on a line of the chart.'
@@ -12228,6 +12252,7 @@ function showAlertToast(text){
   const el = document.getElementById('al-toast');
   if(!el) return;
   const en = lang === 'en';
+  el.setAttribute('dir', en ? 'ltr' : 'rtl');     // v88: Hebrew text first on the right, the buttons after it
   el.innerHTML = `<span class="al-toast-text">${escH(text)}</span><button class="al-btn" onclick="hideAlertToast();openAlertsPanel()">${en?'All alerts':'לכל ההתראות'}</button><button class="al-x" onclick="hideAlertToast()" aria-label="${en?'Close':'סגירה'}">✕</button>`;
   el.classList.add('show');
   clearTimeout(_toastTimer);
@@ -12250,17 +12275,30 @@ function _lineWord(dir){
   return en ? 'touches the line:' : 'נוגעת בקו:';
 }
 const _px = v => '$' + Number(v).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-function _lineValueText(x){
+// v88 (owner, 9.12: the alerts window in Hebrew was "not ordered and ugly"): a price / range / date is its own isolated
+// left-to-right piece that never breaks in the middle, and the words around it stay in the sentence's own direction.
+// Mixing Hebrew words INSIDE a dir="ltr" span (as _lineValueText did for a trend line) scrambles their order.
+const _alNum = s => `<bdi class="al-num" dir="ltr">${escH(s)}</bdi>`;
+function _lineValueHtml(x){
   const en = lang === 'en';
   const kind = x.kind || x.line_kind;
-  if(kind === 'zone') return `${_px(x.lo ?? x.zone_lo)}–${_px(x.hi ?? x.zone_hi)}`;
-  if(kind === 'ma') return x.kind ? `${_px(x.price)} ${en ? 'today' : 'היום'}` : (en ? 'moves with the price' : 'זז עם המחיר');
+  if(kind === 'zone') return _alNum(`${_px(x.lo ?? x.zone_lo)}–${_px(x.hi ?? x.zone_hi)}`);
+  if(kind === 'ma') return x.kind ? `${_alNum(_px(x.price))} ${en ? 'today' : 'היום'}` : `<span class="al-dim">${en ? '(moves with the price)' : '(זז עם המחיר)'}</span>`;
   if(kind === 'trend'){
     const d = String(x.anchor_date || '').slice(0, 10).split('-');
     const when = d.length === 3 ? `${Number(d[2])}.${Number(d[1])}` : '';
-    return `${_px(x.price)} ${en ? 'on' : 'ב-'}${when} (${en ? 'the line moves' : 'הקו זז'} ${x.slope >= 0 ? '+' : '−'}${_px(Math.abs(x.slope))} ${en ? 'a day' : 'ליום'})`;
+    const step = `${x.slope >= 0 ? '+' : '−'}${_px(Math.abs(x.slope))}`;
+    return en ? `${_alNum(_px(x.price))} on ${_alNum(when)} <span class="al-dim">(the line moves ${_alNum(step)} a day)</span>`
+              : `${_alNum(_px(x.price))} ב-${_alNum(when)} <span class="al-dim">(הקו זז ${_alNum(step)} ליום)</span>`;
   }
-  return _px(x.price);
+  return _alNum(_px(x.price));
+}
+// "03.12 16:32" in the viewer's time, as one left-to-right piece (toLocaleString's "03.12, 16:32" came out reversed in Hebrew)
+function _alWhen(iso){
+  const t = new Date(iso);
+  if(isNaN(t)) return '';
+  const p = n => String(n).padStart(2, '0');
+  return _alNum(`${t.getDate()}.${t.getMonth() + 1} ${p(t.getHours())}:${p(t.getMinutes())}`);
 }
 async function addLineAlert(){
   const en = lang === 'en';
@@ -12338,16 +12376,26 @@ async function renderAlertsPanel(){
   else device = `<div class="al-text">${en?'Get a notification on this device, even when the site is closed.':'קבלו התראה במכשיר הזה, גם כשהאתר סגור.'}</div>
       <button class="al-btn primary" onclick="enablePush()">${en?'Turn on notifications':'הפעלת התראות'}</button>`;
 
-  const alerts = (data && data.alerts) || [];
+  // v88 (owner): open alerts newest-set first, then the ones that fired, newest firing first
+  const _ts = s => { const t = Date.parse(s || ''); return isNaN(t) ? 0 : t; };
+  const alerts = ((data && data.alerts) || []).slice().sort((a, b) =>
+    (!!a.triggered_at - !!b.triggered_at)
+    || (a.triggered_at ? _ts(b.triggered_at) - _ts(a.triggered_at) : _ts(b.created_at) - _ts(a.created_at))
+    || (Number(b.id) - Number(a.id)));
   if(data){ _myAlerts = alerts; _myAlertsAsked = true; refreshBells(); }
-  const fmtD = (iso) => new Date(iso).toLocaleString(en?'en-GB':'he-IL', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'});
   const isLine = a => !!(a.line_kind || a.label_he || a.label_en);
+  // v88: one line "TICKER · what · price" in the site's normal font (only the ticker in the code font), the date of an
+  // alert that fired on its own line under it, the ✕ at the row's end — all in the language's direction (the .al-panel)
   const what = (a) => isLine(a)
-    ? `${_lineWord(a.direction)} ${escH(_lineName(a))} <span dir="ltr" style="unicode-bidi:isolate;">${escH(_lineValueText(a))}</span>`
-    : `${_alertWord(a.direction)}<span dir="ltr">$${Number(a.price).toLocaleString('en-US',{maximumFractionDigits:2})}</span>`;
+    ? `${_lineWord(a.direction)} ${escH(_lineName(a))} ${_lineValueHtml(a)}`
+    : `${_alertWord(a.direction)}${_alNum('$' + Number(a.price).toLocaleString('en-US',{maximumFractionDigits:2}))}`;
+  // v88 (owner): the row opens the stock's analysis; under it when it was set, or when it fired
+  const tkSafe = a => String(a.ticker || '').replace(/[^A-Z0-9.\-^=]/gi, '');
   const row = (a) => `<div class="al-item ${a.triggered_at?'done':''}">
-      <span class="mono"><b>${escH(a.ticker)}</b> ${what(a)}</span>
-      <span class="al-when">${a.triggered_at ? (en?`reached ${fmtD(a.triggered_at)}`:`הופעלה ${fmtD(a.triggered_at)}`) : ''}</span>
+      <div class="al-main" onclick="closeInfoModal();openTickerAnalysis('${tkSafe(a)}')" title="${en?'Open the stock\'s analysis':'לניתוח המניה'}">
+      <div class="al-what"><b class="al-tk">${escH(a.ticker)}</b> ${what(a)}</div>
+      <div class="al-when">${a.triggered_at ? `${en?'Reached':'הופעלה'} ${_alWhen(a.triggered_at)}`
+        : (a.created_at ? `${en?'Set':'נקבעה'} ${_alWhen(a.created_at)}` : '')}</div></div>
       <button class="al-x" onclick="deletePriceAlert(${Number(a.id)})" aria-label="${en?'Delete':'מחיקה'}">✕</button></div>`;
   const d = _alertDraft || {};
   // v85 (owner: "too long — one for the alert settings, one for the list of alerts"): two tabs. A new price alert or a
@@ -12355,7 +12403,9 @@ async function renderAlertsPanel(){
   if(_alertDraft || !_alertsTab) _alertsTab = (_alertDraft || sub || !cfg.enabled) ? 'list' : 'settings';
   const openN = alerts.filter(a => !a.triggered_at).length;
   const tabBtn = (k, label) => `<button class="pulse-view-btn ${_alertsTab===k?'active':''}" data-al-tab="${k}" onclick="setAlertsTab('${k}')">${label}</button>`;
-  box.innerHTML = `<h3>${en?'Alerts':'התראות'}</h3>
+  // v88: the panel is one block in the language's direction (Hebrew = right to left: the checkbox, the ticker box and the
+  // ✕ start on the right), like the earnings calendar — an intentional exception to the fixed LTR layout
+  box.innerHTML = `<div class="al-panel" dir="${en?'ltr':'rtl'}"><h3>${en?'Alerts':'התראות'}</h3>
     <div class="al-tabs">${tabBtn('list', (en?'My alerts':'ההתראות שלי') + (openN ? ` <span class="mono">${openN}</span>` : ''))}${tabBtn('settings', en?'Settings':'הגדרות')}</div>
     <div class="al-pane" data-al-pane="settings" style="${_alertsTab==='settings'?'':'display:none'}">
     <div class="al-sec">${en?'This device':'המכשיר הזה'}</div>
@@ -12366,7 +12416,7 @@ async function renderAlertsPanel(){
                  :'מניות מרשימת המעקב שלי: מופיעה בסריקה חדשה, ודוחות רבעוניים (תזכורת לפני הדוח והתוצאות אחריו)'}</span></label>
     <label class="al-check"><input type="checkbox" ${!data || data.watch_insider !== false ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchInsider(this.checked)">
       <span>${en?'Stocks in my watchlist: insider trades — an officer, director or 10% owner bought shares in the open market, or sold outside a pre-arranged plan (from $50K, SEC Form 4)'
-                 :'מניות מרשימת המעקב שלי: עסקאות בעלי עניין — מנהל, דירקטור או בעל 10% קנה מניות בשוק, או מכר שלא לפי תוכנית שנקבעה מראש (מ-$50K, דיווח Form 4 ל-SEC)'}</span></label>
+                 :'מניות מרשימת המעקב שלי: עסקאות בעלי עניין — מנהל, דירקטור או בעל 10% קנה מניות בשוק, או מכר שלא לפי תוכנית שנקבעה מראש (מעל <bdi dir="ltr">$50K</bdi>, דיווח <bdi dir="ltr">Form 4</bdi> ל-SEC)'}</span></label>
     <label class="al-check"><input type="checkbox" ${data && data.watch_macro ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchMacro(this.checked)">
       <span>${en?'Major US economic data (rates, inflation, jobs, GDP) — about 40 minutes before the release'
                  :'נתונים כלכליים חשובים בארה"ב (ריבית, אינפלציה, תעסוקה, תוצר) — כ-40 דקות לפני הפרסום'}</span></label>
@@ -12393,7 +12443,7 @@ async function renderAlertsPanel(){
       : 'המחירים נבדקים בערך כל 20 דקות בשעות המסחר בארה"ב (המחירים עשויים להתעכב עד 15 דקות). "נוגעת ב-" מופעלת כשהמניה נסחרה במחיר שקבעתם בכל רגע מאז שקבעתם את ההתראה — גם בין שתי בדיקות, ומכל כיוון. ההתראות הן מידע בלבד, לא המלצה.'}</div></details>
     <div id="alerts-note" class="al-text" style="min-height:18px;"></div>
     </div>
-    ${close}`;
+    ${close}</div>`;
 }
 var _alertsTab = '';
 function setAlertsTab(k){
