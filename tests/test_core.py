@@ -694,7 +694,7 @@ def test_push_not_lost_on_temporary_failure():
             self.sql.append(" ".join(q.split()))
 
         def fetchall(self):
-            return [(1, "https://fcm.googleapis.com/x", "k", "a", "he", True, True, True, True, True)]
+            return [(1, "https://fcm.googleapis.com/x", "k", "a", "he", True, True, True, True, True, True)]
 
     def run(result):
         cur = Cur()
@@ -5369,3 +5369,125 @@ def test_v87_earnings_moves_skip_the_intraday_download_for_old_reports(api, monk
     api.earnings_moves(items=f"AAPL:{old}:amc")
     api.earnings_moves(items=f"AAPL:{old}:amc,MSFT:{new}:bmo")
     assert asked == [False, True]
+
+
+# ------------------------------------------------------------------ v90: market-moving news (breaking_news.py)
+def test_v90_breaking_headlines_name_the_event():
+    import breaking_news as bn
+    hit = lambda t: [(k, tk) for k, _tier, tk in bn.match(t)]       # noqa: E731
+    # the owner's examples (headlines as the outlets wrote them)
+    assert hit("Nvidia board reinstates Jensen Huang as CEO") == [("ceo", "NVDA")]
+    assert hit("Jensen Huang resigns as Nvidia CEO after board probe") == [("ceo", "NVDA")]
+    assert hit("Trump announces sweeping reciprocal tariffs on all trading partners") == [("tariffs", None)]
+    assert hit("Trump pauses tariffs for 90 days, raises China levy to 125%") == [("tariffs", None)]
+    assert hit("Bank of Japan raises interest rates, yen surges") == [("central_bank", None)]
+    assert hit("Nvidia delays filing of quarterly report") == [("filing_late", "NVDA")]
+    assert hit("US military launches strikes against Iran, Central Command says") == [("war", None)]
+    assert hit("Fed announces emergency rate cut of half a point") == [("fed_emergency", None)]
+    # not an event: a market report, a question, an opinion, a CEO talking, a CEO of a small company, a labor strike
+    for t in ("Stocks slide after Trump threatens new tariffs over Greenland",
+              "Wall Street ends lower as escalating Iran war sours risk appetite",
+              "Will Trump's tariffs push the economy into recession?",
+              "Nvidia CEO Jensen Huang says AI demand is insane",
+              "Kohl's CEO steps down",
+              "Boeing machinists strike over pay",
+              "Trump could impose new tariffs on chips, officials say",
+              "Majority of Americans oppose Trump's Iran strikes, per new polling",
+              "U.S. strikes Iran, SpaceX's unique IPO and more in Morning Squawk",
+              "Wharton's Jeremy Siegel says Fed needs to make an emergency rate cut",       # 5.8.2024, an opinion
+              "Unlike Nvidia, Accenture Fired A CEO Over A Workplace Romance"):
+        assert hit(t) == [], t
+
+
+def test_v90_breaking_confirmation():
+    import breaking_news as bn
+    two = {"Reuters": True, "CNBC": True}
+    assert bn.decide("A", two, None, None)[0]                          # tier A: two major outlets are enough
+    assert not bn.decide("A", {"Reuters": True, "Some blog": False}, None, None)[0]
+    assert not bn.decide("B", {**two, "AP News": True, "BBC": True, "WSJ": True}, None, None)[0]   # no move known: no alert
+    assert not bn.decide("B", two, 0.5, None)[0]
+    assert bn.decide("B", two, -1.0, None)[0]
+    assert not bn.decide("B", two, -1.0, None, repeat=True)[0]         # an ongoing story needs twice the move
+    assert bn.decide("B", two, -1.7, None, repeat=True)[0]
+    assert not bn.decide("B", two, 3.0, "NVDA")[0] and bn.decide("B", two, -6.0, "NVDA")[0]
+
+
+def test_v90_breaking_detector_groups_outlets_of_one_event():
+    import breaking_news as bn
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 11, 23, 14, 0, tzinfo=timezone.utc)
+    d = bn.Detector()
+    items = [{"title": "Nvidia board reinstates Jensen Huang as CEO", "outlet": "Reuters", "published": now - timedelta(minutes=20)},
+             {"title": "Jensen Huang returns as Nvidia CEO, shares jump", "outlet": "CNBC", "published": now - timedelta(minutes=10)},
+             {"title": "Jensen Huang returns as Nvidia CEO, shares jump", "outlet": "CNBC", "published": now - timedelta(minutes=10)},
+             {"title": "Old story: Nvidia CEO steps down", "outlet": "Bloomberg", "published": now - timedelta(hours=9)}]
+    changed = d.add(items, now)
+    assert changed == ["ceo:NVDA"]
+    g = d.groups["ceo:NVDA"]
+    assert g["outlets"] == {"Reuters": True, "CNBC": True} and g["first"] == now - timedelta(minutes=20)
+    assert bn.headline_of(g)["outlet"] == "Reuters"
+    assert d.add(items, now) == []                                     # a feed repeats its items: nothing new
+
+
+def test_v90_sec_filings_ceo_change():
+    """Real item 5.02 texts of 2025–2026 (SEC EDGAR): only a change of the company's own CEO counts."""
+    import breaking_news as bn
+    yes = [
+        "Item 5.02. Departure of Directors or Certain Officers. On November 11, 2026, the Board of Directors, or the Board, of "
+        "NVIDIA Corporation accepted the resignation of Jen-Hsun Huang, as NVIDIA's President, Chief Executive Officer and "
+        "member of the Board, effective immediately.",
+        "Item 5.02. Departure of Directors. On November 22, 2026, the Board of Directors of NVIDIA Corporation reinstated "
+        "Jen-Hsun Huang as NVIDIA's President, Chief Executive Officer and member of the Board of Directors, effective immediately.",
+        "Item 5.02 Departure of Directors. On April 20, 2026, Apple Inc. (\"Apple\") announced that Tim Cook will transition from "
+        "his role as Chief Executive Officer to Executive Chair of Apple's Board of Directors.",
+    ]
+    no = [
+        "Item 5.02. Departure of Directors. (e) On December 7, 2026, the Compensation Committee of the Board of Directors of NVIDIA "
+        "Corporation approved certain compensation changes. Chief Executive Officer Compensation Jen-Hsun Huang, the Company's "
+        "President and Chief Executive Officer, resigned on November 11, 2026 due to his violations.",
+        "ITEM 5.02 DEPARTURE OF DIRECTORS. On December 9, 2025, Jennifer Davis, currently Chief Executive Officer - Health Care, "
+        "notified the Company of her intent to retire effective June 30, 2026.",
+        "Item 5.02 Departure of Directors. On October 28, 2026, Jennifer L. Davis, a Class II director of AbbVie Inc., notified "
+        "the Board of her intent to resign from the Board in light of her recent appointment as Chief Executive Officer at Align "
+        "Technology, Inc.",
+        "Item 5.02 Departure of Directors. On September 8, 2026, the Board of Directors of Amazon.com, Inc. elected Kevin R. "
+        "Mandia as a director. Mr. Mandia has served as Chief Executive Officer of Armadin, Inc., a cybersecurity company.",
+    ]
+    for t in yes:
+        assert bn.sec_ceo_change(t), t[:80]
+    for t in no:
+        assert bn.sec_ceo_change(t) is None, t[:80]
+    assert bn.sec_event({"form": "NT 10-Q", "items": []}) == "sec_late"
+    assert bn.sec_event({"form": "8-K", "items": ["5.02", "9.01"]}) == "check_502"
+    assert bn.sec_event({"form": "8-K", "items": ["2.02", "9.01"]}) is None
+
+
+def test_v90_breaking_feeds_parse():
+    import breaking_news as bn
+    rss = ("<rss><channel><item><title>Nvidia board reinstates Jensen Huang as CEO - Reuters</title><link>https://x/1</link>"
+           "<pubDate>Mon, 23 Nov 2026 13:40:00 GMT</pubDate><source url=\"https://reuters.com\">Reuters</source></item>"
+           "<item><title><![CDATA[Fed &amp; markets]]></title><pubDate>Mon, 23 Nov 2026 13:41:00 GMT</pubDate></item></channel></rss>")
+    a, b = bn.parse_rss(rss, "CNBC")
+    assert a["title"] == "Nvidia board reinstates Jensen Huang as CEO" and a["outlet"] == "Reuters"
+    assert a["published"].isoformat() == "2026-11-23T13:40:00+00:00"
+    assert b["title"] == "Fed & markets" and b["outlet"] == "CNBC"
+    atom = ("<feed><entry><title>NT 10-Q - NVIDIA CORP (0001045810) (Filer)</title>"
+            "<link rel=\"alternate\" href=\"https://www.sec.gov/Archives/edgar/data/1045810/000104581026000099/0001045810-26-000099-index.htm\"/>"
+            "<summary type=\"html\">&lt;b&gt;Filed:&lt;/b&gt; 2026-12-04</summary><updated>2026-12-04T16:45:13-05:00</updated></entry>"
+            "<entry><title>8-K - NVIDIA CORP (0001045810) (Filer)</title><link href=\"https://x/-index.htm\"/>"
+            "<summary type=\"html\">Item 5.02: Departure ... Item 9.01: Exhibits</summary><updated>2026-11-23T08:57:54-05:00</updated></entry></feed>")
+    n, k = bn.parse_sec_atom(atom)
+    assert (n["form"], n["cik"], n["updated"].isoformat()) == ("NT 10-Q", 1045810, "2026-12-04T21:45:13+00:00")
+    assert k["items"] == ["5.02", "9.01"] and bn.sec_event(k) == "check_502"
+
+
+def test_v90_breaking_switch_in_the_settings(api):
+    """The "market-moving news" switch: a column, a setting, a checkbox on the site, and the server's health row."""
+    import push_alerts as pa
+    src = (ROOT / "push_alerts.py").read_text(encoding="utf-8")
+    assert "watch_breaking BOOLEAN DEFAULT TRUE" in src and "brk" in pa.KIND_HE
+    assert "watch_breaking" in api.AlertSettings.model_fields
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "setWatchBreaking(this.checked)" in html and "watch_breaking" in html
+    h = api.breaking_health()
+    assert h["status"] in ("ok", "warn") and "sent_today" in h

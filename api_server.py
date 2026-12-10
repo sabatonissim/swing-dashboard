@@ -73,6 +73,7 @@ from news_links import story_groups                                             
 from news_links import is_advice_outlet                                                      # v56: shown rows too
 from news_links import home_score, home_strong, HOME_MIN_SCORE                                           # v78: the home page's news
 import push_alerts    # v19: push notifications (watchlist signals, price alerts) — also used by the scanner
+import breaking_news  # v90: the rules of "market-moving news" alerts (no network, no database: the loop is in this file)
 import fundamentals as fundlib   # v21: SEC fundamentals build + stored copies (also the nightly warm-up job)
 import scheduler      # starts the GitHub Actions workflows at exact ET times (see scheduler.py): providers -> processing -> uniform events (see econ_calendar.py)
 import db_meter       # v38: counts what each endpoint reads from the database (data_health.py reports it)
@@ -437,7 +438,7 @@ PUBLIC_DB_BUDGET_MB = float(os.environ.get("PUBLIC_DB_BUDGET_MB", "20") or 20)
 # November's last 0.5 GB in a few hours. Now: their own limit, together for all signed-in people, far above real use
 # (a signed-in person all day ~1 MB). Worst case 30 MB x 30 days = 0.9 GB. The scheduler and the alert loop: never stopped.
 PERSONAL_DB_BUDGET_MB = float(os.environ.get("PERSONAL_DB_BUDGET_MB", "30") or 30)
-_ALWAYS_ALLOWED = ("server scheduler", "server alerts")
+_ALWAYS_ALLOWED = ("server scheduler", "server alerts", "server breaking news")
 _PERSONAL_SOURCES = ("server /api/auth", "server /api/watchlist", "server /api/trades", "server /api/alerts",
                      "server /api/push")
 _BUDGET_EXEMPT = _ALWAYS_ALLOWED + _PERSONAL_SOURCES      # not counted in the visitors' budget
@@ -2276,7 +2277,8 @@ def get_data_health():
             # v62: what this server saw today (memory, no database) — not part of `status`, which is the morning report's
             "live": {"stock_news": stock_news_health(),
                       "visits": visits.LOG.state(),
-                      "speed": speed_health()},          # v87: slow requests today
+                      "speed": speed_health(),           # v87: slow requests today
+                      "breaking": breaking_health()},    # v90: market-moving news — the loop, its feeds, what was sent
             "status": rows[0]["status"], "results": rows[0]["results"],
             "recent": [{"day": r["day"].isoformat(), "status": r["status"]} for r in rows]}
 
@@ -6177,16 +6179,17 @@ def push_subscribe(body: PushSubscription, user_id: int = Depends(current_user_i
         # the same browser re-subscribing (or a device passed to another account) -> one row, owned by this user
         # v20e: a new device takes the account's economic-events choice (watch_macro is set per account in the panel)
         cur.execute("""INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, lang, watch_signals, watch_macro,
-                                                       watch_insider, watch_morning, watch_morning_list)
+                                                       watch_insider, watch_morning, watch_morning_list, watch_breaking)
                        VALUES (%s, %s, %s, %s, %s, %s,
                                COALESCE((SELECT BOOL_OR(watch_macro) FROM push_subscriptions WHERE user_id = %s), FALSE),
                                COALESCE((SELECT BOOL_OR(watch_insider) FROM push_subscriptions WHERE user_id = %s), TRUE),
                                COALESCE((SELECT BOOL_OR(watch_morning) FROM push_subscriptions WHERE user_id = %s), FALSE),
-                               (SELECT BOOL_OR(watch_morning_list) FROM push_subscriptions WHERE user_id = %s))
+                               (SELECT BOOL_OR(watch_morning_list) FROM push_subscriptions WHERE user_id = %s),
+                               COALESCE((SELECT BOOL_OR(COALESCE(watch_breaking, TRUE)) FROM push_subscriptions WHERE user_id = %s), TRUE))
                        ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh,
                          auth = EXCLUDED.auth, lang = EXCLUDED.lang, watch_signals = EXCLUDED.watch_signals, fails = 0""",
                     (user_id, body.endpoint, body.p256dh, body.auth, lang, body.watch_signals, user_id, user_id, user_id,
-                     user_id))
+                     user_id, user_id))
         conn.commit()
     return {"subscribed": True}
 
@@ -6235,12 +6238,14 @@ def list_alerts(user_id: int = Depends(current_user_id)):
         alerts = [dict(r) for r in cur.fetchall()]
         cur.execute("""SELECT COUNT(*) AS n, BOOL_OR(watch_signals) AS sig, BOOL_OR(watch_macro) AS mac,
                               BOOL_OR(COALESCE(watch_insider, TRUE)) AS ins, BOOL_OR(watch_morning) AS mor,
-                              BOOL_OR(COALESCE(watch_morning_list, watch_morning)) AS mlist
+                              BOOL_OR(COALESCE(watch_morning_list, watch_morning)) AS mlist,
+                              BOOL_OR(COALESCE(watch_breaking, TRUE)) AS brk
                        FROM push_subscriptions WHERE user_id = %s""", (user_id,))
         s = cur.fetchone()
     return {"alerts": alerts, "devices": s["n"] or 0, "watch_signals": bool(s["sig"]) if s["n"] else True,
             "watch_macro": bool(s["mac"]), "watch_insider": bool(s["ins"]) if s["n"] else True,
-            "watch_morning": bool(s["mor"]), "watch_morning_list": bool(s["mlist"])}
+            "watch_morning": bool(s["mor"]), "watch_morning_list": bool(s["mlist"]),
+            "watch_breaking": bool(s["brk"]) if s["n"] else True}
 
 
 class PriceAlertIn(BaseModel):
@@ -6319,6 +6324,7 @@ class AlertSettings(BaseModel):
     watch_insider: Optional[bool] = None   # v22b: insider buys/sales of watchlist stocks
     watch_morning: Optional[bool] = None   # v23: morning brief before the US open
     watch_morning_list: Optional[bool] = None   # v84: "your stocks this morning", its own message
+    watch_breaking: Optional[bool] = None   # v90: market-moving news
 
 
 @app.post("/api/alerts/settings")
@@ -6338,9 +6344,12 @@ def alert_settings(body: AlertSettings, user_id: int = Depends(current_user_id))
             cur.execute("UPDATE push_subscriptions SET watch_macro = %s WHERE user_id = %s", (body.watch_macro, user_id))
         if body.watch_insider is not None:
             cur.execute("UPDATE push_subscriptions SET watch_insider = %s WHERE user_id = %s", (body.watch_insider, user_id))
+        if body.watch_breaking is not None:
+            cur.execute("UPDATE push_subscriptions SET watch_breaking = %s WHERE user_id = %s", (body.watch_breaking, user_id))
         conn.commit()
     return {"watch_signals": body.watch_signals, "watch_macro": body.watch_macro, "watch_insider": body.watch_insider,
-            "watch_morning": body.watch_morning, "watch_morning_list": body.watch_morning_list}
+            "watch_morning": body.watch_morning, "watch_morning_list": body.watch_morning_list,
+            "watch_breaking": body.watch_breaking}
 
 
 # v20e: ~40 minutes before a major US economic release, a reminder to everyone who turned that on. Runs inside the
@@ -6537,6 +6546,269 @@ def _macro_alert_loop():
 
 
 threading.Thread(target=_macro_alert_loop, daemon=True).start()
+
+
+# ------------------------------------------------------------------
+# v90 (owner 10.12.2026): market-moving news — the rules and the study are in breaking_news.py. This loop reads the fast
+# feeds and SEC's current filings every few minutes, keeps everything in memory, and opens the database ONLY to send an
+# alert (push_log / push_sent). What it saw today = live.breaking in /api/data-health.
+# Load: ~9 feed requests + 3 SEC requests every 3 minutes = ~5,800 small requests a day from Render (no quota there);
+# Yahoo 5-minute bars only for an event that already has 2 major outlets (a few a day); Neon ≈ 0.
+BREAKING_CHECK_SEC = 180
+BREAKING_SEC_MAX_AGE_H = 6          # an SEC filing older than this (a server that was down) is not announced
+_BRK_LOCK = threading.Lock()
+_BRK = {"det": breaking_news.Detector(), "last_sent": {}, "sent_day": None, "sent_today": [], "checks": 0,
+        "feeds": {}, "sec": {}, "sec_seen": {}, "cik": {}, "cik_day": None, "candidates": [], "skipped": [],
+        "last_check": None, "error": None}
+_brk_move_cache: dict = {}
+
+
+def _brk_get(url: str, timeout: int = 10, sec: bool = False) -> Optional[str]:
+    try:
+        r = requests.get(url, timeout=timeout, headers=SEC_HEADERS if sec else {"User-Agent": "Mozilla/5.0 (SwingDesk news check)"})
+        if r.status_code != 200:
+            return None
+        return r.text
+    except Exception:  # noqa: BLE001 — one feed down is normal; the count shows it
+        return None
+
+
+def _brk_move(symbols: list, since) -> Optional[dict]:
+    """{symbol: % from the last 5-minute close at or before `since` (minus 5 minutes) to the latest} — futures and
+    pre/after-hours included. None = Yahoo did not answer. Cached 2 minutes per (symbols, since)."""
+    key = (tuple(symbols), since.replace(second=0, microsecond=0))
+    hit = _brk_move_cache.get(key)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    try:
+        df = yf.download(symbols, period="5d", interval="5m", prepost=True, auto_adjust=False, group_by="column",
+                         threads=False, progress=False)
+    except Exception as e:  # noqa: BLE001
+        print(f"[breaking] prices: {type(e).__name__}: {e}")
+        return None
+    if df is None or df.empty:
+        return None
+    close = df["Close"]
+    if isinstance(close, pd.Series):
+        close = close.to_frame(symbols[0])
+    base_at = pd.Timestamp(since - timedelta(minutes=5))
+    out = {}
+    for s in symbols:
+        if s not in close.columns:
+            continue
+        c = pd.to_numeric(close[s], errors="coerce").dropna()
+        if c.empty:
+            continue
+        idx = c.index.tz_convert("UTC") if c.index.tz is not None else c.index.tz_localize("UTC")
+        c.index = idx
+        before = c[c.index <= base_at]
+        if before.empty or c.index[-1] <= base_at:
+            continue                     # no price before the news, or none since: unknown, not zero
+        out[s] = round((float(c.iloc[-1]) / float(before.iloc[-1]) - 1) * 100, 2)
+    if len(_brk_move_cache) > 200:
+        _brk_move_cache.clear()
+    _brk_move_cache[key] = (time.time(), out)
+    return out
+
+
+def _brk_reaction(group: dict):
+    """(move in %, its text) since the event's first headline: the market (S&P 500 / Nasdaq-100 and their futures, the
+    biggest), or a giant company's stock against SPY. (None, None) = unknown."""
+    since = group["first"]
+    if dt.now(timezone.utc) - since > timedelta(hours=breaking_news.WINDOW_H):
+        return None, None
+    tk = group.get("ticker")
+    if tk:
+        m = _brk_move([tk, "SPY"], since)
+        if not m or tk not in m:
+            return None, None
+        rel = round(m[tk] - (m.get("SPY") or 0), 2)
+        return rel, (tk, m[tk])
+    m = _brk_move(["SPY", "QQQ", "ES=F", "NQ=F"], since)
+    if not m:
+        return None, None
+    name, v = max(m.items(), key=lambda kv: abs(kv[1]))
+    shown = {"SPY": "S&P 500", "ES=F": "S&P 500 futures", "QQQ": "Nasdaq-100", "NQ=F": "Nasdaq-100 futures"}[name]
+    return v, (shown, v)
+
+
+def _brk_pct(v: float) -> str:
+    return f"{'+' if v >= 0 else '−'}{abs(v):.1f}%"
+
+
+def _brk_send(ref: str, key: str, ticker: Optional[str], text_en: str, outlets: list, move) -> int:
+    """Translates the headline, builds the two texts, sends once per user (push_log ref)."""
+    text_he = _translate_headline_free(text_en) if text_en else ""
+    lab_he, lab_en = breaking_news.LABEL_HE.get(key, key), breaking_news.LABEL_EN.get(key, key)
+    src = ", ".join(outlets[:3])
+    url = f"/stock/{ticker}" if ticker else "/"
+
+    def payload(lang):
+        en = lang == "en"
+        title = ("Market-moving news · " if en else "חדשות שמזיזות שוק · ") + (f"{ticker} · " if ticker else "") + (lab_en if en else lab_he)
+        lines = [(text_en if en else (text_he or text_en))[:260]]
+        if src:
+            lines.append(src)
+        if move:
+            lines.append(f"{move[0]} {_brk_pct(move[1])} " + ("since the news" if en else "מאז הידיעה"))
+        return {"title": title[:120], "body": "\n".join(lines)[:480], "url": url, "tag": "brk"}
+
+    conn = get_conn()
+    try:
+        return push_alerts.notify_breaking(conn, ref, payload)
+    finally:
+        conn.close()
+
+
+def _brk_note(kind: str, row: dict) -> None:
+    lst = _BRK[kind]
+    lst.append(row)
+    del lst[:-30]
+
+
+def _brk_cik_map() -> dict:
+    """SEC CIK -> ticker for the giant companies (SEC's list, read once a day)."""
+    today = dt.now(timezone.utc).date()
+    if _BRK["cik"] and _BRK["cik_day"] == today:
+        return _BRK["cik"]
+    txt = _brk_get("https://www.sec.gov/files/company_tickers.json", timeout=20, sec=True)
+    if txt:
+        try:
+            want = {t.replace("-", ".") if t.startswith("BRK") else t: t for t in breaking_news.MEGA}
+            m = {}
+            for row in json.loads(txt).values():
+                t = str(row.get("ticker") or "").upper()
+                if t in want or t.replace(".", "-") in breaking_news.MEGA:
+                    m[int(row["cik_str"])] = want.get(t, t.replace(".", "-"))
+            if m:
+                _BRK["cik"], _BRK["cik_day"] = m, today
+        except Exception as e:  # noqa: BLE001
+            print(f"[breaking] SEC tickers: {type(e).__name__}: {e}")
+    return _BRK["cik"]
+
+
+def _brk_sec_text(index_url: str) -> str:
+    """The main document of a filing, from its index page."""
+    page = _brk_get(index_url, sec=True)
+    if not page:
+        return ""
+    m = re.search(r'href="(/Archives/edgar/data/[^"]+?\.htm)"', page, re.I)
+    if not m:
+        return ""
+    return _brk_get("https://www.sec.gov" + m.group(1).replace("/ix?doc=", ""), timeout=20, sec=True) or ""
+
+
+def _brk_check_sec(now) -> list:
+    """[(ref, key, ticker, text, outlets, move)] of a giant company's official filing to announce."""
+    out = []
+    ciks = _brk_cik_map()
+    if not ciks:
+        return out
+    seen = _BRK["sec_seen"]
+    for u in breaking_news.SEC_FEEDS:
+        txt = _brk_get(u, sec=True)
+        _BRK["sec"][u.split("type=")[1].split("&")[0]] = bool(txt)
+        for f in breaking_news.parse_sec_atom(txt or ""):
+            tk = ciks.get(f["cik"])
+            acc = re.search(r"(\d{10}-\d{2}-\d{6})", f["link"] or "")
+            if not tk or not acc or acc.group(1) in seen:
+                continue
+            seen[acc.group(1)] = now
+            if not f["updated"] or now - f["updated"] > timedelta(hours=BREAKING_SEC_MAX_AGE_H):
+                continue
+            ev = breaking_news.sec_event(f)
+            if not ev:
+                continue
+            text = ""
+            if ev == "check_502":
+                text = breaking_news.sec_ceo_change(_brk_sec_text(f["link"]))
+                if not text:
+                    _brk_note("skipped", {"at": now.isoformat()[:16], "what": f"{tk} 8-K 5.02 (not the CEO)"})
+                    continue
+                ev = "sec_ceo"
+            else:
+                text = {"sec_late": f"{tk} told the SEC its {f['form'][3:]} report will be late (Form {f['form']})"}.get(
+                    ev, f"{tk}: 8-K item {', '.join(f['items'])}")
+            out.append((f"brk:sec:{acc.group(1)}", ev, tk, text, ["SEC"], None))
+    for a in [a for a, t in seen.items() if now - t > timedelta(days=3)]:
+        del seen[a]
+    return out
+
+
+def _breaking_check():
+    if not push_alerts.ready():
+        return
+    now = dt.now(timezone.utc)
+    ny_day = dt.now(_EM_NY).date()
+    if _BRK["sent_day"] != ny_day:
+        _BRK["sent_day"], _BRK["sent_today"] = ny_day, []
+    items = []
+    for outlet, url in breaking_news.FEEDS:
+        txt = _brk_get(url)
+        name = outlet or "Google News"
+        _BRK["feeds"][name] = _BRK["feeds"].get(name, 0) if txt else _BRK["feeds"].get(name, 0) + 1   # failures in a row
+        if txt:
+            _BRK["feeds"][name] = 0
+            items += [i for i in breaking_news.parse_rss(txt, outlet) if i["published"]]
+    _BRK["det"].add(items, now)
+    to_send = _brk_check_sec(now)
+    cands = []
+    for gk, g in list(_BRK["det"].groups.items()):
+        if sum(g["outlets"].values()) < breaking_news.MIN_MAJOR:
+            continue
+        last = _BRK["last_sent"].get(gk)
+        if last and now - last < timedelta(hours=breaking_news.WINDOW_H):
+            continue                               # this story already went out
+        repeat = bool(last and now - last < timedelta(days=breaking_news.REPEAT_DAYS))
+        move, shown = (None, None) if g["tier"] == "A" else _brk_reaction(g)
+        ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat)
+        h = breaking_news.headline_of(g)
+        cands.append({"event": gk, "send": ok, "why": why, "outlets": sorted(g["outlets"])[:6], "title": h["title"][:160],
+                      "first": g["first"].isoformat()[:16]})
+        if ok:
+            _BRK["last_sent"][gk] = now
+            to_send.append((f"brk:{gk}:{ny_day.isoformat()}", g["key"], g["ticker"], h["title"],
+                            sorted(g["outlets"], key=lambda o: not g["outlets"][o]), shown))
+    _BRK["candidates"] = cands[-12:]
+    for ref, key, tk, text, outlets, shown in to_send:
+        if len(_BRK["sent_today"]) >= breaking_news.DAILY_MAX:
+            _brk_note("skipped", {"at": now.isoformat()[:16], "what": f"{ref} (daily limit {breaking_news.DAILY_MAX})"})
+            continue
+        n = _brk_send(ref, key, tk, text, outlets, shown)
+        _BRK["sent_today"].append({"at": now.isoformat()[:16], "ref": ref, "text": (text or "")[:160], "delivered": n})
+        print(f"[breaking] {ref}: {text[:120]!r} -> {n} device(s)")
+
+
+def breaking_health() -> dict:
+    """live.breaking: is the loop running, did the feeds answer, what came close today and what was sent."""
+    with _BRK_LOCK:
+        b = {k: _BRK[k] for k in ("last_check", "checks", "feeds", "sec", "candidates", "sent_today", "skipped", "error")}
+    b = json.loads(json.dumps(b, default=str))
+    dead = [n for n, fails in (b["feeds"] or {}).items() if fails >= 10]
+    late = not b["last_check"] or dt.now(timezone.utc) - dt.fromisoformat(b["last_check"]) > timedelta(minutes=15)
+    b["status"] = "warn" if (late and push_alerts.ready()) or len(dead) > len(breaking_news.FEEDS) // 2 or b["error"] else "ok"
+    b["detail"] = (f"{len(b['sent_today'])} sent today, {len(b['candidates'])} candidate(s)"
+                   + (f"; feeds not answering: {', '.join(dead)}" if dead else "") + ("; no check in 15 min" if late else ""))
+    return b
+
+
+def _breaking_loop():
+    db_meter.set_source("server breaking news")      # only when an alert is sent; outside the visitors' daily limit
+    time.sleep(90)
+    while True:
+        try:
+            with _BRK_LOCK:
+                _BRK["checks"] += 1
+            _breaking_check()
+            with _BRK_LOCK:
+                _BRK["last_check"], _BRK["error"] = dt.now(timezone.utc).isoformat(), None
+        except Exception as e:  # noqa: BLE001 — a failed check must never stop the loop
+            _BRK["error"] = f"{type(e).__name__}: {str(e)[:160]}"
+            print(f"[breaking] check failed: {_BRK['error']}")
+        time.sleep(BREAKING_CHECK_SEC)
+
+
+threading.Thread(target=_breaking_loop, daemon=True).start()
 
 
 # ------------------------------------------------------------------

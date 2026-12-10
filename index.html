@@ -12107,6 +12107,9 @@ async function setWatchSignals(on){
 async function setWatchMacro(on){   // v20e
   try { await authFetch(`${API_BASE}/api/alerts/settings`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({watch_macro: !!on})}); } catch(e){}
 }
+async function setWatchBreaking(on){   // v90: market-moving news
+  try { await authFetch(`${API_BASE}/api/alerts/settings`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({watch_breaking: !!on})}); } catch(e){}
+}
 async function setWatchInsider(on){   // v22b
   try { await authFetch(`${API_BASE}/api/alerts/settings`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({watch_insider: !!on})}); } catch(e){}
 }
@@ -12421,7 +12424,9 @@ async function renderAlertsPanel(){
     <label class="al-check"><input type="checkbox" ${!data || data.watch_insider !== false ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchInsider(this.checked)">
       <span>${en?'Stocks in my watchlist: insider trades — an officer, director or 10% owner bought shares in the open market, or sold outside a pre-arranged plan (from $50K, SEC Form 4)'
                  :'מניות מרשימת המעקב שלי: עסקאות בעלי עניין — מנהל, דירקטור או בעל 10% קנה מניות בשוק, או מכר שלא לפי תוכנית שנקבעה מראש (מעל <bdi dir="ltr">$50K</bdi>, דיווח <bdi dir="ltr">Form 4</bdi> ל-SEC)'}</span></label>
-    <label class="al-check"><input type="checkbox" ${data && data.watch_macro ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchMacro(this.checked)">
+    <label class="al-check"><input type="checkbox" ${!data || data.watch_breaking !== false ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchBreaking(this.checked)">
+      <span>${en?'Market-moving news, as it breaks — tariffs, a surprise central-bank move, war, a giant company\'s CEO, a late SEC report (only when major outlets confirm it and the market reacts; at most 4 a day)'
+                 :'חדשות שמזיזות שוק, ברגע שהן מגיעות — מכסים, צעד מפתיע של בנק מרכזי, מלחמה, מנכ"ל של חברת ענק, דוח באיחור ל-SEC (רק כשכלי תקשורת מרכזיים מאשרים והשוק מגיב; עד 4 ביום)'}</span></label>    <label class="al-check"><input type="checkbox" ${data && data.watch_macro ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchMacro(this.checked)">
       <span>${en?'Major US economic data (rates, inflation, jobs, GDP) — about 40 minutes before the release'
                  :'נתונים כלכליים חשובים בארה"ב (ריבית, אינפלציה, תעסוקה, תוצר) — כ-40 דקות לפני הפרסום'}</span></label>
     <label class="al-check"><input type="checkbox" ${data && data.watch_morning ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchMorning(this.checked)">

@@ -1,0 +1,359 @@
+"""v90 (owner 10.12.2026): "market-moving news" — an alert the moment a story that moves the whole market (or one of the
+giant companies) breaks. His examples: Jensen Huang leaving Nvidia and coming back, Trump's tariff day and the 90-day pause
+(April 2025), the Bank of Japan hike of July 2024, Nvidia's late 10-Q.
+
+Two ways in, both read by the SERVER every few minutes, with no database (Neon sleeps; the database is opened only to send):
+  1. SEC filings (EDGAR "current filings", official, exact time): a giant company (MEGA) files
+       - NT 10-Q / NT 10-K  = its quarterly / annual report will be late (Nvidia 4.12.2026 21:45Z — a day before our news
+         pipeline had the CNBC story);
+       - 8-K item 5.02 that says its CEO leaves / is appointed / returns (Nvidia 12.11 and 23.11, Apple 20.4, Home Depot) —
+         `sec_ceo_change` reads the text: in the year to 10.12.2026 the 30 giants filed 82 items 5.02, 6 of them a CEO change;
+       - 8-K item 4.02 (earlier financial statements can no longer be relied on), 1.03 (bankruptcy), 3.01 (delisting).
+  2. Headlines from fast feeds (FEEDS: new items 2–3 minutes after they are published, measured 10.12.2026). A headline must
+     match a RULE (an event type, not a loose word), and the story must be confirmed (`decide`):
+       tier A (rare words: an emergency Fed move, the Fed chair fired, the US credit rating cut, a market-wide halt, a bank
+               failure): 2 different major outlets;
+       tier B (tariffs, a giant company's CEO, a foreign central bank, war, export bans): 2 major outlets AND either the market
+               (or the company) moved hard in the last 30 minutes, or at least 4 outlets carry it.
+     The check of "the market moved" is done by the server (Yahoo 5-minute bars incl. futures), passed in as `reaction`.
+
+Kept to the facts: the alert is the headline, its outlets and the move — never "buy" / "sell".
+docs/HISTORY.md 27.3קטז has the study of the past year these rules were checked against.
+"""
+import html
+import re
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from typing import Dict, List, Optional, Tuple
+
+# ---------------------------------------------------------------- feeds
+FEEDS = [
+    ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),                  # top news
+    ("CNBC", "https://www.cnbc.com/id/20910258/device/rss/rss.html"),                   # economy
+    ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_bulletins"),      # breaking bulletins
+    ("MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
+    ("Bloomberg", "https://feeds.bloomberg.com/markets/news.rss"),
+    ("Seeking Alpha", "https://seekingalpha.com/market_currents.xml"),
+    ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    # many outlets at once (Reuters, AP, WSJ, Bloomberg ...): Google News, the last hour, only the event words
+    ("", "https://news.google.com/rss/search?q=" + "(tariff OR tariffs OR \"Fed\" OR \"Federal Reserve\" OR \"Bank of Japan\" "
+         "OR CEO OR \"steps down\" OR resigns OR \"export\" OR downgrade OR halt OR strikes OR attack OR war) when:1h"
+         .replace(" ", "+").replace("\"", "%22") + "&hl=en-US&gl=US&ceid=US:en"),
+]
+SEC_FEEDS = [
+    "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&count=100&output=atom",
+    "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=NT%2010-Q&count=40&output=atom",
+    "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=NT%2010-K&count=40&output=atom",
+]
+
+# The giant companies (about $200B and up, US-listed): ticker -> the names headlines use. A change in the list is a yearly
+# chore like the calendar (data_health warns when a scanned stock of $300B+ is missing here: `missing_megas`).
+MEGA: Dict[str, Tuple[str, ...]] = {
+    "NVDA": ("nvidia", "jensen huang", "huang"), "AAPL": ("apple", "tim cook", "john ternus"),
+    "MSFT": ("microsoft", "satya nadella", "nadella"), "GOOGL": ("alphabet", "google", "sundar pichai", "pichai"),
+    "AMZN": ("amazon", "andy jassy", "jassy"), "META": ("meta platforms", "meta", "zuckerberg"),
+    "AVGO": ("broadcom", "hock tan"), "TSLA": ("tesla", "elon musk", "musk"), "BRK-B": ("berkshire", "greg abel"),
+    "JPM": ("jpmorgan", "jamie dimon", "dimon"), "LLY": ("eli lilly", "lilly"), "V": ("visa",),
+    "WMT": ("walmart",), "ORCL": ("oracle", "larry ellison", "ellison"), "MA": ("mastercard",),
+    "XOM": ("exxon",), "NFLX": ("netflix",), "COST": ("costco",), "UNH": ("unitedhealth",),
+    "PLTR": ("palantir", "alex karp"), "AMD": ("advanced micro devices", "amd", "lisa su"), "JNJ": ("johnson & johnson",),
+    "HD": ("home depot",), "BAC": ("bank of america",), "ABBV": ("abbvie",), "PG": ("procter & gamble", "procter"),
+    "CRM": ("salesforce", "benioff"), "CVX": ("chevron",), "KO": ("coca-cola",), "WFC": ("wells fargo",),
+    "TSM": ("tsmc", "taiwan semiconductor"), "ASML": ("asml",), "MU": ("micron",), "GS": ("goldman sachs",),
+}
+_MEGA_RE = {tk: re.compile(r"\b(" + "|".join(re.escape(n) for n in names) + r")\b", re.I) for tk, names in MEGA.items()}
+
+MAJOR_OUTLETS = ("reuters", "bloomberg", "cnbc", "wall street journal", "wsj", "associated press", "ap news", "financial times",
+                 "marketwatch", "barron", "new york times", "axios", "fox business", "cnn", "bbc", "yahoo finance",
+                 "seeking alpha", "politico", "the guardian", "washington post", "federal reserve", "nikkei", "business insider",
+                 "fortune", "the information")
+
+
+def is_major(outlet: str) -> bool:
+    o = (outlet or "").lower()
+    return any(m in o for m in MAJOR_OUTLETS)
+
+
+# ---------------------------------------------------------------- rules
+# Not an event: a preview, a question, an explainer, an opinion, a list, a "what it means", markets / a stock reacting
+# without the cause in the headline, something that might happen.
+_NOT_EVENT = re.compile(
+    r"\?\s*$|^\s*(why|how|what|where|when|who|is|are|will|could|should|can|does|do)\b|"
+    r"\b(opinion|commentary|column|analysis|explainer|podcast|video|live updates?|live:|recap|week ahead|what to (know|watch|expect)|"
+    r"here'?s|stocks? to (buy|watch)|things to know|morning (brief|bid|rundown)|newsletter|cheat sheet|"
+    r"could|might|may (?:be|have|not|soon|face|need|see|hit|get|come|take|seek|raise|cut|end|impose)|would|weighs?|considers?|considering|mulls?|eyes|plans? to|expected to|set to|poised|odds|bets?|"
+    r"talks? of|speculation|reportedly weighing|if trump|after .* (anniversary|year)|a year after|one year|since \w+ 20\d\d|"
+    r"unlike|lessons|history shows|remember|anniversary|in 20\d\d|survey|polls?|polling|and more in|morning squawk|mapping|"
+    r"satellite (images?|imagery) show|what we know|timeline|explained|inside the|how the|the case for|the cost of)\b", re.I)
+
+# (key, tier, the event, a second condition or None, an exclusion or None, needs a giant company?)
+RULES: List[tuple] = [
+    # --- tier A: rare, and the market moves on them within minutes
+    ("fed_emergency", "A", r"\b(fed|federal reserve|fomc)\b",
+     r"\b(emergency|unscheduled|inter-?meeting|surprise)\b.{0,40}\b(cut|cuts|hike|hikes|meeting|action|rate)|\b(emergency|surprise) (rate )?(cut|hike)",
+     r"\b(says|said|needs?|calls? for|urges?|should|wants?|pressure|demands?|odds|chance|case for)\b", False),   # 5.8.2024: "Siegel says Fed needs an emergency cut"
+    ("fed_chair", "A", r"\b(fed chair|federal reserve chair|powell|warsh)\b",
+     r"\b(fired|fires|ousted|ousts|removed|removes|resigns|resignation|steps down|dismiss(es|ed)?)\b", r"\bnominat", False),
+    ("us_downgrade", "A", r"\b(moody'?s|s&p|fitch)\b",
+     r"\b(downgrades?|cuts?|strips?|loses?)\b.{0,40}\b(u\.?s\.?|united states|america'?s?|us)\b.{0,30}\b(credit|rating|aaa|sovereign)", None, False),
+    ("market_halt", "A", r"\b(circuit breaker|market-?wide (trading )?halt|trading halted across|nyse halts (all )?trading|halts trading on (the )?(nyse|nasdaq))\b",
+     None, None, False),
+    ("bank_failure", "A", r"\bbanks?\b",
+     r"\b(collapses?|collapsed|fails|failed|failure|seized|shut down by regulators|bank run|run on)\b",
+     r"\b(world bank|central bank|bank of (japan|england|canada)|fails to (beat|meet|top))\b", False),
+    # --- tier B: common words — confirmed by the market or by wide coverage
+    ("tariffs", "B", r"\btariffs?\b",
+     r"\b(announces?|announced|imposes?|imposed|slaps?|unveils?|unveiled|orders?|signs?|raises?|hikes?|doubles?|triples?|"
+     r"pauses?|paused|delays?|delayed|suspends?|suspended|lifts?|scraps?|exempts?|exempted|halts?|reverses?|ends?|"
+     r"strikes down|struck down|blocks?|blocked|retaliat\w*|threatens?|sweeping|reciprocal|\d+% tariff|\d+ ?percent)\b", None, False),
+    ("central_bank", "B", r"\b(bank of japan|boj|ecb|european central bank|bank of england|boe|pboc|people'?s bank of china|snb|swiss national bank)\b",
+     r"\b(raises?|raised|hikes?|hiked|cuts?|surprise|unexpected(ly)?|intervenes?|intervention|abandons?|ends?)\b", r"\b(expected to|likely|seen|could)\b", False),
+    ("export_ban", "B", r"\b(export (ban|controls?|curbs?|restrictions?|license)|bans? (the )?(sale|export)|rare earths?)\b",
+     r"\b(chips?|semiconductors?|nvidia|amd|china|beijing|u\.?s\.?|commerce)\b", None, False),
+    # an act (a strike, an invasion, a ceasefire) — not "the war" as a topic: in the study the Iran war was in 10–30
+    # headlines every day for two months
+    ("war", "B", r"\b(attacks?|attacked|strikes?|struck|missiles?|invades?|invasion|bomb(s|ed|ing)?|airstrikes?|blockade|"
+                 r"declares? war|ceasefire|cease-fire|truce|peace (deal|agreement))\b",
+     r"\b(iran|israel|russia|ukraine|china|taiwan|u\.?s\.? (forces|military|troops)|united states|nato|north korea|hormuz|"
+     r"saudi|oil (field|facilities|tanker)|refinery|pentagon)\b",
+     r"\b(trade war|price war|war of words|culture war|chip war|talent war|bidding war|war chest|strikes? (deal|back at critics)|"
+     r"labor strike|workers strike|lucky strike|strike price)\b", False),
+    ("ceo", "B", r"\b(ceo|chief executive|chairman|founder)\b",
+     r"\b(resigns?|resigned|resignation|steps down|stepping down|step down|ousted|ousts|fired|fires|exits?|departs?|departure|"
+     r"leaves?|leaving|quits?|reinstated?|reinstates|returns? as|to return|comeback|dies|died|death|arrested|charged|indicted|"
+     r"medical leave|leave of absence|succeed(s|ed)?|successor|named ceo|to replace|replaced|retire|retires|retirement)\b",
+     r"\b(former ceo|ex-ceo|ceo says|ceo said|ceo on|ceo of the year|interview|tells|warns|predicts)\b", True),
+    ("filing_late", "B", r"\b(10-?q|10-?k|quarterly (report|filing)|annual (report|filing)|filing)\b",
+     r"\b(delay(s|ed)?|late|fails to file|misses (the )?deadline|postpones?)\b", None, True),
+    ("accounting", "B", r"\b(restate(s|ment)?|accounting (irregularities|probe|scandal)|auditor (resigns|quits)|sec (probe|investigation|charges))\b",
+     None, None, True),
+    ("shutdown_default", "B", r"\b(government shutdown|shutdown begins|government shuts down|debt default|defaults? on (its )?debt|debt ceiling breach)\b",
+     None, r"\b(avert|averted|avoid|ends|ended|deal to)\b", False),
+]
+_RULES_RX = [(k, tier, re.compile(a, re.I), re.compile(b, re.I) if b else None, re.compile(x, re.I) if x else None, mega)
+             for k, tier, a, b, x, mega in RULES]
+
+LABEL_HE = {"fed_emergency": "צעד חירום של הפד", "fed_chair": 'יו"ר הפד', "us_downgrade": "הורדת דירוג האשראי של ארה\"ב",
+            "market_halt": "עצירת מסחר בבורסה", "bank_failure": "קריסת בנק", "tariffs": "מכסים",
+            "central_bank": "בנק מרכזי", "fed_decision": "החלטת ריבית", "export_ban": "הגבלות יצוא",
+            "war": "מלחמה / תקיפה", "ceo": 'מנכ"ל של חברת ענק', "filing_late": "דוח באיחור",
+            "accounting": "בעיה חשבונאית", "shutdown_default": "השבתת הממשל",
+            "sec_ceo": 'שינוי מנכ"ל (דיווח ל-SEC)', "sec_late": "דוח באיחור (דיווח ל-SEC)",
+            "sec_402": "הדוחות הקודמים לא אמינים (דיווח ל-SEC)", "sec_103": "פשיטת רגל (דיווח ל-SEC)",
+            "sec_301": "מחיקה מהמסחר (דיווח ל-SEC)"}
+LABEL_EN = {"fed_emergency": "Emergency Fed action", "fed_chair": "Fed chair", "us_downgrade": "US credit rating cut",
+            "market_halt": "Market-wide trading halt", "bank_failure": "Bank failure", "tariffs": "Tariffs",
+            "central_bank": "Central bank", "fed_decision": "Fed rate decision", "export_ban": "Export curbs",
+            "war": "War / attack", "ceo": "Giant company's CEO", "filing_late": "Late filing",
+            "accounting": "Accounting problem", "shutdown_default": "Government shutdown",
+            "sec_ceo": "CEO change (SEC filing)", "sec_late": "Late report (SEC filing)",
+            "sec_402": "Past financials not reliable (SEC filing)", "sec_103": "Bankruptcy (SEC filing)",
+            "sec_301": "Delisting (SEC filing)"}
+
+
+def clean_title(title: str) -> Tuple[str, str]:
+    """(headline, outlet): Google News puts " - Outlet" at the end."""
+    t = html.unescape(re.sub(r"<[^>]+>", "", title or "")).strip()
+    m = re.match(r"^(.*\S)\s+[-–—|]\s+([^-–—|]{2,40})$", t)
+    return (m.group(1), m.group(2).strip()) if m else (t, "")
+
+
+def megas_in(title: str) -> List[str]:
+    return [tk for tk, rx in _MEGA_RE.items() if rx.search(title or "")]
+
+
+# A market report ("Stocks slide after ...", "Wall Street ends lower as ...") tells the reaction, hours later; the event
+# itself has a headline of its own, earlier. In the study these reports were most of the matches on war days.
+_MARKET_WRAP = re.compile(
+    r"^\s*(?:(?:us|u\.s\.|asian?|european|global|world|chinese|japanese) )?(?:stocks?|stock (?:market|futures)|shares|equities|"
+    r"wall street|wall st\.?|s&p(?: 500)?|dow(?: jones)?|nasdaq|markets?|futures|oil(?: prices?)?|crude|brent|gold|dollar|"
+    r"treasur(?:y|ies)|bonds?|yields?|bitcoin|investors|traders)\b|\bstock market (?:today|news)\b|\b(?:stocks?|markets?) (?:live|today)\b",
+    re.I)
+
+
+def match(title: str) -> List[Tuple[str, str, Optional[str]]]:
+    """The events a headline names: [(rule key, tier, giant company ticker or None)]. A "ceo" / filing rule only for a
+    headline that names one giant company (two = an article comparing them)."""
+    t = title or ""
+    if not t or _NOT_EVENT.search(t) or _MARKET_WRAP.search(t):
+        return []
+    out = []
+    for key, tier, a, b, x, mega in _RULES_RX:
+        if not a.search(t) or (b and not b.search(t)) or (x and x.search(t)):
+            continue
+        if mega:
+            ms = megas_in(t)
+            if len(ms) != 1:
+                continue
+            out.append((key, tier, ms[0]))
+        else:
+            out.append((key, tier, None))
+    # one headline, one event: the first (strongest) rule; "fed_decision" yields to an emergency move
+    return out[:1]
+
+
+# ---------------------------------------------------------------- confirmation
+MIN_MAJOR = 2              # different major outlets
+WINDOW_H = 3               # headlines of one event count together this long
+REACT_MARKET_PCT = 0.8     # S&P 500 / Nasdaq-100 (or their futures) in the last 30 minutes, either way
+REACT_STOCK_PCT = 4.0      # a giant company's own stock in the last 30 minutes (pre-market / after-hours included)
+REPEAT_DAYS = 14           # the same event type already alerted this recently (an ongoing war, a tariff fight) ...
+REPEAT_FACTOR = 2.0        # ... needs a move this many times bigger: the 1-year study fired on the Iran war every day
+DAILY_MAX = 4              # alerts in one New York day, whatever happens
+
+
+def group_key(key: str, ticker: Optional[str]) -> str:
+    return f"{key}:{ticker or '-'}"
+
+
+def decide(tier: str, outlets: Dict[str, bool], reaction: Optional[float], ticker: Optional[str],
+           repeat: bool = False) -> Tuple[bool, str]:
+    """outlets = {outlet name: is major}. reaction = the biggest move in % over the last 30 minutes (the market, or the
+    company's stock against the market when ticker is given), None = unknown (Yahoo did not answer = no alert for tier B).
+    repeat = this event type alerted in the last REPEAT_DAYS days. Returns (send?, why).
+    Wide coverage alone is NOT enough for tier B: in the study a war or a tariff threat is covered by 10–25 outlets on
+    ordinary days; what set the user's examples apart is that the market moved at once."""
+    majors = sum(1 for v in outlets.values() if v)
+    if majors < MIN_MAJOR:
+        return False, f"{majors} major outlet(s)"
+    if tier == "A":
+        return True, f"{majors} major outlets"
+    need = (REACT_STOCK_PCT if ticker else REACT_MARKET_PCT) * (REPEAT_FACTOR if repeat else 1)
+    if reaction is not None and abs(reaction) >= need:
+        return True, f"{majors} major outlets + a {reaction:+.1f}% move"
+    return False, f"{majors} major outlets, move {'?' if reaction is None else f'{reaction:+.1f}%'} < {need:.1f}%"
+
+
+class Detector:
+    """Keeps the matching headlines of the last WINDOW_H hours, one group per event, in the server's memory."""
+
+    def __init__(self):
+        self.groups: Dict[str, dict] = {}
+        self.seen: Dict[str, datetime] = {}          # headline -> when first seen (a feed repeats its items)
+
+    def add(self, items: List[dict], now: datetime) -> List[str]:
+        """items = [{"title", "outlet", "published", "link"}]. Returns the keys of groups that got a new outlet."""
+        changed = []
+        for it in items:
+            title = it.get("title") or ""
+            k = title.lower()[:160]
+            if not title or k in self.seen:
+                continue
+            pub = it.get("published") or now
+            if now - pub > timedelta(hours=WINDOW_H):
+                self.seen[k] = now
+                continue
+            self.seen[k] = now
+            for key, tier, tk in match(title):
+                g = self.groups.setdefault(group_key(key, tk), {"key": key, "tier": tier, "ticker": tk, "first": pub,
+                                                                 "outlets": {}, "items": []})
+                outlet = it.get("outlet") or "?"
+                if outlet not in g["outlets"]:
+                    changed.append(group_key(key, tk))
+                g["outlets"][outlet] = is_major(outlet)
+                g["items"].append({"title": title, "outlet": outlet, "published": pub, "link": it.get("link")})
+                g["first"] = min(g["first"], pub)
+        cutoff = now - timedelta(hours=WINDOW_H)
+        for gk in [gk for gk, g in self.groups.items() if max(i["published"] for i in g["items"]) < cutoff]:
+            del self.groups[gk]
+        for k in [k for k, t in self.seen.items() if t < now - timedelta(hours=24)]:
+            del self.seen[k]
+        return list(dict.fromkeys(changed))
+
+
+def headline_of(group: dict) -> dict:
+    """The headline to show: a major outlet's, the earliest."""
+    items = sorted(group["items"], key=lambda i: (not is_major(i["outlet"]), i["published"]))
+    return items[0]
+
+
+# ---------------------------------------------------------------- feeds parsing
+def _text(el_xml: str, tag: str) -> str:
+    m = re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", el_xml, re.S | re.I)
+    if not m:
+        return ""
+    v = m.group(1).strip()
+    if v.startswith("<![CDATA["):
+        v = v[9:-3] if v.endswith("]]>") else v[9:]
+    return html.unescape(v).strip()
+
+
+def parse_rss(xml: str, outlet: str = "") -> List[dict]:
+    """RSS 2.0 items -> [{"title", "outlet", "published", "link"}]. A Google News item names its outlet in <source>."""
+    out = []
+    for raw in re.findall(r"<item\b.*?</item>", xml or "", re.S | re.I)[:150]:
+        title, tail = clean_title(_text(raw, "title"))
+        src = _text(raw, "source") or tail or outlet
+        try:
+            pub = parsedate_to_datetime(_text(raw, "pubDate")).astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            pub = None
+        if title:
+            out.append({"title": title, "outlet": src, "published": pub, "link": _text(raw, "link")})
+    return out
+
+
+def parse_sec_atom(xml: str) -> List[dict]:
+    """EDGAR current filings -> [{"form", "company", "cik", "items", "updated", "link"}]."""
+    out = []
+    for raw in re.findall(r"<entry\b.*?</entry>", xml or "", re.S | re.I)[:200]:
+        title = _text(raw, "title")
+        m = re.match(r"^(\S+(?: \S+)?) - (.*?) \((\d{10})\)", title)
+        if not m:
+            continue
+        summary = re.sub(r"<[^>]+>", " ", _text(raw, "summary"))
+        link = re.search(r'<link[^>]*href="([^"]+)"', raw)
+        try:
+            updated = datetime.fromisoformat(_text(raw, "updated")).astimezone(timezone.utc)
+        except ValueError:
+            updated = None
+        out.append({"form": m.group(1).strip(), "company": m.group(2).strip(), "cik": int(m.group(3)),
+                    "items": re.findall(r"Item (\d\.\d\d)", summary), "updated": updated,
+                    "link": link.group(1) if link else ""})
+    return out
+
+
+SEC_ITEMS = {"4.02": "sec_402", "1.03": "sec_103", "3.01": "sec_301"}
+
+
+def sec_event(filing: dict) -> Optional[str]:
+    """The event key of a giant company's filing, before reading it: late report / 4.02 / 1.03 / 3.01, or "check_502"
+    (an item 5.02 — its text decides, see sec_ceo_change)."""
+    form = filing.get("form") or ""
+    if form.startswith("NT 10-Q") or form.startswith("NT 10-K"):
+        return "sec_late"
+    if form != "8-K":
+        return None
+    for item, key in SEC_ITEMS.items():
+        if item in filing.get("items", []):
+            return key
+    return "check_502" if "5.02" in filing.get("items", []) else None
+
+
+_CEO_TITLE = r"(?:its |the company'?s |\w+'s )?(?:president(?:,| and) )?(?:chair(?:man)?(?:,| and) )?(?:president(?:,| and) )?chief executive officer"
+_CEO_CHANGE = re.compile(
+    r"(resignation of [^.]{0,80}?as [^.]{0,40}?" + _CEO_TITLE + r"|"
+    r"(?:resign\w*|retire\w*|step(?:s|ped)? down|terminat\w*|remov\w*)[^.]{0,80}?(?:as|from (?:his|her|the) (?:role|position) as) [^.]{0,30}?" + _CEO_TITLE + r"|"
+    r"transition from (?:his|her) role as " + _CEO_TITLE + r"|"
+    r"(?:appointed|elected|named|reinstated) [^.]{0,120}?as [^.]{0,30}?" + _CEO_TITLE + r"|"
+    r"(?:interim|new) chief executive officer|"
+    + _CEO_TITLE + r"[^.]{0,40}?(?:\)\)?,? )?(?:will take a (?:temporary )?medical leave|concluded his temporary medical leave|passed away|died))",
+    re.I)
+# the CEO of a business unit, of another company, or pay only
+_CEO_NOT = re.compile(r"chief executive officer\s*[-–,]\s*(?:health|walmart|the|of the|\w+ (?:u\.s\.|international))|"
+                      r"chief executive officer (?:at|of) (?!the company)[A-Z]", re.I)
+
+
+def sec_ceo_change(text: str) -> Optional[str]:
+    """The sentence of an item 5.02 that says the company's CEO changes, or None (a director, another officer, pay)."""
+    t = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text or "")))
+    i = t.lower().find("item 5.02")
+    seg = t[i:i + 1600] if i >= 0 else t[:1600]
+    seg = re.sub(r"&#8220;|&#8221;|“|”", '"', seg)
+    for sentence in re.split(r"(?<=[a-z0-9)\"])\.\s+(?=[A-Z(])", seg):
+        if re.match(r"^\s*\(e\)", sentence):          # (e) = compensation
+            continue
+        m = _CEO_CHANGE.search(sentence)
+        if m and not _CEO_NOT.search(sentence[max(0, m.start() - 20):m.end() + 30]):
+            return sentence.strip()[:300]
+    return None

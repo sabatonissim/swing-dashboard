@@ -99,6 +99,7 @@ def ensure_tables(cur):
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_insider BOOLEAN DEFAULT TRUE;
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_morning BOOLEAN DEFAULT FALSE;
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_morning_list BOOLEAN;
+        ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_breaking BOOLEAN DEFAULT TRUE;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS line_kind TEXT;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS anchor_date DATE;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS slope REAL;
@@ -177,7 +178,7 @@ def _send_one(sub: dict, payload: dict) -> str:
 
 
 KIND_HE = {"sig": "סריקה על מניה במעקב", "earn": "דוח של מניה במעקב", "ins": "בעלי עניין במניה במעקב",
-           "macro": "נתון כלכלי", "morning": "תדריך בוקר", "mylist": "הרשימה שלך בבוקר", "price": "התראת מחיר / קו", "test": "התראת ניסיון"}
+           "macro": "נתון כלכלי", "morning": "תדריך בוקר", "mylist": "הרשימה שלך בבוקר", "brk": "חדשות שמזיזות שוק", "price": "התראת מחיר / קו", "test": "התראת ניסיון"}
 RESULT_HE = {"ok": "נשלח", "retry": "נכשל זמנית (ינסו שוב)", "error": "נדחה", "gone": "המכשיר כבר לא רשום"}
 SENT_KEEP_DAYS = PUSH_LOG_KEEP_DAYS = 200      # (push_log: the insider sweep goes back 6 months; nothing older comes up again)
 
@@ -212,19 +213,20 @@ def _log_sent(cur, user_id: int, kind: str, ref: str, payload: dict, results: li
 
 def _send_all(cur, user_id: int, make_payload, only_signals: bool = False, only_macro: bool = False,
               only_insider: bool = False, only_morning: bool = False, ref: str = "", kind: str = "",
-              only_morning_list: bool = False) -> tuple:
+              only_morning_list: bool = False, only_breaking: bool = False) -> tuple:
     """Sends to every device of one user. Returns (delivered, devices that failed temporarily). The caller commits.
     ref / kind = what the row in push_sent says (kind is taken from ref when not given)."""
     cur.execute("""SELECT id, endpoint, p256dh, auth, lang, watch_signals, COALESCE(watch_macro, FALSE),
                           COALESCE(watch_insider, TRUE), COALESCE(watch_morning, FALSE),
-                          COALESCE(watch_morning_list, watch_morning, FALSE)
+                          COALESCE(watch_morning_list, watch_morning, FALSE), COALESCE(watch_breaking, TRUE)
                    FROM push_subscriptions WHERE user_id = %s""", (user_id,))
     sent = waiting = 0
     results, shown = [], None
     for (sid, endpoint, p256dh, auth, lang, watch_signals, watch_macro, watch_insider, watch_morning,
-         watch_morning_list) in cur.fetchall():
+         watch_morning_list, watch_breaking) in cur.fetchall():
         if ((only_signals and not watch_signals) or (only_macro and not watch_macro) or (only_insider and not watch_insider)
-                or (only_morning and not watch_morning) or (only_morning_list and not watch_morning_list)):
+                or (only_morning and not watch_morning) or (only_morning_list and not watch_morning_list)
+                or (only_breaking and not watch_breaking)):
             continue
         payload = make_payload(lang or "he")
         if shown is None or (lang or "he") == "he":     # the row keeps the Hebrew text when there is one
@@ -536,6 +538,26 @@ def notify_macro_events(conn, slot_utc: datetime, events: list) -> int:
     conn.commit()
     cur.close()
     print(f"[push] macro events at {t_et} ET ({names_en}): {len(users)} user(s), {sent} delivered")
+    return sent
+
+
+def notify_breaking(conn, ref: str, make_payload) -> int:
+    """v90: market-moving news (breaking_news.py, found by the server). Once per user per event (push_log 'brk:...'),
+    to devices whose "market-moving news" switch is on (watch_breaking, on unless turned off). The caller made the text."""
+    if not ready():
+        return 0
+    global last_unsent
+    last_unsent = 0
+    cur = conn.cursor()
+    ensure_tables(cur)
+    cur.execute("SELECT DISTINCT user_id FROM push_subscriptions WHERE COALESCE(watch_breaking, TRUE)")
+    users = [r[0] for r in cur.fetchall()]
+    sent = 0
+    for user_id in users:
+        sent += _push_once(cur, user_id, ref, make_payload, only_breaking=True)
+    conn.commit()
+    cur.close()
+    print(f"[push] market-moving news {ref}: {len(users)} user(s), {sent} delivered")
     return sent
 
 
