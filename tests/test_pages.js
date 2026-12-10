@@ -82,6 +82,20 @@ async function run() {
     ok(hm.includes('!heatmapResizeObserver') && hm.includes('newWidth < 50'), 'renderHeatmap: one ResizeObserver, a hidden map (width 0) is not redrawn');
   }
   ok(index.includes('this.anim=tr.animate('), 'the index strip moves with a browser animation, not a frame loop');
+  // v89 (security review 10.12.2026): &#39; from escH turns back into ' before an onclick runs — a value passed to a function
+  // inside on*="..." must go through jsq() (or tkClean() for a ticker), never escH()
+  const badHandlers = index.match(/on(?:click|keydown|change|input)="[^"]*'\$\{escH\(/g) || [];
+  ok(!badHandlers.length, `escH inside a handler's quotes (use jsq): ${badHandlers.slice(0, 3).join(' | ')}`);
+  const jsqSrc = /function jsq\(x\)\{[^\n]*\}/.exec(index);
+  ok(!!jsqSrc, 'index.html has jsq');
+  if (jsqSrc) {
+    const escH = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const jsq = new Function('escH', `${jsqSrc[0]}; return jsq;`)(escH);
+    const attr = jsq("A');alert(1);('").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    let got = null;
+    new Function('f', `f('${attr}')`)((v) => { got = v; });
+    ok(got === "A');alert(1);('", `jsq keeps a quote inside the string: ${got}`);
+  }
   ok(!read('.vercelignore').includes('sitemap.xml'), '.vercelignore: no static sitemap (a file would win over the rewrite)');
   ok(read('.vercelignore').includes('!api'), '.vercelignore lets api/ through');
   ok(read('robots.txt').includes('Disallow: /api/') && read('robots.txt').includes(`Sitemap: ${SITE}/sitemap.xml`), 'robots.txt');

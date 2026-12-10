@@ -5938,6 +5938,12 @@ def delete_trade(trade_id: int, user_id: int = Depends(current_user_id)):
 
 _QUOTE_TTL_SEC = 120
 _quote_cache: dict = {}            # ticker -> (timestamp, {price, prev_close, day})
+# v89 (security review 10.12.2026): /api/quotes and /api/earnings-moves are public and take up to 60 symbols each. The limit
+# per address (40 a minute) does not stop many addresses at once, and ~40 downloads of 60 stocks in parallel can use up
+# Render's 512 MB. At most this many of these downloads run together, for all visitors; the rest wait a little, then get
+# what is already in memory (the site shows the price as missing and asks again on its next refresh).
+_YF_PUBLIC_GATE = threading.BoundedSemaphore(3)
+_YF_GATE_WAIT_SEC = 15
 
 
 @app.get("/api/quotes")
@@ -5972,7 +5978,7 @@ def get_quotes(tickers: str = Query(..., min_length=1, max_length=800)):
             _quote_cache[t] = (now, q)
             out[t] = q
 
-    if missing:
+    if missing and _YF_PUBLIC_GATE.acquire(timeout=_YF_GATE_WAIT_SEC):
         try:
             fetch(missing, True)
             # v34: threads=True can lose a random stock ("database is locked", the same fix as the scanner's _yf_frames)
@@ -5981,6 +5987,8 @@ def get_quotes(tickers: str = Query(..., min_length=1, max_length=800)):
                 fetch(lost, False)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] /api/quotes download failed for {len(missing)} ticker(s): {type(e).__name__}: {e}")
+        finally:
+            _YF_PUBLIC_GATE.release()
         if len(_quote_cache) > 2000:
             _quote_cache.clear()
     return {"quotes": out}
@@ -6039,7 +6047,7 @@ def _em_frames(tickers: List[str], intraday: bool = True) -> dict:
                 out[t] = (d, i)
                 _em_cache[t] = (now, (d, i), intraday)
 
-    if missing:
+    if missing and _YF_PUBLIC_GATE.acquire(timeout=_YF_GATE_WAIT_SEC):
         try:
             fetch(missing, True)
             lost = [t for t in missing if t not in out]      # threads=True can lose a random stock (see /api/quotes)
@@ -6047,6 +6055,8 @@ def _em_frames(tickers: List[str], intraday: bool = True) -> dict:
                 fetch(lost, False)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] /api/earnings-moves download failed for {len(missing)} ticker(s): {type(e).__name__}: {e}")
+        finally:
+            _YF_PUBLIC_GATE.release()
         if len(_em_cache) > 1000:
             _em_cache.clear()
     return out

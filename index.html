@@ -2059,7 +2059,7 @@ function renderMovers(){
     const pctSign = m.change_pct>=0 ? '+' : '';
     const why = moverWhyHtml(m);
     return `
-      <div class="mover-row${why ? ' has-why' : ''}" onclick="showTickerDrawer('${escH(m.ticker)}')">
+      <div class="mover-row${why ? ' has-why' : ''}" onclick="showTickerDrawer('${jsq(m.ticker)}')">
         <div class="mover-ticker">${escH(m.ticker)}</div>
         <div class="mover-trigger">${escH(m.name||'')}</div>
         <div class="mover-pct ${pctClass}">${pctSign}${m.change_pct.toFixed(1)}%</div>
@@ -2096,7 +2096,7 @@ function moverWhyHtml(m){
     parts.push(`${en ? 'In the news' : 'בחדשות'}: ${escH(title)}${r.news.publisher ? ` <span style="opacity:.75">· ${escH(r.news.publisher)}</span>` : ''}`);
   }
   // tabindex -1: the row above is already the keyboard stop for this stock
-  return parts.length ? `<div class="mover-why" tabindex="-1" onclick="showTickerDrawer('${escH(m.ticker)}')">${parts.join(' · ')}</div>` : '';
+  return parts.length ? `<div class="mover-why" tabindex="-1" onclick="showTickerDrawer('${jsq(m.ticker)}')">${parts.join(' · ')}</div>` : '';
 }
 
 let newsSearchQuery = '';
@@ -3110,10 +3110,10 @@ function renderDeepDive(quote, sector, signals, news){
       </div>
     </div>
     <div class="dd-actions">
-      <button class="dd-action-btn" onclick="openAlertsPanel('${escH(quote.ticker)}', ${Number(quote.price)||0})">${t?'Price alert':'התראת מחיר'}</button>
-      <button class="dd-action-btn" data-watch="${escH(quote.ticker)}" onclick="toggleWatchlist('${escH(quote.ticker)}')">${watchBtnLabel(quote.ticker)}</button>
-      <button class="dd-action-btn" onclick="shareStock('${escH(quote.ticker)}')">${t?'Share':'שיתוף'}</button>
-      <button class="dd-action-btn" onclick="openTradeForm({ticker:'${escH(quote.ticker)}', entry_price:${Number(quote.price)||'null'}})">${t?'Log a trade':'רישום עסקה'}</button>
+      <button class="dd-action-btn" onclick="openAlertsPanel('${jsq(quote.ticker)}', ${Number(quote.price)||0})">${t?'Price alert':'התראת מחיר'}</button>
+      <button class="dd-action-btn" data-watch="${escH(quote.ticker)}" onclick="toggleWatchlist('${jsq(quote.ticker)}')">${watchBtnLabel(quote.ticker)}</button>
+      <button class="dd-action-btn" onclick="shareStock('${jsq(quote.ticker)}')">${t?'Share':'שיתוף'}</button>
+      <button class="dd-action-btn" onclick="openTradeForm({ticker:'${jsq(quote.ticker)}', entry_price:${Number(quote.price)||'null'}})">${t?'Log a trade':'רישום עסקה'}</button>
     </div>
 
     <div id="dd-profile">${companyProfileHtml(quote, _ddState && _ddState.quote === quote ? _ddState.profile : undefined)}</div>
@@ -3996,7 +3996,7 @@ function renderHeatmap(stocks){
       const tickerSize = Math.max(9, Math.min(16, Math.sqrt(areaPx) / 6));
       const showPct = d.w > 40 && d.h > 28;
       const pctSize = Math.max(8, tickerSize - 3);
-      html += `<div class="heatmap-tile" style="left:${sr.x + d.x}px;top:${innerY + d.y}px;width:${d.w}px;height:${d.h}px;background:${heatmapColor(d.pct)}" onclick="showTickerDrawer('${d.ticker}')" title="${d.ticker} ${d.pct>=0?'+':''}${d.pct.toFixed(1)}%">
+      html += `<div class="heatmap-tile" style="left:${sr.x + d.x}px;top:${innerY + d.y}px;width:${d.w}px;height:${d.h}px;background:${heatmapColor(d.pct)}" onclick="showTickerDrawer('${tkClean(d.ticker)}')" title="${d.ticker} ${d.pct>=0?'+':''}${d.pct.toFixed(1)}%">
         <div class="ticker" style="font-size:${tickerSize}px;">${d.ticker}</div>
         ${showPct ? `<div class="pct" style="font-size:${pctSize}px;">${d.pct>=0?'+':''}${d.pct.toFixed(1)}%</div>` : ''}
       </div>`;
@@ -4346,7 +4346,7 @@ function renderWatchlistSetups(results){
     const stageLabel = stageMap ? (t?stageMap.en:stageMap.he) : r.stage;
     const stageColor = stageMap ? stageMap.color : 'var(--text-dim)';
     return `
-      <div class="digest-item" style="cursor:pointer;" onclick="closeDailyDigest(); showTickerDrawer('${r.ticker}')">
+      <div class="digest-item" style="cursor:pointer;" onclick="closeDailyDigest(); showTickerDrawer('${tkClean(r.ticker)}')">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
           <span style="font-weight:700;">${r.ticker}</span>
           <span style="font-size:11px;color:${stageColor};border:1px solid ${stageColor};border-radius:6px;padding:2px 8px;">${stageLabel}</span>
@@ -4408,7 +4408,7 @@ async function loadDigestHistory(currentDay){
     const card = (d) => {
       const ov = (t ? d.overview_en : (d.overview_he || d.overview_en)) || '';
       // (the topic list under each day is gone: older days kept English topic titles in the Hebrew view)
-      return `<div class="digest-item digest-click" onclick="openDailyDigest('${escH(d.day)}')">
+      return `<div class="digest-item digest-click" onclick="openDailyDigest('${jsq(d.day)}')">
         <div class="macro-text"><b>${escH(fmtDigestDay(d.day))}</b></div>
         <div class="macro-text" style="margin-top:3px;color:var(--text-dim);">${escH(ov)}</div></div>`;
     };
@@ -4581,7 +4581,7 @@ function digestEarningsHtml(e){
     if(r.revenue_surprise_pct != null) bits.push(`${t ? 'revenue' : 'הכנסות'} ${pct(r.revenue_surprise_pct, 1)} ${t ? 'vs. forecast' : 'מהצפי'}`);
     if(r.move && typeof r.move.pct === 'number') bits.push(`${t ? 'shares' : 'המניה'} ${pct(r.move.pct, 1)} ${when[r.move.state] || ''}`);
     return `<div class="dg-rating">
-      <a href="#" class="dg-rating-tk" onclick="closeDailyDigest(); openEarnAnalysis('${escH(r.ticker)}'); return false;">${escH(r.ticker)}</a>
+      <a href="#" class="dg-rating-tk" onclick="closeDailyDigest(); openEarnAnalysis('${jsq(r.ticker)}'); return false;">${escH(r.ticker)}</a>
       <span class="dg-rating-what">${escH(r.name || '')}${bits.length ? ' · ' + bits.join(' · ') : ''}</span>
     </div>`;
   };
@@ -4599,7 +4599,7 @@ function digestThemesHtml(list){
   const t = lang==='en';
   const lab = k => { const L = THEME_LABELS[k] || THEME_LABELS.quiet; return `<span style="color:${L.color}">${t ? L.en : L.he}</span>`; };
   return `<div class="dg-h">${t ? 'Market themes that changed state' : 'נושאים בשוק ששינו מצב'}</div>${list.map(c => `<div class="dg-rating">
-      <a href="#" class="dg-rating-tk" onclick="closeDailyDigest(); openTheme('${escH(c.key)}'); return false;">${escH(t ? c.en : c.he)}</a>
+      <a href="#" class="dg-rating-tk" onclick="closeDailyDigest(); openTheme('${jsq(c.key)}'); return false;">${escH(t ? c.en : c.he)}</a>
       <span class="dg-rating-what">${lab(c.from)} → ${lab(c.to)}</span></div>`).join('')}
     <div class="dg-session">${t ? 'By the fixed rules of the themes table (Market → Stocks and funds).' : 'לפי הכללים הקבועים של טבלת הנושאים (השוק ← מניות וקרנות).'}</div>`;
 }
@@ -4615,7 +4615,7 @@ function digestRatingsHtml(r){
     const target = c.target == null ? '' : (c.prior_target && c.prior_target !== c.target
       ? `${t ? 'target' : 'יעד'} <span dir="ltr" class="dg-nowrap">${usd(c.prior_target)} → ${usd(c.target)}</span>` : `${t ? 'target' : 'יעד'} <span dir="ltr" class="dg-nowrap">${usd(c.target)}</span>`);
     return `<div class="dg-rating">
-      <a href="#" class="dg-rating-tk" onclick="closeDailyDigest(); openEarnAnalysis('${escH(c.ticker)}'); return false;">${escH(c.ticker)}</a>
+      <a href="#" class="dg-rating-tk" onclick="closeDailyDigest(); openEarnAnalysis('${jsq(c.ticker)}'); return false;">${escH(c.ticker)}</a>
       <span class="dg-rating-what">${kind[c.action] || ''} · ${escH(c.firm)}${grade ? ` · <span dir="ltr" class="dg-nowrap">${grade}</span>` : ''}${target ? ` · ${target}` : ''}</span>
     </div>`;
   }).join('');
@@ -5677,8 +5677,8 @@ function _earnDetailHtml(it, todayStr){
     out.push(`<div class="earn-dsec"><div class="earn-dsec-t">${en ? 'Quarterly history' : 'היסטוריה רבעונית'}</div>${loadingTxt}</div>`);
   }
 
-  out.push(`<div class="earn-actions"><button type="button" class="earn-btn" onclick="openEarnAnalysis('${escH(it.ticker)}')">${en ? 'Full stock analysis' : 'לניתוח המניה המלא'}</button>`
-    + `<button type="button" class="earn-btn" onclick="closeEarnDetail('${escH(it.ticker)}|${it.report_date}')">${en ? `Close ${escH(it.ticker)}` : `סגירת ${escH(it.ticker)}`}</button></div>`);
+  out.push(`<div class="earn-actions"><button type="button" class="earn-btn" onclick="openEarnAnalysis('${jsq(it.ticker)}')">${en ? 'Full stock analysis' : 'לניתוח המניה המלא'}</button>`
+    + `<button type="button" class="earn-btn" onclick="closeEarnDetail('${jsq(it.ticker)}|${jsq(it.report_date)}')">${en ? `Close ${escH(it.ticker)}` : `סגירת ${escH(it.ticker)}`}</button></div>`);
   return out.join('');
 }
 
@@ -5785,7 +5785,7 @@ function tkDraw(box, head){
     + (_tkItems.length ? _tkItems.map((r, i) => {
         const inList = _tkMode === 'watch' && watchlistTickers.has(r[0]);
         const noName = head ? '' : _tkMode === 'watch' ? (t ? 'Add this ticker' : 'הוספת הטיקר הזה') : (t ? 'Open this ticker' : 'פתיחת הטיקר הזה');
-        return `<div class="cs-item${i === _tkSel ? ' sel' : ''}" role="option" onclick="pickTicker('${escH(r[0])}')">
+        return `<div class="cs-item${i === _tkSel ? ' sel' : ''}" role="option" onclick="pickTicker('${jsq(r[0])}')">
         <span class="cs-ticker" dir="ltr">${escH(r[0])}</span><span class="cs-trigger" dir="ltr">${escH(r[1] || noName)}</span>${inList ? `<span class="tk-inlist">${t ? '★ in list' : '★ ברשימה'}</span>` : ''}</div>`;
       }).join('')
       : `<div class="cs-empty" style="text-align:start;padding:4px;">${t ? 'Type a ticker, for example AAPL.' : 'הקלידו טיקר, למשל AAPL.'}</div>`);
@@ -6057,7 +6057,7 @@ function renderMoversOrSectorList(){
       const perClass = r.period_change_pct>=0 ? 'pct-up':'pct-down';
       const perSign = r.period_change_pct>=0 ? '+':'';
       return `
-        <div class="mover-row ${sectorSelected.has(r.ticker)?'sector-picked':''}" onclick="showTickerDrawer('${r.ticker}')">
+        <div class="mover-row ${sectorSelected.has(r.ticker)?'sector-picked':''}" onclick="showTickerDrawer('${tkClean(r.ticker)}')">
           <div class="mover-ticker">${r.ticker}</div>
           <div class="mover-trigger">${escH(r.name||'')}${sectorPeriod === '1D' ? '' : ` · ${escH(sectorPeriodLabel(sectorPeriod))}: <span class="${perClass}" dir="ltr">${perSign}${r.period_change_pct.toFixed(1)}%</span>`}</div>
           <div class="mover-pct ${dayClass}">${daySign}${r.change_pct.toFixed(1)}%</div>
@@ -6456,7 +6456,7 @@ function renderWatchlistPanel(){
     const scanText = sc && sc.patternType ? ` · <span class="new-tag">${en ? 'on the scanner' : 'בסריקה'}: ${escH(patternLabel(sc.patternType))}</span>` : '';
     const priceText = r.price!=null ? '$'+r.price : r.pending ? (en?'loading…':'טוען…') : (en?'price unavailable':'מחיר לא זמין');
     return `
-      <div class="mover-row" onclick="showTickerDrawer('${r.ticker}')">
+      <div class="mover-row" onclick="showTickerDrawer('${tkClean(r.ticker)}')">
         <div class="mover-ticker">${r.ticker}</div>
         <div class="mover-trigger">${name?name+' · ':''}${priceText}${atrText}${scanText}</div>
         <div class="mover-pct ${cls}">${has ? sign+r.change_pct.toFixed(2)+'%' : '—'}</div>
@@ -6512,7 +6512,7 @@ function openDrawer(i){
   const triggerText = lang==='en' ? (s.trigger_en||s.trigger||'') : (s.trigger||s.trigger_he||'');
   drawer.innerHTML = `
     <div class="drawer-head">
-      <h2>${s.ticker} <span class="watchlist-star ${watchlistTickers.has(s.ticker)?'active':''}" id="watchlist-star-${s.ticker}" onclick="toggleWatchlist('${s.ticker}')" title="${lang==='en'?'Add/remove from watchlist':'הוסף/הסר מרשימת המעקב'}">★</span>${idxSlot(s.ticker)}</h2>
+      <h2>${s.ticker} <span class="watchlist-star ${watchlistTickers.has(s.ticker)?'active':''}" id="watchlist-star-${s.ticker}" onclick="toggleWatchlist('${tkClean(s.ticker)}')" title="${lang==='en'?'Add/remove from watchlist':'הוסף/הסר מרשימת המעקב'}">★</span>${idxSlot(s.ticker)}</h2>
       <button class="close-btn" onclick="closeDrawer()">✕</button>
     </div>
     <div id="tv-chart" class="tv-chart-box"></div>
@@ -6541,9 +6541,9 @@ function openDrawer(i){
         <div id="stock-news-list">${lang==='en'?'Loading news...':'טוען חדשות...'}</div>
       </div>
     </div>
-    <button class="compare-btn" onclick="openCompare('${s.ticker}')">⇄ ${lang==='en'?'Compare with another stock':'השווה מול מניה אחרת'}</button>
+    <button class="compare-btn" onclick="openCompare('${tkClean(s.ticker)}')">⇄ ${lang==='en'?'Compare with another stock':'השווה מול מניה אחרת'}</button>
     <button class="compare-btn" onclick='openRiskCalc(${JSON.stringify({entry:s.entry, stop:s.support, target:(Array.isArray(s.resistance)&&s.resistance.length?s.resistance[0]:null)})})'>${lang==='en'?'Position Size Calculator':'מחשבון גודל פוזיציה'}</button>
-    <button class="compare-btn" onclick="closeDrawer(); setPage('deepdive'); document.getElementById('dd-ticker-input').value='${s.ticker}'; loadDeepDive();">${lang==='en'?'Full Stock Analysis':'ניתוח מלא למניה'}</button>
+    <button class="compare-btn" onclick="closeDrawer(); setPage('deepdive'); document.getElementById('dd-ticker-input').value='${tkClean(s.ticker)}'; loadDeepDive();">${lang==='en'?'Full Stock Analysis':'ניתוח מלא למניה'}</button>
     <button class="compare-btn" onclick='closeDrawer(); openTradeForm(${JSON.stringify({ticker:s.ticker, entry_price:s.entry||null, stop:s.support||null, target:(Array.isArray(s.resistance)&&s.resistance.length?s.resistance[0]:null), setup:s.patternType?patternLabel(s.patternType):null}).replace(/'/g,"&#39;")})'>${lang==='en'?'Log a trade':'רישום עסקה'}</button>
     <div id="compare-section"></div>
   `;
@@ -8257,7 +8257,7 @@ function renderCompareSearchList(baseTicker, query){
     html += scanMatches.slice(0, 30).map(s => {
       const triggerText = lang==='en' ? (s.trigger_en||s.trigger||'') : (s.trigger||s.trigger_he||'');
       return `
-      <div class="cs-item" onclick="selectCompareTicker('${baseTicker}','${s.ticker}')">
+      <div class="cs-item" onclick="selectCompareTicker('${baseTicker}','${tkClean(s.ticker)}')">
         <span class="cs-ticker">${s.ticker}</span>
         <span class="cs-trigger">${triggerText}</span>
         <span class="score-badge ${scoreClass(s.score)}" style="font-size:11px;padding:2px 8px;">${s.score}</span>
@@ -8283,7 +8283,7 @@ function renderCompareSearchList(baseTicker, query){
       if(named){ const lbl = document.getElementById('cs-direct-label'); if(lbl) lbl.textContent = (t?'Compare with ':'השווה מול ') + named.name; }
       const items = (data.results || []).filter(r => r.symbol && !exclude.has(r.symbol.toUpperCase()) && r.symbol.toUpperCase() !== direct);
       remoteEl.innerHTML = items.map(r => `
-        <div class="cs-item" onclick="selectCompareTicker('${baseTicker}','${_authEsc(r.symbol)}')">
+        <div class="cs-item" onclick="selectCompareTicker('${tkClean(baseTicker)}','${tkClean(r.symbol)}')">
           <span class="cs-ticker">${_authEsc(r.symbol)}</span>
           <span class="cs-trigger">${_authEsc(r.name || '')}</span>
         </div>`).join('');
@@ -8535,6 +8535,10 @@ const API_BASE = "https://swing-dashboard-3btx.onrender.com";
 // Everything that comes from outside (RSS headlines, publisher names, links, AI text) must go through
 // escH() before it is placed in innerHTML, and links through safeUrl() (blocks javascript: URLs).
 function escH(x){ return String(x==null?'':x).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// v89 (security review 10.12.2026): escH alone is NOT enough inside onclick="f('...')": the browser turns &#39; back into ' before the
+// script runs, so a name with a quote could run code. A value passed to a function in an attribute = jsq(); a ticker = tkClean().
+function jsq(x){ return escH(String(x==null?'':x).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/[\r\n\u2028\u2029]/g,' ')); }
+function tkClean(x){ return String(x==null?'':x).replace(/[^A-Za-z0-9.\-^=]/g,''); }
 function safeUrl(u){ try{ const p=new URL(String(u||''), location.href); return (p.protocol==='http:'||p.protocol==='https:') ? p.href : ''; }catch(e){ return ''; } }
 // v59 (owner 16.11.2026): an "S&P 500" / "Nasdaq-100" tag next to the ticker (stock window, stock analysis). Membership
 // only — a fact, not a recommendation. /api/index-members (server memory, no database) is asked once a day per browser.
@@ -9637,7 +9641,7 @@ function pfOpenHtml(){
     const ev = pfEarnings[t.ticker];
     const evDays = ev ? _pfDays(today, ev.date) : null;
     const evTxt = ev ? `<span class="${evDays <= 7 ? 'pf-down' : ''}">${_ddmm(ev.date)}${ev.session === 'bmo' ? (en ? ' pre' : ' לפני') : ev.session === 'amc' ? (en ? ' post' : ' אחרי') : ''}</span>` : '—';
-    const tk = escH(t.ticker);
+    const tk = tkClean(t.ticker);
     return `<tr>
       <td><span class="pf-tk" onclick="openTickerAnalysis('${tk}')">${tk}</span>${t.side === 'short' ? ` <span class="ins-tag">${en ? 'short' : 'שורט'}</span>` : ''}${t.setup ? `<div class="pf-sub">${escH(t.setup)}</div>` : ''}</td>
       <td class="mono">${Number(t.shares).toLocaleString('en-US')}</td>
@@ -9725,7 +9729,7 @@ function pfJournalHtml(){
   const setupTable = Object.keys(groups).length > 1 || !groups[en ? '(no setup)' : '(בלי סוג)'] ? `<div class="dd-section-title">${en ? 'By setup' : 'לפי סוג כניסה'}</div>
     <div style="overflow-x:auto;"><table class="bt-signals-table pf-table"><thead><tr><th>${en ? 'Setup' : 'סוג'}</th><th>${en ? 'Trades' : 'עסקאות'}</th><th>${en ? 'Win rate' : 'הצלחה'}</th><th>${en ? 'Avg' : 'ממוצע'}</th><th>${en ? 'Total' : 'סה"כ'}</th></tr></thead><tbody>${setupRows}</tbody></table></div>` : '';
   const rows = calc.map(({t, c}) => {
-    const tk = escH(t.ticker);
+    const tk = tkClean(t.ticker);
     return `<tr>
       <td class="mono">${_ddmm(t.closed_on)}</td>
       <td><span class="pf-tk" onclick="openTickerAnalysis('${tk}')">${tk}</span>${t.side === 'short' ? ` <span class="ins-tag">${en ? 'short' : 'שורט'}</span>` : ''}</td>
@@ -9937,7 +9941,7 @@ function renderFocus(){
   const picks = d.picks || [];
   const when = d.day ? new Date(d.day + 'T12:00:00').toLocaleDateString(en ? 'en-US' : 'he-IL', {day:'numeric', month:'numeric'}) : '';
   const rows = picks.length ? picks.map(p => `
-      <div class="focus-row" role="button" tabindex="0" onclick="openFocusTicker('${escH(p.ticker)}')" onkeydown="if(event.key==='Enter')openFocusTicker('${escH(p.ticker)}')">
+      <div class="focus-row" role="button" tabindex="0" onclick="openFocusTicker('${jsq(p.ticker)}')" onkeydown="if(event.key==='Enter')openFocusTicker('${jsq(p.ticker)}')">
         <span class="focus-tk">${escH(p.ticker)}</span>
         <span class="focus-why">${escH(patternLabel(p.pattern_type))} · RS ${p.rs_rating} · ${en ? 'uptrend' : 'מגמה עולה'} · ${en ? 'daily range' : 'תנודתיות'} ${Number(p.atr_pct).toFixed(1)}% · ${en ? 'no report this week' : 'אין דוח השבוע'}</span>
       </div>`).join('')
@@ -10548,7 +10552,7 @@ function _themeStudyHtml(en){
 function _themeDetail(t, d, en){
   const pct = v => v == null ? '—' : `<span class="${_pfCls(v)}">${_pfPct(v)}</span>`;
   const rows = (t.members || []).map(m => {
-    const tk = escH(m.ticker);
+    const tk = tkClean(m.ticker);
     return `<tr><td><span class="pf-tk" onclick="openTickerAnalysis('${tk}')">${tk}</span></td>
       <td class="mono">${pct(m.r1d)}</td><td class="mono">${pct(m.r1w)}</td><td class="mono">${pct(m.r1m)}</td><td class="mono">${pct(m.r3m)}</td>
       <td class="mono">${m.from_high != null ? _pfPct(m.from_high) : '—'}</td><td class="mono">${_themeRatio(m.vol_ratio)}</td></tr>`;
@@ -10704,7 +10708,7 @@ function renderDiscover(){
   const pct = v => v == null ? '—' : `<span class="${_pfCls(v)}">${_pfPct(v)}</span>`;
   const names = {};
   (d.themes || []).forEach(t => { names[t.key] = en ? t.en : t.he; });
-  const tk = t => `<span class="pf-tk" onclick="openTickerAnalysis('${escH(t)}')">${escH(t)}</span>`;
+  const tk = t => `<span class="pf-tk" onclick="openTickerAnalysis('${jsq(t)}')">${escH(t)}</span>`;
   // 1. Reddit
   const talkedAll = d.talked || [];
   const talked = discoverTalkAll ? talkedAll : talkedAll.slice(0, DISCOVER_SHOWN);
@@ -10807,7 +10811,7 @@ function themeBadgesHtml(ticker, short){
     const loud = t.label === 'hot' || t.label === 'heating' || t.label === 'cooling';
     if(short && !loud) return '';                  // scan rows: only a theme that is hot / heating / cooling
     const name = en ? t.en : t.he;
-    return `<span class="${short ? 'earn-soon-badge' : 'idx-badge'} th-tag" style="${loud ? `color:${L.color};border-color:${L.color}` : ''}" onclick="event.stopPropagation();openTheme('${escH(k)}')" title="${en ? 'Part of the theme' : 'חלק מהנושא'} ${escH(name)} — ${en ? L.en : L.he}">${escH(name)}${loud ? ` · ${en ? L.en : L.he}` : ''}</span>`;
+    return `<span class="${short ? 'earn-soon-badge' : 'idx-badge'} th-tag" style="${loud ? `color:${L.color};border-color:${L.color}` : ''}" onclick="event.stopPropagation();openTheme('${jsq(k)}')" title="${en ? 'Part of the theme' : 'חלק מהנושא'} ${escH(name)} — ${en ? L.en : L.he}">${escH(name)}${loud ? ` · ${en ? L.en : L.he}` : ''}</span>`;
   }).join('');
 }
 function openTheme(key){
@@ -10853,7 +10857,7 @@ function renderLeaders(){
   const shown = leadersShowAll ? list : list.slice(0, 15);
   const pct = v => v == null ? '—' : `<span class="${_pfCls(v)}">${_pfPct(v)}</span>`;
   const rows = shown.map((x, i) => {
-    const tk = escH(x.ticker);
+    const tk = tkClean(x.ticker);
     return `<tr>
       <td class="mono">${i + 1}</td>
       <td><span class="pf-tk" onclick="openTickerAnalysis('${tk}')">${tk}</span><div class="pf-sub" style="max-width:170px;overflow:hidden;text-overflow:ellipsis">${escH(x.name || '')}</div></td>
@@ -10902,7 +10906,7 @@ function renderCorpCalendar(){
     ? `<button class="scan-more-btn" style="margin:6px 0 0" onclick="corpShowAll.${key}=true;renderCorpCalendar()">${en ? `Show all ${list.length}` : `הצג את כל ${list.length}`}</button>` : '';
   const divList = d.dividends || [], ipoList = d.ipos || [];
   const divRows = divList.slice(0, corpShowAll.div ? 60 : CORP_ROWS).map(x => {
-    const tk = escH(x.ticker);
+    const tk = tkClean(x.ticker);
     return `<div class="hx-row" onclick="openTickerAnalysis('${tk}')"><span class="tk">${tk}</span>
       <span class="who">${escH(x.name || '')}</span>
       <span class="dt">${_ddmm(x.ex_date)}</span>
@@ -10973,7 +10977,7 @@ function renderFunds(){
   const fund = d.funds.find(f => f.cik === fundsPick);
   if(fundsPick === 'most' && (d.most_bought || []).length){
     body = d.most_bought.map(b => {
-      const tk = escH(b.ticker);
+      const tk = tkClean(b.ticker);
       return `<div class="hx-row" onclick="openTickerAnalysis('${tk}')"><span class="tk">${tk}</span>
         <span class="who" title="${escH(b.funds.join(', '))}">${escH(b.funds.join(', '))}</span>
         <span class="val">${b.funds.length} ${en ? 'funds' : 'קרנות'}</span></div>`;
@@ -10983,7 +10987,7 @@ function renderFunds(){
     const f = fund || d.funds[0];
     if(!fund) fundsPick = f.cik;
     const rows = f.holdings.map(h => {
-      const tk = h.ticker ? escH(h.ticker) : '';
+      const tk = h.ticker ? tkClean(h.ticker) : '';
       return `<tr>
         <td class="mono">${h.rank ?? '—'}</td>
         <td>${tk ? `<span class="pf-tk" onclick="openTickerAnalysis('${tk}')">${tk}</span>` : '—'}<div class="pf-sub" style="max-width:180px;overflow:hidden;text-overflow:ellipsis">${escH(h.name || '')}</div></td>
@@ -11098,7 +11102,7 @@ function renderInsiderHome(){
   el.innerHTML = head + items.map(it => {
     const first = it.owners && it.owners[0];
     const more = it.n_owners > 1 ? (en ? ` +${it.n_owners - 1} more` : ` ועוד ${it.n_owners - 1}`) : '';
-    const tk = escH(it.ticker);
+    const tk = tkClean(it.ticker);
     return `<div class="hx-row" onclick="openTickerAnalysis('${tk}')">
       <span class="tk">${tk}</span><span class="who">${escH(insiderRoleText(first))}${more}</span>
       <span class="dt">${_ddmm(it.last_filed)}</span><span class="val">${fmtCompactMoney(it.value)}</span></div>`;
