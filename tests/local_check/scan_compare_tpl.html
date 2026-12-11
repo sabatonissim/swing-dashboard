@@ -1,0 +1,84 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>compare</title></head><body><pre id="o"></pre>
+<script>
+const SIG = /*SIG*/null;
+const P = /*PRICES*/null;
+const ser = {};
+function S(t){ if(ser[t]!==undefined) return ser[t]; const rows=P[t]; if(!rows){ser[t]=null;return null;}
+  const o={d:[],o:[],h:[],l:[],c:[],i:{}}; rows.forEach((r,k)=>{o.d.push(r[0]);o.o.push(+r[1]);o.h.push(+r[2]);o.l.push(+r[3]);o.c.push(+r[4]);o.i[r[0]]=k;}); return ser[t]=o; }
+const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
+const sl=(a,i,j)=>a.slice(i,j+1);
+const spy=S('SPY');
+const rows=[]; let drop={nop:0,young:0};
+for(const s of SIG){
+  const p=S(s.ticker); if(!p||!(s.date in p.i)||!(s.date in spy.i)){drop.nop++;continue;}
+  const i=p.i[s.date], j=spy.i[s.date]; if(i<170||j<210){drop.young++;continue;}
+  const r={};
+  for(const hz of [5,10,20]) r['r'+hz]=(i+hz<p.c.length&&j+hz<spy.c.length)?((p.c[i+hz]/p.c[i])-(spy.c[j+hz]/spy.c[j]))*100:null;
+  // next-day open entry too (a scan is seen after the close)
+  r.r10o=(i+10<p.c.length&&j+10<spy.c.length)?((p.c[i+10]/p.o[i+1])-(spy.c[j+10]/spy.o[j+1]))*100:null;
+  if(r.r5==null) continue;
+  const s50=avg(sl(spy.c,j-49,j)), s50b=avg(sl(spy.c,j-59,j-10)), s200=avg(sl(spy.c,j-199,j));
+  const m150=avg(sl(p.c,i-149,i)), m150b=avg(sl(p.c,i-169,i-20));
+  let tr=0; for(let k=i-13;k<=i;k++) tr+=Math.max(p.h[k],p.c[k-1])-Math.min(p.l[k],p.c[k-1]);
+  rows.push({date:s.date,t:s.ticker,pat:s.pattern_type,rs:+s.rs_rating,...r,
+    spyDown:spy.c[j]<s50&&s50<s50b, spyBelow50:spy.c[j]<s50, spy10:(spy.c[j]/spy.c[j-10]-1)*100,
+    above150:p.c[i]>m150, rising150:m150>m150b, atr:tr/14/p.c[i]*100,
+    rs3:((p.c[i]/p.c[i-63])-(spy.c[j]/spy.c[j-63]))*100, run10:(p.c[i]/p.c[i-10]-1)*100,
+    half:s.date<='2026-11-13'?'A':'B'});
+}
+const days=[...new Set(rows.map(r=>r.date))].length;
+let out=[];
+const f=(x,d=2)=>(x>=0?'+':'')+x.toFixed(d);
+function stat(name,g){
+  let line=(name.padEnd(50))+` n=${String(g.length).padStart(4)} (${(g.length/days).toFixed(1)}/day)`;
+  for(const hz of ['r5','r10','r20','r10o']){ const x=g.filter(r=>r[hz]!=null); if(x.length){ const a=avg(x.map(r=>r[hz])); const sorted=x.map(r=>r[hz]).sort((a,b)=>a-b); const med=sorted[Math.floor((sorted.length-1)/2)];
+    line+=`  ${hz}: ${f(a)}% med ${f(med)} beat ${(x.filter(r=>r[hz]>0).length/x.length*100).toFixed(0)}% (n${x.length})`; } }
+  const A=g.filter(r=>r.half==='A'&&r.r10!=null), B=g.filter(r=>r.half==='B'&&r.r10!=null);
+  if(A.length&&B.length) line+=`  | 10d half1 ${f(avg(A.map(r=>r.r10)))} (n${A.length}) half2 ${f(avg(B.map(r=>r.r10)))} (n${B.length})`;
+  out.push(line);
+}
+function groupBy(g,k){ const m={}; for(const r of g){ const key=typeof k==='function'?k(r):r[k]; (m[key]=m[key]||[]).push(r);} return m; }
+function topPerDay(g,n,key){ return Object.values(groupBy(g,'date')).flatMap(x=>x.slice().sort((a,b)=>b[key]-a[key]).slice(0,n)); }
+const weak=['momentum_surge','macd_cross','52w_high','rsi_bounce'];
+out.push(`rows ${rows.length} of ${SIG.length}, days ${days}, dropped ${JSON.stringify(drop)}`);
+out.push('S&P clear downtrend days: '+[...new Set(rows.filter(r=>r.spyDown).map(r=>r.date))].join(' '));
+out.push('\n== by pattern'); Object.entries(groupBy(rows,'pat')).sort((a,b)=>b[1].length-a[1].length).forEach(([k,g])=>stat(k,g));
+out.push('\n== single filters');
+stat('V0 all (today)',rows);
+stat('drop weak patterns',rows.filter(r=>!weak.includes(r.pat)));
+stat('stock above own 150',rows.filter(r=>r.above150)); stat('stock below own 150',rows.filter(r=>!r.above150));
+stat('above 150 and 150 rising',rows.filter(r=>r.above150&&r.rising150));
+for(const [lo,hi] of [[90,101],[80,90],[70,80],[0,70]]) stat(`RS ${lo}-${hi-1}`,rows.filter(r=>r.rs>=lo&&r.rs<hi));
+stat('market NOT in clear downtrend',rows.filter(r=>!r.spyDown)); stat('market in clear downtrend',rows.filter(r=>r.spyDown));
+stat('ATR <3%',rows.filter(r=>r.atr<3)); stat('ATR 3-5%',rows.filter(r=>r.atr>=3&&r.atr<5)); stat('ATR 5%+',rows.filter(r=>r.atr>=5));
+stat('ran up 10%+ in last 10 days',rows.filter(r=>r.run10>=10)); stat('ran up <10%',rows.filter(r=>r.run10<10));
+out.push('\n== combinations');
+const v1=rows.filter(r=>!weak.includes(r.pat)), v2=v1.filter(r=>r.above150&&r.rising150);
+stat('V1 drop weak',v1); stat('V2 V1 + above rising 150',v2);
+stat('V3 V2, nothing in clear downtrend',v2.filter(r=>!r.spyDown));
+stat('V4 V2, downtrend: bounces only',v2.filter(r=>!r.spyDown||['ma150_support_bounce','horizontal_level_bounce'].includes(r.pat)));
+stat('V5 V2 + not ran up 10%+',v2.filter(r=>r.run10<10));
+stat('V6 V2 top 5/day by RS',topPerDay(v2,5,'rs'));
+stat('V7 V2 top 5/day by 3m vs S&P',topPerDay(v2,5,'rs3'));
+stat('V8 V5, downtrend: max 3/day by RS',(()=>{const a=v2.filter(r=>r.run10<10); return [...a.filter(r=>!r.spyDown),...topPerDay(a.filter(r=>r.spyDown),3,'rs')];})());
+out.push('\n== V2 per day: '+Object.entries(groupBy(v2,'date')).sort().map(([d,g])=>d.slice(5)+':'+g.length).join('  '));
+out.push('== V0 per day: '+Object.entries(groupBy(rows,'date')).sort().map(([d,g])=>d.slice(5)+':'+g.length).join('  '));
+out.push('\n== V2 by pattern'); Object.entries(groupBy(v2,'pat')).sort((a,b)=>b[1].length-a[1].length).forEach(([k,g])=>stat(k,g));
+out.push('\n== pattern x market'); Object.entries(groupBy(rows,r=>r.pat+' | down='+r.spyDown)).sort().forEach(([k,g])=>stat(k,g));
+// v91b (11.12.2026): the owner's rule "a falling market = few scans that work". B1/B2 = the proposal measured on 3-25.11
+// (docs/HISTORY.md 27.3קיח); "random" = picking 5 a day by chance, to see whether a ranking adds anything.
+const weakB=['momentum_surge','macd_cross','52w_high','rsi_bounce','golden_cross','descending_trendline_breakout'];
+const BOUNCE=['ma150_support_bounce','horizontal_level_bounce'];
+const b1=rows.filter(r=>!weakB.includes(r.pat)&&r.above150&&r.rising150&&r.run10<10);
+const b2=b1.filter(r=>!r.spyDown||BOUNCE.includes(r.pat));
+out.push('\n== proposal (v91b)');
+stat('B0 today',rows); stat('B1 strong patterns + above rising 150 + no 10% run',b1);
+stat('B2 B1, falling market: bounces only',b2);
+stat('B2 top 3/day: ma150 bounce first, then RS',topPerDay(b2.map(r=>({...r,k:(r.pat==='ma150_support_bounce'?1000:0)+r.rs})),3,'k'));
+stat('B2 top 5/day: ma150 bounce first, then RS',topPerDay(b2.map(r=>({...r,k:(r.pat==='ma150_support_bounce'?1000:0)+r.rs})),5,'k'));
+stat('B2 top 3/day by RS',topPerDay(b2,3,'rs'));
+{ const acc=[]; for(let k=0;k<300;k++){ const g=Object.values(groupBy(b2,'date')).flatMap(x=>x.slice().sort(()=>Math.random()-0.5).slice(0,5)).filter(r=>r.r10!=null); acc.push(avg(g.map(r=>r.r10))); }
+  acc.sort((a,b)=>a-b); out.push(`random 5/day from B2 (300 tries): 10d avg ${f(avg(acc))}, 5%-95% ${f(acc[15])} .. ${f(acc[284])}`); }
+out.push('B2 per day: '+Object.entries(groupBy(b2,'date')).sort().map(([d,g])=>d.slice(5)+':'+g.length).join('  '));
+document.getElementById('o').textContent=out.join('\n'); window.RESULT=out.join('\n'); window.ROWS=rows;
+</script></body></html>

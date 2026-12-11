@@ -5513,6 +5513,36 @@ def test_v91_summary_marks_the_story_of_a_market_moving_alert():
     assert not bn.alert_covers("", huang) and not bn.alert_covers("Anything", {})
 
 
+def test_v92_unusual_market_move(api):
+    """Owner 11.12.2026: 10.12 (S&P 500 −2.9%, Nasdaq −3.0%) should have brought an alert, whatever the reason."""
+    import breaking_news as bn
+    from datetime import datetime
+    assert bn.market_move_hit({"^GSPC": -2.05, "^IXIC": -2.6}) == "^GSPC"          # 10.12 around midday
+    assert bn.market_move_hit({"^GSPC": -1.9, "^IXIC": 3.1}) == "^IXIC"
+    assert bn.market_move_hit({"^GSPC": -2.91, "^IXIC": -3.03}) == "^GSPC"           # the furthest past its limit
+    assert bn.market_move_hit({"^GSPC": 1.99, "^IXIC": -2.99}) is None
+    assert bn.market_move_hit({}) is None and bn.market_move_hit({"^GSPC": None}) is None
+    assert bn.market_move_line({"^GSPC": -2.91, "^IXIC": -3.03}, "en") == "S&P 500 −2.9% today · Nasdaq −3.0%"
+    assert bn.market_move_line({"^GSPC": 2.1}, "he") == "S&P 500 +2.1% היום"
+    rows = [{"summary_en": "Fed hikes rates as inflation stays at 3.7%", "source_name": "Reuters", "category_tag": "Fed"},
+            {"summary_en": "Fed raises rates as inflation stays at 3.7%, Warsh says", "source_name": "CNBC", "category_tag": "Fed"},
+            {"summary_en": "Stocks slide on AI financing worries; bonds and dollar gain", "source_name": "Reuters", "category_tag": "Market"},
+            {"summary_en": "4 Reasons to Buy This Dividend Stock", "source_name": "Motley Fool", "category_tag": "Market"}]
+    picked = [r["summary_en"] for r in bn.pick_move_headlines(rows)]
+    assert len(picked) == 2 and "4 Reasons to Buy This Dividend Stock" not in picked
+    assert sum("inflation stays at 3.7%" in p for p in picked) == 1                  # one per story
+    assert bn.pick_move_headlines([]) == []
+    ny = api._EM_NY
+    assert api._market_session_now(datetime(2026, 12, 10, 11, 0, tzinfo=ny))
+    assert not api._market_session_now(datetime(2026, 12, 10, 9, 0, tzinfo=ny))      # before the open
+    assert not api._market_session_now(datetime(2026, 12, 12, 11, 0, tzinfo=ny))     # Saturday
+    assert not api._market_session_now(datetime(2026, 12, 25, 11, 0, tzinfo=ny))     # Christmas
+    assert "move" in api.breaking_health()
+    assert bn.LABEL_HE["market_move"] and bn.LABEL_EN["market_move"]
+    # the alert is kept without headlines: "(market-moving)" in the summary stays for an event's own story
+    assert not bn.alert_covers("Stocks slide on AI financing worries", {"key": "market_move", "ticker": None, "titles": []})
+
+
 def test_v91_daily_digest_marks_topics(api):
     ai = {"topics": [{"title_en": "Nvidia's CEO", "sources": [{"title_en": "Jensen Huang returns as Nvidia CEO, shares jump"}]},
                      {"title_en": "Oil", "sources": [{"title_en": "Oil prices rise on supply worries"}]}]}

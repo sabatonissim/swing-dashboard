@@ -6559,7 +6559,8 @@ BREAKING_SEC_MAX_AGE_H = 6          # an SEC filing older than this (a server th
 _BRK_LOCK = threading.Lock()
 _BRK = {"det": breaking_news.Detector(), "last_sent": {}, "sent_day": None, "sent_today": [], "checks": 0,
         "feeds": {}, "sec": {}, "sec_seen": {}, "cik": {}, "cik_day": None, "candidates": [], "skipped": [],
-        "last_check": None, "error": None}
+        "last_check": None, "error": None,
+        "move": {"checked_at": None, "moves": None, "sent_day": None, "fails": 0, "error": None}}   # v92
 _brk_move_cache: dict = {}
 
 
@@ -6739,6 +6740,101 @@ def _brk_check_sec(now) -> list:
     return out
 
 
+def _market_session_now(ny) -> bool:
+    """v92: the regular session of the US market, on a trading day (an early-close day counts until 16:05 too: the index
+    simply stops moving)."""
+    if ny.weekday() >= 5 or ny.date() in _nyse_holidays(ny.year):
+        return False
+    minutes = ny.hour * 60 + ny.minute
+    return 9 * 60 + 30 <= minutes <= 16 * 60 + 5
+
+
+def _brk_index_moves(today) -> Optional[dict]:
+    """v92: {symbol: % against the previous close} of the S&P 500 and the Nasdaq Composite, from Yahoo's daily bars (today's
+    bar exists during the session). A symbol whose last bar is not today's is left out. None = Yahoo did not answer."""
+    syms = list(breaking_news.MOVE_LIMITS)
+    try:
+        df = yf.download(syms, period="5d", interval="1d", auto_adjust=False, group_by="column", threads=False, progress=False)
+    except Exception as e:  # noqa: BLE001
+        print(f"[breaking] index prices: {type(e).__name__}: {e}")
+        return None
+    if df is None or df.empty:
+        return None
+    close = df["Close"]
+    if isinstance(close, pd.Series):
+        close = close.to_frame(syms[0])
+    out = {}
+    for s in syms:
+        if s not in close.columns:
+            continue
+        c = pd.to_numeric(close[s], errors="coerce").dropna()
+        if len(c) < 2 or c.index[-1].date() != today:
+            continue
+        out[s] = round((float(c.iloc[-1]) / float(c.iloc[-2]) - 1) * 100, 2)
+    return out
+
+
+def _brk_send_market_move(ref: str, sym: str, moves: dict) -> int:
+    """v92: the alert of an unusual market move — the indices and the latest important headlines (not "the reason")."""
+    conn = get_conn()
+    try:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        try:
+            cur.execute("""SELECT summary_en, summary_he, source_name, category_tag FROM macro_news
+                           WHERE timestamp >= NOW() - %s * INTERVAL '1 hour' ORDER BY timestamp DESC LIMIT 60""",
+                        (breaking_news.MOVE_HEADLINES_HOURS,))
+            rows = [_tidy_news_row(r) for r in cur.fetchall()]
+        except Exception as e:  # noqa: BLE001 — the move alone is still worth sending
+            conn.rollback()
+            print(f"[breaking] market move headlines: {type(e).__name__}: {e}")
+            rows = []
+        finally:
+            cur.close()
+        heads = breaking_news.pick_move_headlines(rows)
+        down = moves[sym] < 0
+
+        def payload(lang):
+            en = lang == "en"
+            title = ("Market-moving news · " if en else "חדשות שמזיזות שוק · ") + (
+                ("Unusual market drop" if down else "Unusual market rise") if en else ("ירידה חריגה בשוק" if down else "עלייה חריגה בשוק"))
+            lines = [breaking_news.market_move_line(moves, "en" if en else "he")]
+            if heads:
+                lines.append("In the news in the last 2 hours:" if en else "בחדשות בשעתיים האחרונות:")
+                for h in heads:
+                    lines.append("• " + ((h.get("summary_en") if en else (h.get("summary_he") or h.get("summary_en"))) or "")[:150])
+            return {"title": title[:120], "body": "\n".join(lines)[:480], "url": "/market", "tag": "brk"}
+
+        n = push_alerts.notify_breaking(conn, ref, payload)
+        # kept like the other alerts, without headlines: the summary marks "(market-moving)" only an event's own story
+        push_alerts.record_breaking(conn, ref, "market_move", None, [], n)
+        return n
+    finally:
+        conn.close()
+
+
+def _brk_check_market_move(now) -> None:
+    """v92: once a New York day, when an index crossed its limit (breaking_news.MOVE_LIMITS) during the session."""
+    ny = now.astimezone(_EM_NY)
+    mv = _BRK["move"]
+    if not _market_session_now(ny) or mv.get("sent_day") == ny.date().isoformat():
+        return
+    moves = _brk_index_moves(ny.date())
+    mv["checked_at"], mv["moves"] = now.isoformat()[:16], moves
+    if moves is None:
+        mv["fails"] = mv.get("fails", 0) + 1
+        return
+    mv["fails"], mv["error"] = 0, None
+    sym = breaking_news.market_move_hit(moves)
+    if not sym:
+        return
+    mv["sent_day"] = ny.date().isoformat()            # first, so a failure below never sends it twice
+    ref = f"brk:market_move:{ny.date().isoformat()}"
+    n = _brk_send_market_move(ref, sym, moves)
+    _BRK["sent_today"].append({"at": now.isoformat()[:16], "ref": ref,
+                               "text": breaking_news.market_move_line(moves, "en"), "delivered": n})
+    print(f"[breaking] {ref}: {moves} -> {n} device(s)")
+
+
 def _breaking_check():
     if not push_alerts.ready():
         return
@@ -6783,18 +6879,28 @@ def _breaking_check():
         n = _brk_send(ref, key, tk, text, outlets, shown, titles)
         _BRK["sent_today"].append({"at": now.isoformat()[:16], "ref": ref, "text": (text or "")[:160], "delivered": n})
         print(f"[breaking] {ref}: {text[:120]!r} -> {n} device(s)")
+    try:
+        _brk_check_market_move(now)                    # v92: outside the 4-a-day limit (one a day by itself)
+    except Exception as e:  # noqa: BLE001
+        _BRK["move"]["error"] = f"{type(e).__name__}: {str(e)[:160]}"
+        print(f"[breaking] market move check failed: {_BRK['move']['error']}")
 
 
 def breaking_health() -> dict:
     """live.breaking: is the loop running, did the feeds answer, what came close today and what was sent."""
     with _BRK_LOCK:
-        b = {k: _BRK[k] for k in ("last_check", "checks", "feeds", "sec", "candidates", "sent_today", "skipped", "error")}
+        b = {k: _BRK[k] for k in ("last_check", "checks", "feeds", "sec", "candidates", "sent_today", "skipped", "error", "move")}
     b = json.loads(json.dumps(b, default=str))
     dead = [n for n, fails in (b["feeds"] or {}).items() if fails >= 10]
     late = not b["last_check"] or dt.now(timezone.utc) - dt.fromisoformat(b["last_check"]) > timedelta(minutes=15)
-    b["status"] = "warn" if (late and push_alerts.ready()) or len(dead) > len(breaking_news.FEEDS) // 2 or b["error"] else "ok"
+    mv = b.get("move") or {}
+    move_dead = (mv.get("fails") or 0) >= 10                   # v92: Yahoo's index prices not answering for 30 min of session
+    b["status"] = "warn" if (late and push_alerts.ready()) or len(dead) > len(breaking_news.FEEDS) // 2 or b["error"] \
+        or move_dead or mv.get("error") else "ok"
     b["detail"] = (f"{len(b['sent_today'])} sent today, {len(b['candidates'])} candidate(s)"
-                   + (f"; feeds not answering: {', '.join(dead)}" if dead else "") + ("; no check in 15 min" if late else ""))
+                   + (f"; market move last checked {mv['checked_at']}: {mv.get('moves')}" if mv.get("checked_at") else "")
+                   + (f"; feeds not answering: {', '.join(dead)}" if dead else "") + ("; no check in 15 min" if late else "")
+                   + ("; index prices not answering" if move_dead else "") + (f"; market move error {mv['error']}" if mv.get("error") else ""))
     return b
 
 

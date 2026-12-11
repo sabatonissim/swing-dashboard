@@ -148,7 +148,8 @@ LABEL_EN = {"fed_emergency": "Emergency Fed action", "fed_chair": "Fed chair", "
             "accounting": "Accounting problem", "shutdown_default": "Government shutdown",
             "sec_ceo": "CEO change (SEC filing)", "sec_late": "Late report (SEC filing)",
             "sec_402": "Past financials not reliable (SEC filing)", "sec_103": "Bankruptcy (SEC filing)",
-            "sec_301": "Delisting (SEC filing)"}
+            "sec_301": "Delisting (SEC filing)", "market_move": "Unusual market move"}
+LABEL_HE["market_move"] = "תנועה חריגה בשוק"
 
 
 def clean_title(title: str) -> Tuple[str, str]:
@@ -357,6 +358,60 @@ def sec_ceo_change(text: str) -> Optional[str]:
         if m and not _CEO_NOT.search(sentence[max(0, m.start() - 20):m.end() + 30]):
             return sentence.strip()[:300]
     return None
+
+
+# ---------------------------------------------------------------- an unusual market move (v92)
+# v92 (owner 11.12.2026, after 10.12: S&P 500 −2.9% with no alert — the fall built up through the day from planned events,
+# the Fed's hike and CPI, and AI-funding worries, so no single surprise headline matched a RULE): an alert when the index
+# itself moves hard during the regular session, whatever the reason, once a New York day. The text = the move and the
+# latest important headlines ("in the news in the last two hours"), never "because" — we do not know the cause.
+# Thresholds against the previous close, measured on 2 years of daily bars (12.2024–12.2026, 501 days): the S&P 500 went
+# 2%+ either way during the day on 45 days (closed there on 24), the Nasdaq Composite 3%+ on 29 (2.5% = 57: too often).
+# November 2026 alone had 7 such S&P days: in a stormy month this is close to one a few days.
+MOVE_LIMITS = {"^GSPC": 2.0, "^IXIC": 3.0}
+MOVE_NAMES = {"^GSPC": ("S&P 500", "S&P 500"), "^IXIC": ("Nasdaq", 'נאסד"ק')}
+MOVE_HEADLINES = 2          # headlines in the alert
+MOVE_HEADLINES_HOURS = 2    # ... from the news saved in this many hours before the alert
+
+
+def market_move_hit(moves: dict) -> Optional[str]:
+    """moves = {symbol: % against the previous close}. The symbol that crossed its limit (the one furthest past it), or None."""
+    hits = [(abs(v) / MOVE_LIMITS[s], s) for s, v in (moves or {}).items()
+            if s in MOVE_LIMITS and v is not None and abs(v) >= MOVE_LIMITS[s]]
+    return max(hits)[1] if hits else None
+
+
+def _pct(v: float) -> str:
+    return f"{'+' if v >= 0 else '−'}{abs(v):.1f}%"
+
+
+def market_move_line(moves: dict, lang: str) -> str:
+    """"S&P 500 −2.1% today · Nasdaq −2.6%" — both indices, S&P first."""
+    he = lang != "en"
+    parts = [f"{MOVE_NAMES[s][1 if he else 0]} {_pct(moves[s])}" for s in ("^GSPC", "^IXIC") if moves.get(s) is not None]
+    if not parts:
+        return ""
+    parts[0] += " היום" if he else " today"
+    return " · ".join(parts)
+
+
+def pick_move_headlines(rows: list, n: int = MOVE_HEADLINES) -> list:
+    """rows = recent macro_news rows (newest first: summary_en, source_name, category_tag ...). The n most important for
+    the home page (news_links.home_score, at least HOME_MIN_SCORE), one per story."""
+    from news_links import home_score, story_groups, HOME_MIN_SCORE
+    rows = [r for r in rows if r.get("summary_en")]
+    if not rows:
+        return []
+    groups = story_groups([r["summary_en"] for r in rows])
+    best = []
+    for g in groups:
+        scored = [(home_score(rows[i]["summary_en"], rows[i].get("source_name") or "", rows[i].get("category_tag") or ""), -k, i)
+                  for k, i in enumerate(g)]
+        s, _k, i = max(scored)
+        if s >= HOME_MIN_SCORE:
+            best.append((s, -i, rows[i]))
+    best.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [r for _s, _i, r in best[:n]]
 
 
 # ---------------------------------------------------------------- the daily summary (v91)
