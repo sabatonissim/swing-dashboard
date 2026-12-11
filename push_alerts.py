@@ -123,6 +123,15 @@ def ensure_tables(cur):
             ref TEXT
         );
         CREATE INDEX IF NOT EXISTS push_sent_at ON push_sent (sent_at);
+        CREATE TABLE IF NOT EXISTS breaking_alerts (
+            ref TEXT PRIMARY KEY,
+            sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            key TEXT,
+            ticker TEXT,
+            titles TEXT,
+            delivered INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS breaking_alerts_at ON breaking_alerts (sent_at);
     """)
     # v80s: the owner reads what was sent in Neon, like people_per_day (a view holds no data of its own)
     cur.execute("""CREATE OR REPLACE VIEW notifications_sent AS
@@ -559,6 +568,33 @@ def notify_breaking(conn, ref: str, make_payload) -> int:
     cur.close()
     print(f"[push] market-moving news {ref}: {len(users)} user(s), {sent} delivered")
     return sent
+
+
+BREAKING_KEEP_DAYS = 200
+
+
+def record_breaking(conn, ref: str, key: str, ticker, titles: list, delivered: int) -> None:
+    """v91: one row per market-moving alert (not per person) — the daily summary marks its story "(market-moving)"
+    (breaking_news.alert_covers). At most 4 a day; in a savepoint, so a failure here never undoes the sending."""
+    cur = conn.cursor()
+    try:
+        cur.execute("SAVEPOINT brk_rec")
+        ensure_tables(cur)
+        cur.execute("""INSERT INTO breaking_alerts (ref, key, ticker, titles, delivered) VALUES (%s, %s, %s, %s, %s)
+                       ON CONFLICT (ref) DO UPDATE SET delivered = breaking_alerts.delivered + EXCLUDED.delivered""",
+                    (ref, key, ticker, json.dumps([str(t)[:240] for t in (titles or []) if t][:15]), int(delivered or 0)))
+        cur.execute("DELETE FROM breaking_alerts WHERE sent_at < NOW() - %s * INTERVAL '1 day'", (BREAKING_KEEP_DAYS,))
+        cur.execute("RELEASE SAVEPOINT brk_rec")
+        conn.commit()
+    except Exception as e:  # noqa: BLE001
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT brk_rec")
+            conn.commit()
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+        print(f"[warn] market-moving alert not recorded: {type(e).__name__}: {e}")
+    finally:
+        cur.close()
 
 
 # v80h (owner 28.11.2026: "something more interesting than how many came up in the scans; a stock from the watchlist is

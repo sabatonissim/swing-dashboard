@@ -357,3 +357,56 @@ def sec_ceo_change(text: str) -> Optional[str]:
         if m and not _CEO_NOT.search(sentence[max(0, m.start() - 20):m.end() + 30]):
             return sentence.strip()[:300]
     return None
+
+
+# ---------------------------------------------------------------- the daily summary (v91)
+# v91 (owner 10.12.2026): next to a story of the daily summary that a "market-moving news" alert was sent about, the words
+# "(market-moving)", so he can tie the summary to the alert he got. The server keeps each alert sent (push_alerts
+# `breaking_alerts`: its event key, giant company and the headlines of its group) and the summary marks a topic when one of
+# its source headlines is the same story:
+#   - the same headline (outlet suffix and case aside);
+#   - or the same event rule (`match`) and at least ALERT_SHARED_WORDS words in common with one of the alert's headlines
+#     (two war headlines of one day are not the same strike);
+#   - or the same story in other words: at least ALERT_SHARED_WORDS words and half of the smaller headline's words shared
+#     ("Nvidia says Huang returns as CEO" / "Huang returns as Nvidia CEO, company says");
+#   - an SEC alert: the company's name and a word of the filing's subject (a CEO change / a late report).
+ALERT_SHARED_WORDS = 3
+ALERT_SAME_SHARE = 0.5
+_SEC_SUBJECT = {"sec_ceo": r"\b(ceo|chief executive|steps? down|resign\w*|succeed\w*|successor|returns?|reinstat\w*)\b",
+                "sec_late": r"\b(late|delay\w*|10-?q|10-?k|filing|postpone\w*)\b",
+                "sec_402": r"\b(restate\w*|accounting|non-?reliance|financial statements)\b",
+                "sec_103": r"\b(bankrupt\w*|chapter 11)\b",
+                "sec_301": r"\b(delist\w*)\b"}
+
+
+def _norm_title(t: str) -> str:
+    return re.sub(r"\s+", " ", clean_title(t)[0]).strip().lower()
+
+
+def alert_covers(title: str, alert: dict) -> bool:
+    """alert = {"key", "ticker", "titles": [...]} as kept in breaking_alerts. True = `title` is the alert's story."""
+    from news_links import story_words
+    if not title or not alert:
+        return False
+    titles = [x for x in (alert.get("titles") or []) if x]
+    key, tk = alert.get("key") or "", alert.get("ticker") or None
+    own = _norm_title(title)
+    if any(own == _norm_title(x) for x in titles):
+        return True
+    if key.startswith("sec_"):
+        rx = _MEGA_RE.get(tk or "")
+        subj = _SEC_SUBJECT.get(key)
+        return bool(rx and subj and rx.search(title) and re.search(subj, title, re.I))
+    words = story_words(title)
+    if not words:
+        return False
+    m = match(title)
+    same_rule = bool(m) and group_key(m[0][0], m[0][2]) == group_key(key, tk)
+    for x in titles:
+        other = story_words(clean_title(x)[0])
+        shared = len(words & other)
+        if same_rule and shared >= ALERT_SHARED_WORDS:
+            return True
+        if other and shared >= ALERT_SHARED_WORDS and shared >= ALERT_SAME_SHARE * min(len(words), len(other)):
+            return True
+    return False

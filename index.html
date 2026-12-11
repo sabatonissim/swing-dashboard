@@ -954,6 +954,7 @@
   html[lang="he"] .dg-topic{flex-direction:row-reverse;}   /* v40g: Hebrew topics are numbered on the right */
   .dg-num{flex:none;width:22px;height:22px;border-radius:50%;background:var(--panel-2);border:1px solid var(--line);font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;color:var(--amber);}
   .dg-topic-title{font-weight:700;font-size:14.5px;margin-bottom:2px;}
+  .dg-moving{font-weight:600;font-size:12.5px;color:var(--text-dim);white-space:nowrap;}
   .dg-topic-text{font-size:14px;line-height:1.55;}
   .dg-topic-why{font-size:13px;line-height:1.5;color:var(--text-dim);margin-top:4px;}
   .dg-session{font-size:12px;line-height:1.6;color:var(--text-dim);margin:-8px 0 16px;}
@@ -4425,6 +4426,11 @@ function openDigestItem(i){ openMacroDrawerItem(digestItemList[i], true); }
 // (generic text repeated under every topic), "takeaways" and the per-topic chips ("Rates ↗ Rates ↗ Rates ↗") are gone.
 // Text comes from our own backend (ai_digest.py -> /api/daily-digest `ai_summary`); everything is escaped and only
 // http(s) links are rendered.
+// v91 (owner 10.12.2026): a story that a "market-moving news" alert was sent about (the server marks it: breaking_alerts) —
+// just the words in brackets, so the summary can be tied to the alert. No section, no button.
+function digestMovingMark(x){
+  return x && x.market_moving ? ` <span class="dg-moving">(${lang==='en' ? 'market-moving' : 'מזיז שוק'})</span>` : '';
+}
 function aiSummaryHtml(ai, opts){
   const t = lang==='en';
   opts = opts || {};
@@ -4437,7 +4443,7 @@ function aiSummaryHtml(ai, opts){
     return `<div class="dg-topic">
       <div class="dg-num">${i+1}</div>
       <div style="min-width:0;flex:1;">
-        <div class="dg-topic-title">${pick(tp.title_en, tp.title_he)}</div>
+        <div class="dg-topic-title">${pick(tp.title_en, tp.title_he)}${digestMovingMark(tp)}</div>
         <div class="dg-topic-text">${pick(tp.summary_en, tp.summary_he)}</div>
         ${tp.impact_en ? `<div class="dg-topic-why">${pick(tp.impact_en, tp.impact_he)}</div>` : ''}
         ${src.length ? `<details class="dg-src"><summary>${t?`Sources (${src.length})`:`מקורות (${src.length})`}</summary>${src.map(s =>
@@ -4644,7 +4650,7 @@ function renderDailyDigest(data, picked){
   const hotTopicRow = (h) => `
     <div class="digest-item digest-click" onclick="openDigestItem(${reg(h.representative)})">
       <div class="macro-tag ${h.representative.impact_level==='Critical'?'tag-critical':'tag-high'}">${escH(tagLabel(h.tag))}<span class="digest-hot-count">${h.count} ${t?(h.count===1?'story':'stories'):(h.count===1?'כתבה':'כתבות')}</span></div>
-      <div class="macro-text">${escH(t ? (h.representative.summary_en||'') : (h.representative.summary_he||''))}</div>
+      <div class="macro-text">${escH(t ? (h.representative.summary_en||'') : (h.representative.summary_he||''))}${digestMovingMark(h)}</div>
       <div class="digest-open-hint">${t?'Open →':'פתח ←'}</div>
     </div>
   `;

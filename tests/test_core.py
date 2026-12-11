@@ -5491,3 +5491,39 @@ def test_v90_breaking_switch_in_the_settings(api):
     assert "setWatchBreaking(this.checked)" in html and "watch_breaking" in html
     h = api.breaking_health()
     assert h["status"] in ("ok", "warn") and "sent_today" in h
+
+
+def test_v91_summary_marks_the_story_of_a_market_moving_alert():
+    """Owner 10.12.2026: "(market-moving)" next to the summary's story that an alert was sent about — and only that one."""
+    import breaking_news as bn
+    huang = {"key": "ceo", "ticker": "NVDA", "titles": ["Nvidia board reinstates Jensen Huang as CEO",
+                                                        "Jensen Huang returns as Nvidia CEO, shares jump"]}
+    assert bn.alert_covers("Nvidia board reinstates Jensen Huang as CEO - Reuters", huang)          # the same headline
+    assert bn.alert_covers("Jensen Huang reinstated as Nvidia CEO days after resigning", huang)      # same rule, same words
+    assert bn.alert_covers("Huang returns as Nvidia CEO, company says", huang)                      # other words, same story
+    assert not bn.alert_covers("Nvidia shares slide as chip stocks fall", huang)
+    assert not bn.alert_covers("Apple names John Ternus as CEO", huang)
+    strike = {"key": "war", "ticker": None, "titles": ["US military launches strikes against Iran, Central Command says"]}
+    assert bn.alert_covers("U.S. launches strikes against Iran's nuclear sites", strike)
+    assert not bn.alert_covers("Russia attacks Ukraine's power grid overnight", strike)            # another war story
+    assert not bn.alert_covers("Oil prices jump as Middle East tensions rise", strike)
+    sec = {"key": "sec_late", "ticker": "NVDA", "titles": ["NVDA told the SEC its 10-Q report will be late (Form NT 10-Q)"]}
+    assert bn.alert_covers("Nvidia delays filing of quarterly 10-Q report", sec)
+    assert not bn.alert_covers("Nvidia unveils new AI chip", sec)
+    assert not bn.alert_covers("", huang) and not bn.alert_covers("Anything", {})
+
+
+def test_v91_daily_digest_marks_topics(api):
+    ai = {"topics": [{"title_en": "Nvidia's CEO", "sources": [{"title_en": "Jensen Huang returns as Nvidia CEO, shares jump"}]},
+                     {"title_en": "Oil", "sources": [{"title_en": "Oil prices rise on supply worries"}]}]}
+    hot = [{"representative": {"summary_en": "Nvidia board reinstates Jensen Huang as CEO"}},
+           {"representative": {"summary_en": "Gold slips"}}]
+    alerts = [{"key": "ceo", "ticker": "NVDA", "titles": ["Nvidia board reinstates Jensen Huang as CEO"]}]
+    api._mark_market_moving(ai, hot, alerts)
+    assert ai["topics"][0].get("market_moving") and not ai["topics"][1].get("market_moving")
+    assert hot[0].get("market_moving") and not hot[1].get("market_moving")
+    api._mark_market_moving(None, None, alerts)                         # no AI summary: nothing to mark, no error
+    src = (ROOT / "push_alerts.py").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS breaking_alerts" in src and "def record_breaking" in src
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "function digestMovingMark" in html and "מזיז שוק" in html and "digestMovingMark(tp)" in html

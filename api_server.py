@@ -6636,7 +6636,7 @@ def _brk_pct(v: float) -> str:
     return f"{'+' if v >= 0 else '−'}{abs(v):.1f}%"
 
 
-def _brk_send(ref: str, key: str, ticker: Optional[str], text_en: str, outlets: list, move) -> int:
+def _brk_send(ref: str, key: str, ticker: Optional[str], text_en: str, outlets: list, move, titles: list = None) -> int:
     """Translates the headline, builds the two texts, sends once per user (push_log ref)."""
     text_he = _translate_headline_free(text_en) if text_en else ""
     lab_he, lab_en = breaking_news.LABEL_HE.get(key, key), breaking_news.LABEL_EN.get(key, key)
@@ -6655,7 +6655,11 @@ def _brk_send(ref: str, key: str, ticker: Optional[str], text_en: str, outlets: 
 
     conn = get_conn()
     try:
-        return push_alerts.notify_breaking(conn, ref, payload)
+        n = push_alerts.notify_breaking(conn, ref, payload)
+        # v91: kept once per alert, for "(market-moving)" in the daily summary (only when push is set up, like the sending)
+        if push_alerts.ready():
+            push_alerts.record_breaking(conn, ref, key, ticker, titles or [text_en], n)
+        return n
     finally:
         conn.close()
 
@@ -6729,7 +6733,7 @@ def _brk_check_sec(now) -> list:
             else:
                 text = {"sec_late": f"{tk} told the SEC its {f['form'][3:]} report will be late (Form {f['form']})"}.get(
                     ev, f"{tk}: 8-K item {', '.join(f['items'])}")
-            out.append((f"brk:sec:{acc.group(1)}", ev, tk, text, ["SEC"], None))
+            out.append((f"brk:sec:{acc.group(1)}", ev, tk, text, ["SEC"], None, [text]))
     for a in [a for a, t in seen.items() if now - t > timedelta(days=3)]:
         del seen[a]
     return out
@@ -6763,18 +6767,20 @@ def _breaking_check():
         move, shown = (None, None) if g["tier"] == "A" else _brk_reaction(g)
         ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat)
         h = breaking_news.headline_of(g)
-        cands.append({"event": gk, "send": ok, "why": why, "outlets": sorted(g["outlets"])[:6], "title": h["title"][:160],
-                      "first": g["first"].isoformat()[:16]})
+        # v91: the major outlets first (the list showed the first 6 by the alphabet: "4 major outlets" with none of them shown)
+        cands.append({"event": gk, "send": ok, "why": why, "outlets": sorted(g["outlets"], key=lambda o: (not g["outlets"][o], o))[:6],
+                      "title": h["title"][:160], "first": g["first"].isoformat()[:16]})
         if ok:
             _BRK["last_sent"][gk] = now
             to_send.append((f"brk:{gk}:{ny_day.isoformat()}", g["key"], g["ticker"], h["title"],
-                            sorted(g["outlets"], key=lambda o: not g["outlets"][o]), shown))
+                            sorted(g["outlets"], key=lambda o: not g["outlets"][o]), shown,
+                            list(dict.fromkeys(i["title"] for i in g["items"]))[:15]))
     _BRK["candidates"] = cands[-12:]
-    for ref, key, tk, text, outlets, shown in to_send:
+    for ref, key, tk, text, outlets, shown, titles in to_send:
         if len(_BRK["sent_today"]) >= breaking_news.DAILY_MAX:
             _brk_note("skipped", {"at": now.isoformat()[:16], "what": f"{ref} (daily limit {breaking_news.DAILY_MAX})"})
             continue
-        n = _brk_send(ref, key, tk, text, outlets, shown)
+        n = _brk_send(ref, key, tk, text, outlets, shown, titles)
         _BRK["sent_today"].append({"at": now.isoformat()[:16], "ref": ref, "text": (text or "")[:160], "delivered": n})
         print(f"[breaking] {ref}: {text[:120]!r} -> {n} device(s)")
 
@@ -7788,8 +7794,16 @@ def get_daily_digest(day: Optional[str] = None, top_n: int = DIGEST_TOP_N):
             conn.rollback()
             print(f"[warn] theme changes skipped: {type(e).__name__}: {e}")
             theme_changes = None
+        try:
+            alerts = _breaking_alerts_for_day(conn, start, end)     # v91
+        except Exception as e:  # noqa: BLE001 — before the first alert the table does not exist yet
+            conn.rollback()
+            if "breaking_alerts" not in str(e):
+                print(f"[warn] market-moving alerts skipped: {type(e).__name__}: {e}")
+            alerts = []
     finally:
         conn.close()
+    _mark_market_moving(ai_summary, hot_topics, alerts)
 
     return {
         "day": d.isoformat(),
@@ -7801,6 +7815,38 @@ def get_daily_digest(day: Optional[str] = None, top_n: int = DIGEST_TOP_N):
         "analyst_ratings": ratings,
         "theme_changes": theme_changes,
     }
+
+
+def _breaking_alerts_for_day(conn, start, end) -> list:
+    """v91: the market-moving alerts sent in the summary's day (breaking_alerts, at most 4 a day, ~2 KB)."""
+    cur = conn.cursor()
+    cur.execute("SELECT key, ticker, titles FROM breaking_alerts WHERE sent_at >= %s AND sent_at < %s", (start, end))
+    out = []
+    for key, tk, titles in cur.fetchall():
+        try:
+            t = json.loads(titles or "[]")
+        except ValueError:
+            t = []
+        out.append({"key": key, "ticker": tk, "titles": t if isinstance(t, list) else []})
+    cur.close()
+    return out
+
+
+def _mark_market_moving(ai_summary, hot_topics, alerts) -> None:
+    """v91 (owner 10.12.2026): `market_moving` True on a summary topic (or, without the AI summary, a most-covered story)
+    whose headlines include the story of a market-moving alert sent that day — the site writes "(market-moving)" next to
+    it. Only a mark: no section, no button (the owner's choice)."""
+    if not alerts:
+        return
+
+    def hit(title):
+        return any(breaking_news.alert_covers(title, a) for a in alerts)
+    for tp in (ai_summary or {}).get("topics") or []:
+        if any(hit(s.get("title_en") or "") for s in tp.get("sources") or [] if isinstance(s, dict)):
+            tp["market_moving"] = True
+    for h in hot_topics or []:
+        if hit((h.get("representative") or {}).get("summary_en") or ""):
+            h["market_moving"] = True
 
 
 @app.get("/api/today")
