@@ -47,6 +47,7 @@ import llm_provider
 from news_links import is_unwanted_headline, LOCAL_RE, GLOBAL_RE
 from news_links import is_advice_outlet, FOREIGN_INDEX_RE          # v51
 import news_links as _nl                                             # v78: headline_score
+from price_splits import fill_missing_close, install_close_fix       # v93: a daily bar Yahoo sends without its close
 from translation_fixes import fix_he
 
 MAX_ITEMS = 70          # stories sent to the model
@@ -133,6 +134,7 @@ def _history(symbol):
                          headers=_YAHOO_HEADERS, timeout=20)
         r.raise_for_status()
         data = r.json()
+        fill_missing_close(data["chart"]["result"][0])     # v93: the last day without its close
         bars = bars_from_chart(data)
         if len(bars) >= 2:
             try:
@@ -143,6 +145,7 @@ def _history(symbol):
     except Exception as e:  # noqa: BLE001
         print(f"[warn] {symbol}: chart answer failed ({type(e).__name__}), using yfinance")
     import yfinance as yf
+    install_close_fix()
     h = yf.Ticker(symbol).history(period="1mo", interval="1d", auto_adjust=False)
     _OHLC[symbol] = {i.date(): (float(o), float(hi), float(lo), float(c))
                      for i, o, hi, lo, c in zip(h.index, h["Open"], h["High"], h["Low"], h["Close"]) if c == c and o == o}
@@ -486,6 +489,20 @@ def _bar_of(bars, day):
     return None
 
 
+def expected_session(day, now):
+    """v93: the last session that must have prices by now: `day` itself from FIRST_BAR_BY on, or the trading day before it."""
+    et = now.astimezone(_ET)
+    trades = day.weekday() < 5 and day not in nyse_holidays(day.year)
+    return day if trades and (et.date() > day or (et.date() == day and et.time() >= FIRST_BAR_BY)) else prev_session(day)
+
+
+def kept_market(row, day):
+    """v93: no market numbers now, but an earlier update of the same day had that day's own: they are better than none."""
+    market = ((row or {}).get("payload") or {}).get("market") or {}
+    over = market.get("intraday") and day < today_local()              # prices of mid-session do not close a day
+    return market if market.get("same_day") and market.get("session_day") == day.isoformat() and not over else None
+
+
 def market_facts(conn, day, now=None):
     """The session of `day` (or the last one before it). None when there are no prices: the digest is still written.
     No session that day: `status` says why, the last session's numbers stay in the payload for the site (with its date), and
@@ -500,6 +517,11 @@ def market_facts(conn, day, now=None):
         print("[ai_digest] no market numbers: too few S&P 500 prices came back")
         return None
     session_day = anchor[-1][0]
+    # v93: 16.12.2026, the bar of Tuesday came without its close: Tuesday was called a holiday, and the summaries of Tuesday
+    # and Wednesday told Monday. An older session than the one that must be there = prices are missing, not a day off.
+    if session_day < expected_session(day, now):
+        print(f"[ai_digest] no market numbers: the last S&P 500 price is of {session_day}, expected {expected_session(day, now)}")
+        return None
     same_day = session_day == day
     indices, today, week = [], [], []
     for symbol, name_en, name_he in MARKET_SYMBOLS:
@@ -509,7 +531,7 @@ def market_facts(conn, day, now=None):
             print(f"[warn] {symbol}: {type(e).__name__}: {e}")
             continue
         bars = [b for b in full if b[0] <= session_day]
-        if len(bars) >= 2 and bars[-2][1]:
+        if len(bars) >= 2 and bars[-2][1] and bars[-1][0] == session_day:     # v93: never another day's move
             close, prev = bars[-1][1], bars[-2][1]
             indices.append({"symbol": symbol, "name_en": name_en, "name_he": name_he, "close": round(close, 2),
                             "change_pct": round((close / prev - 1) * 100, 2), "change_points": round(close - prev, 2)})
@@ -1609,7 +1631,7 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
         if not sel:
             print(f"[ai_digest] {day}: no headline left after the filters")
             return False
-        market = market_facts(conn, day)
+        market = market_facts(conn, day) or kept_market(row, day)
         # v79: the day's notable earnings (shown by the site as data; before the open the model is told them too)
         earn = notable_earnings(earnings_rows(conn, day)) if market and market.get("status") in ("pre_open", "open", "traded") else None
     if earn:

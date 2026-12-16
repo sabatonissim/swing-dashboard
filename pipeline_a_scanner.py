@@ -64,7 +64,8 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import yfinance as yf
-from price_splits import fix_unadjusted_splits     # v65: splits Yahoo has not applied yet (also api_server.py)
+from price_splits import fix_unadjusted_splits, install_close_fix     # v65: splits Yahoo has not applied yet (also api_server.py)
+install_close_fix()   # v93: a daily bar Yahoo sends without its close
 
 DB_URL = os.environ.get("SWING_DB_PATH") or os.environ.get("DATABASE_URL")
 

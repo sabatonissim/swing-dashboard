@@ -13,8 +13,12 @@ About 1 -> Yahoo already adjusted them: nothing changes (dividing again would ma
 
 Used by the scanner (pipeline_a_scanner.py) and the API server (api_server.py), so the scan and the stock page agree.
 Needs the "Stock Splits" column: Ticker.history() has it by default, yf.download only with actions=True.
+
+v93 (16.12.2026) - a daily bar without its close: see fill_missing_close() at the end. install_close_fix() makes every
+yfinance call of the process use it: call it once after `import yfinance`.
 """
 import math
+from datetime import datetime, timezone
 
 PRICE_COLUMNS = ("Open", "High", "Low", "Close", "Adj Close")
 SPLIT_COLUMN = "Stock Splits"
@@ -75,3 +79,77 @@ def fix_unadjusted_splits(df):
     except Exception as e:  # noqa: BLE001 — a failed correction must never stop a scan or a page
         print(f"[warn] split check skipped: {type(e).__name__}: {e}")
         return df
+
+# ---------------------------------------------------------------- v93: a daily bar that Yahoo sends without its close
+# 16.12.2026: from the night on, the daily bar of Tuesday 15.12 came with open, high and low and close = null, for every
+# symbol. The bar was dropped as "no price", so the last session was Monday: the daily summary told Monday's fall on
+# Wednesday, the ticker tape showed Monday's closes, and the stock page had no price. The same answer has the price in
+# its "meta" (regularMarketPrice, its time and the change in % from the close before it).
+CLOSE_RANGE_SLACK = 0.01      # a filled close must be inside the day's low-high, give or take 1%
+
+
+def _bar_fits(quote, i, price):
+    """True when `price` can be the close of bar i. The bar needs its low and high: without them it is not a session."""
+    low, high = _first_valid([(quote.get("low") or [None] * (i + 1))[i]]), _first_valid([(quote.get("high") or [None] * (i + 1))[i]])
+    return bool(low and high and low * (1 - CLOSE_RANGE_SLACK) <= price <= high * (1 + CLOSE_RANGE_SLACK))
+
+
+def fill_missing_close(result):
+    """Fills, in place, the missing close of the bar of the last market day (= the market price) and of the bar before it
+    (= that price without the day's change). `result` = chart.result[0] of Yahoo's chart answer. Returns how many closes
+    were filled. Only daily bars; a price outside the bar's own range is not used. Never raises."""
+    try:
+        meta, stamps = result.get("meta") or {}, result.get("timestamp") or []
+        if meta.get("dataGranularity") != "1d" or not stamps:
+            return 0
+        quote = result["indicators"]["quote"][0]
+        closes = quote.get("close") or []
+        price, at = _first_valid([meta.get("regularMarketPrice")]), meta.get("regularMarketTime")
+        if len(closes) != len(stamps) or None not in closes[-3:] or not price or not at:
+            return 0
+        local_day = lambda ts: datetime.fromtimestamp(ts + (meta.get("gmtoffset") or 0), tz=timezone.utc).date()
+        k = next((i for i in range(len(stamps) - 1, max(-1, len(stamps) - 4), -1) if local_day(stamps[i]) == local_day(at)), None)
+        if k is None:
+            return 0
+        values = {k: price}
+        pct = meta.get("regularMarketChangePercent")
+        if k > 0 and isinstance(pct, (int, float)) and math.isfinite(pct) and pct > -99:
+            values[k - 1] = round(price / (1 + pct / 100), 4)
+        adj = ((result["indicators"].get("adjclose") or [{}])[0] or {}).get("adjclose")
+        filled = 0
+        for i, value in values.items():
+            if closes[i] is None and _bar_fits(quote, i, value):
+                closes[i] = value
+                if adj and len(adj) == len(closes) and adj[i] is None:
+                    adj[i] = value
+                filled += 1
+        return filled
+    except Exception as e:  # noqa: BLE001 - the answer is used as it came
+        print(f"[warn] missing close check skipped: {type(e).__name__}: {e}")
+        return 0
+
+
+_FILL_LOG = {"n": 0}
+
+
+def install_close_fix():
+    """Every daily history yfinance reads goes through fill_missing_close first (Ticker.history and download both call
+    yfinance.utils.parse_quotes). True when it is in place. Safe to call more than once."""
+    try:
+        from yfinance import utils
+        original = utils.parse_quotes
+        if getattr(original, "fills_missing_close", False):
+            return True
+
+        def parse_quotes(data):
+            if fill_missing_close(data):
+                _FILL_LOG["n"] += 1
+                if _FILL_LOG["n"] == 1:          # once a process, not once a stock
+                    print(f"[info] Yahoo sent a daily bar without its close ({(data.get('meta') or {}).get('symbol')}): filled from the market price")
+            return original(data)
+        parse_quotes.fills_missing_close = True
+        utils.parse_quotes = parse_quotes
+        return True
+    except Exception as e:  # noqa: BLE001 - another yfinance version: prices stay as Yahoo sends them
+        print(f"[warn] the missing-close fix is not installed: {type(e).__name__}: {e}")
+        return False

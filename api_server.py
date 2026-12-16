@@ -78,7 +78,8 @@ import fundamentals as fundlib   # v21: SEC fundamentals build + stored copies (
 import scheduler      # starts the GitHub Actions workflows at exact ET times (see scheduler.py): providers -> processing -> uniform events (see econ_calendar.py)
 import db_meter       # v38: counts what each endpoint reads from the database (data_health.py reports it)
 import visits         # v70: the visitor log (a table in the database)
-from price_splits import fix_unadjusted_splits   # v65: splits Yahoo has not applied yet (also the scanner)
+from price_splits import fix_unadjusted_splits, install_close_fix   # v65: splits Yahoo has not applied yet (also the scanner)
+install_close_fix()   # v93: a daily bar Yahoo sends without its close (every yfinance call of the server)
 db_meter.install("server", flush_every=db_meter.SERVER_FLUSH_EVERY, prune=True)
 
 DB_URL = os.environ.get("SWING_DB_PATH") or os.environ.get("DATABASE_URL")
@@ -6749,6 +6750,14 @@ def _market_session_now(ny) -> bool:
     return 9 * 60 + 30 <= minutes <= 16 * 60 + 5
 
 
+def _brk_prev_session(day):
+    """The trading day before `day`."""
+    d = day - timedelta(days=1)
+    while d.weekday() >= 5 or d in _nyse_holidays(d.year):
+        d -= timedelta(days=1)
+    return d
+
+
 def _brk_index_moves(today) -> Optional[dict]:
     """v92: {symbol: % against the previous close} of the S&P 500 and the Nasdaq Composite, from Yahoo's daily bars (today's
     bar exists during the session). A symbol whose last bar is not today's is left out. None = Yahoo did not answer."""
@@ -6768,7 +6777,8 @@ def _brk_index_moves(today) -> Optional[dict]:
         if s not in close.columns:
             continue
         c = pd.to_numeric(close[s], errors="coerce").dropna()
-        if len(c) < 2 or c.index[-1].date() != today:
+        # v93: 16.12.2026, Yahoo sent the day before without its close: the move would be counted from two days back
+        if len(c) < 2 or c.index[-1].date() != today or c.index[-2].date() != _brk_prev_session(today):
             continue
         out[s] = round((float(c.iloc[-1]) / float(c.iloc[-2]) - 1) * 100, 2)
     return out
@@ -6820,7 +6830,7 @@ def _brk_check_market_move(now) -> None:
         return
     moves = _brk_index_moves(ny.date())
     mv["checked_at"], mv["moves"] = now.isoformat()[:16], moves
-    if moves is None:
+    if not moves:                                     # no answer, or (v93) no index with both of its closes
         mv["fails"] = mv.get("fails", 0) + 1
         return
     mv["fails"], mv["error"] = 0, None

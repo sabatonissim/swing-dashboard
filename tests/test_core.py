@@ -5557,3 +5557,97 @@ def test_v91_daily_digest_marks_topics(api):
     assert "CREATE TABLE IF NOT EXISTS breaking_alerts" in src and "def record_breaking" in src
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     assert "function digestMovingMark" in html and "מזיז שוק" in html and "digestMovingMark(tp)" in html
+
+# ---- v93 (16.12.2026): Yahoo sent Tuesday's daily bar without its close; the summaries told Monday on Wednesday ----
+def _gspc_16_12(stamps=None, closes=None):
+    """^GSPC as Yahoo answered on 16.12.2026, 12:50 Israel time."""
+    import copy
+    return copy.deepcopy({
+        "meta": {"symbol": "^GSPC", "dataGranularity": "1d", "gmtoffset": -18000, "regularMarketTime": 1797370499, "regularMarketPrice": 6893.46,
+                 "regularMarketChangePercent": -1.305},
+        "timestamp": stamps or [1796826600, 1796913000, 1796999400, 1797258600, 1797345000],
+        "indicators": {"quote": [{"close": closes or [7258.07, 7046.57, 7066.17, 6984.58, None],
+                                  "open": [7239.39, 7206.08, 7035.73, 7081.46, 7019.08], "high": [7287.51, 7266.13, 7124.74, 7126.6, 7025.14],
+                                  "low": [7157.31, 7038.67, 7029.13, 6983.69, 6893.32], "volume": [1, 1, 1, 1, 1]}],
+                       "adjclose": [{"adjclose": list(closes or [7258.07, 7046.57, 7066.17, 6984.58, None])}]}})
+
+
+def test_v93_missing_close_is_filled_from_the_market_price():
+    from price_splits import fill_missing_close
+    closes = lambda r: r["indicators"]["quote"][0]["close"]
+    r = _gspc_16_12()
+    assert fill_missing_close(r) == 1 and closes(r)[-1] == 6893.46 and r["indicators"]["adjclose"][0]["adjclose"][-1] == 6893.46
+    assert fill_missing_close(r) == 0                                   # nothing is missing any more
+    # the next day opened and the close of the day before is still missing: the price without the day's change
+    r = _gspc_16_12(closes=[7258.07, 7046.57, 7066.17, None, 6893.46])
+    assert fill_missing_close(r) == 1 and abs(closes(r)[3] - 6984.58) < 0.1
+    # never a guess: a price of another day, a price outside the day's range, an intraday chart
+    other = _gspc_16_12()
+    other["meta"]["regularMarketTime"] = 1797258600 - 86400
+    far = _gspc_16_12()
+    far["meta"]["regularMarketPrice"] = 1723.0
+    minutes = _gspc_16_12()
+    minutes["meta"]["dataGranularity"] = "15m"
+    for r in (other, far, minutes):
+        assert fill_missing_close(r) == 0 and closes(r)[-1] is None
+    assert fill_missing_close({}) == 0 and fill_missing_close({"meta": None, "timestamp": None}) == 0
+
+
+def test_v93_every_yfinance_history_is_filled():
+    utils = pytest.importorskip("yfinance.utils")
+    import price_splits
+    assert price_splits.install_close_fix() and price_splits.install_close_fix()
+    df = utils.parse_quotes(_gspc_16_12())
+    assert df["Close"].iloc[-1] == 6893.46 and len(df) == 5
+    for name in ("api_server", "pipeline_a_scanner", "market_breadth", "fundamentals", "themes", "ai_digest"):
+        assert "install_close_fix()" in (ROOT / f"{name}.py").read_text(encoding="utf-8"), name
+
+
+def test_v93_summary_never_calls_a_trading_day_a_holiday(monkeypatch):
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    import ai_digest as d
+    import data_health as dh
+    et, D = ZoneInfo("America/New_York"), _dt.date
+    monday = [(D(2026, 12, 11), 7066.17), (D(2026, 12, 14), 6984.58)]
+    tuesday = monday + [(D(2026, 12, 15), 6893.46)]
+
+    class NoTables:
+        def cursor(self): return self
+        def execute(self, *a): raise RuntimeError("no table")
+        def rollback(self): pass
+        def close(self): pass
+    night = _dt.datetime(2026, 12, 16, 0, 3, tzinfo=et)
+    morning = _dt.datetime(2026, 12, 16, 4, 4, tzinfo=et)
+    monkeypatch.setattr(d, "_history", lambda s: monday)
+    assert d.market_facts(NoTables(), D(2026, 12, 15), now=night) is None          # was: "holiday", with Monday's numbers
+    assert d.market_facts(NoTables(), D(2026, 12, 16), now=morning) is None        # was: "On Monday the S&P 500 fell 1.15%"
+    monkeypatch.setattr(d, "_history", lambda s: tuesday if s != "^SOX" else monday)
+    m = d.market_facts(NoTables(), D(2026, 12, 15), now=night)
+    assert m["same_day"] and m["status"] == "traded" and m["indices"][0]["change_pct"] == -1.3
+    assert not any(i["symbol"] == "^SOX" for i in m["indices"])                     # Monday's move is not Tuesday's
+    m = d.market_facts(NoTables(), D(2026, 12, 16), now=morning)
+    assert m["status"] == "pre_open" and m["session_day"] == "2026-12-15"
+    # the numbers of an earlier update of the same day are kept; another day's never
+    kept = {"payload": {"market": {"same_day": True, "session_day": "2026-12-15", "move": "notable"}}}
+    assert d.kept_market(kept, D(2026, 12, 15))["move"] == "notable" and d.kept_market(kept, D(2026, 12, 16)) is None and d.kept_market(None, D(2026, 12, 15)) is None
+    # the health check says it
+    bad = {"overview_en": "On Monday the S&P 500 fell 1.15%.", "why_en": "x",
+           "market": {"day": "2026-12-15", "session_day": "2026-12-14", "same_day": False, "status": "holiday", "indices": []}}
+    assert "day off" in dh.digest_problems(bad)[0]
+    late = dict(bad, market=dict(bad["market"], day="2026-12-16", status="pre_open"))
+    assert "2026-12-15 came after it" in dh.digest_problems(late)[0]
+    thanksgiving = dict(bad, market=dict(bad["market"], day="2026-11-26", session_day="2026-11-25"))
+    assert dh.digest_problems(thanksgiving) == []
+
+
+def test_v93_market_move_is_counted_from_the_day_before(api, monkeypatch):
+    import datetime as _dt
+    def frame(days):
+        cols = pd.MultiIndex.from_product([["Close"], ["^GSPC", "^IXIC"]])
+        return pd.DataFrame([[v, v * 3] for v in days.values()], index=pd.to_datetime(list(days)), columns=cols)
+    monkeypatch.setattr(api.yf, "download", lambda *a, **k: frame({"2026-12-14": 6984.58, "2026-12-16": 6840.0}), raising=False)
+    assert api._brk_index_moves(_dt.date(2026, 12, 16)) == {}                       # -2.07% over two days is not today's move
+    monkeypatch.setattr(api.yf, "download", lambda *a, **k: frame({"2026-12-15": 6893.46, "2026-12-16": 6840.0}), raising=False)
+    assert api._brk_index_moves(_dt.date(2026, 12, 16))["^GSPC"] == -0.78
+    assert api._brk_prev_session(_dt.date(2026, 11, 27)) == _dt.date(2026, 11, 25)

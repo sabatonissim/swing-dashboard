@@ -8,7 +8,7 @@ function S(t){ if(ser[t]!==undefined) return ser[t]; const rows=P[t]; if(!rows){
 const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
 const sl=(a,i,j)=>a.slice(i,j+1);
 const spy=S('SPY');
-const rows=[]; let drop={nop:0,young:0};
+const all=[]; let drop={nop:0,young:0};
 for(const s of SIG){
   const p=S(s.ticker); if(!p||!(s.date in p.i)||!(s.date in spy.i)){drop.nop++;continue;}
   const i=p.i[s.date], j=spy.i[s.date]; if(i<170||j<210){drop.young++;continue;}
@@ -20,12 +20,13 @@ for(const s of SIG){
   const s50=avg(sl(spy.c,j-49,j)), s50b=avg(sl(spy.c,j-59,j-10)), s200=avg(sl(spy.c,j-199,j));
   const m150=avg(sl(p.c,i-149,i)), m150b=avg(sl(p.c,i-169,i-20));
   let tr=0; for(let k=i-13;k<=i;k++) tr+=Math.max(p.h[k],p.c[k-1])-Math.min(p.l[k],p.c[k-1]);
-  rows.push({date:s.date,t:s.ticker,pat:s.pattern_type,rs:+s.rs_rating,...r,
+  all.push({src:s.src||'full',date:s.date,t:s.ticker,pat:s.pattern_type,rs:+s.rs_rating,...r,
     spyDown:spy.c[j]<s50&&s50<s50b, spyBelow50:spy.c[j]<s50, spy10:(spy.c[j]/spy.c[j-10]-1)*100,
     above150:p.c[i]>m150, rising150:m150>m150b, atr:tr/14/p.c[i]*100,
     rs3:((p.c[i]/p.c[i-63])-(spy.c[j]/spy.c[j-63]))*100, run10:(p.c[i]/p.c[i-10]-1)*100,
     half:s.date<='2026-11-13'?'A':'B'});
 }
+const rows=all.filter(r=>r.src==='full');      // the newest scans (src='latest') only in the last section
 const days=[...new Set(rows.map(r=>r.date))].length;
 let out=[];
 const f=(x,d=2)=>(x>=0?'+':'')+x.toFixed(d);
@@ -80,5 +81,31 @@ stat('B2 top 3/day by RS',topPerDay(b2,3,'rs'));
 { const acc=[]; for(let k=0;k<300;k++){ const g=Object.values(groupBy(b2,'date')).flatMap(x=>x.slice().sort(()=>Math.random()-0.5).slice(0,5)).filter(r=>r.r10!=null); acc.push(avg(g.map(r=>r.r10))); }
   acc.sort((a,b)=>a-b); out.push(`random 5/day from B2 (300 tries): 10d avg ${f(avg(acc))}, 5%-95% ${f(acc[15])} .. ${f(acc[284])}`); }
 out.push('B2 per day: '+Object.entries(groupBy(b2,'date')).sort().map(([d,g])=>d.slice(5)+':'+g.length).join('  '));
+// v93 (16.12.2026): the days after the rules were chosen (25.11) = the real test. The scans of one day move together, so the
+// range is made by drawing whole DAYS again, and "days" counts the days the group beat the S&P.
+const CHOSEN_UNTIL='2026-11-25';
+const pickB1=g=>g.filter(r=>!weakB.includes(r.pat)&&r.above150&&r.rising150&&r.run10<10);
+const pickB2=g=>pickB1(g).filter(r=>!r.spyDown||BOUNCE.includes(r.pat));
+const key=g=>g.map(r=>({...r,k:(r.pat==='ma150_support_bounce'?1000:0)+r.rs}));
+function dayStat(name,g,hz){
+  const x=g.filter(r=>r[hz]!=null); if(!x.length){ out.push(name.padEnd(40)+' no results yet'); return; }
+  const by=Object.values(groupBy(x,'date')), m=by.map(d=>avg(d.map(r=>r[hz]))), tries=[];
+  for(let k=0;k<2000;k++){ let s=0,n=0; for(let q=0;q<by.length;q++){ const d=by[Math.floor(Math.random()*by.length)]; for(const r of d){ s+=r[hz]; n++; } } tries.push(s/n); }
+  tries.sort((a,b)=>a-b);
+  out.push(name.padEnd(40)+` ${hz}: ${f(avg(x.map(r=>r[hz])))}%  beat ${(x.filter(r=>r[hz]>0).length/x.length*100).toFixed(0)}%  n${x.length}  days above S&P ${m.filter(v=>v>0).length}/${m.length}  90% range ${f(tries[100])} .. ${f(tries[1899])}`);
+}
+function section(title,g,hz){
+  out.push('\n== '+title+': '+Object.entries(groupBy(g,'date')).sort().map(([d,x])=>d.slice(5)+':'+x.length+(x[0].spyDown?'':' (not down)')).join('  '));
+  dayStat('today',g,hz); dayStat('B1',pickB1(g),hz); dayStat('B2',pickB2(g),hz);
+  dayStat('what B2 leaves out',g.filter(r=>!pickB2(g).includes(r)),hz);
+  dayStat('B2 top 3: ma150 bounce, then RS',topPerDay(key(pickB2(g)),3,'k'),hz); dayStat('B2 top 5: ma150 bounce, then RS',topPerDay(key(pickB2(g)),5,'k'),hz);
+  dayStat('B2 top 3 by RS',topPerDay(pickB2(g),3,'rs'),hz);
+  for(const p of BOUNCE) dayStat('  '+p,g.filter(r=>r.pat===p),hz);
+}
+const before=rows.filter(r=>r.date<=CHOSEN_UNTIL), after=rows.filter(r=>r.date>CHOSEN_UNTIL), latest=all.filter(r=>r.src==='latest');
+section('until 25.11 (the rules were chosen on these)',before,'r10');
+section('NEW days, full scans, 10 days',after,'r10'); section('NEW days, full scans, 5 days',after,'r5');
+if(latest.length) section('NEWEST days, last scan of each stock only, 5 days',latest,'r5');
+section('all the new days together, 5 days',[...after,...latest],'r5');
 document.getElementById('o').textContent=out.join('\n'); window.RESULT=out.join('\n'); window.ROWS=rows;
 </script></body></html>

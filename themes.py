@@ -159,6 +159,8 @@ def download(tickers: List[str], period: str = "1y"):
     """(close, volume) DataFrames: dates x tickers, real prices (auto_adjust=False, like the scanner).
     v82: the themes' own download takes 2 years — the timeline needs a year of days, each with 3 months + 50 days before it."""
     import yfinance as yf
+    from price_splits import install_close_fix
+    install_close_fix()                  # v93: a daily bar Yahoo sends without its close
     closes, vols = [], []
     for i in range(0, len(tickers), CHUNK):
         chunk = tickers[i:i + CHUNK]

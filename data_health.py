@@ -135,6 +135,14 @@ def digest_problems(payload: dict) -> List[str]:
     overview = payload.get("overview_en") or ""
     sp = next((i["change_pct"] for i in market.get("indices") or [] if i.get("symbol") == "^GSPC"), None)
     if market and market.get("same_day") is False:
+        # v93: 16.12.2026, Tuesday had no close at Yahoo: it was written as a holiday, and both days told Monday
+        from datetime import date as _date
+        from ai_digest import nyse_holidays, prev_session
+        day = _date.fromisoformat(market["day"]) if market.get("day") else None
+        if day and market.get("status") == "holiday" and day.weekday() < 5 and day not in nyse_holidays(day.year):
+            return [f"a trading day written as a day off, with the numbers of {market.get('session_day')}"]
+        if day and market.get("session_day") and market["session_day"] < prev_session(day).isoformat():
+            return [f"the last session told is {market['session_day']}, and {prev_session(day)} came after it"]
         # v38b: 7-9.11.2026, a weekend and a Monday morning told with Friday's +0.31% / +1.09% / -0.46%.
         # v67: a sentence that names its day or the week ("On Friday the S&P 500 fell 3.70%") is the last session told right.
         undated = " ".join(s for s in re.split(r"(?<=[.!?])\s+", overview)

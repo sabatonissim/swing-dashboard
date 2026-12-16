@@ -34,6 +34,9 @@ import pandas as pd
 import psycopg2
 import requests
 import yfinance as yf
+from price_splits import install_close_fix
+
+install_close_fix()           # v93: a daily bar Yahoo sends without its close
 
 HISTORY_DAYS = 130            # rows (re)written each run ~ 6 months
 CHUNK = 100

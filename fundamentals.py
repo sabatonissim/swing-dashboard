@@ -38,6 +38,9 @@ from typing import Callable, List, Optional
 import pandas as pd
 import requests
 import yfinance as yf
+from price_splits import install_close_fix
+
+install_close_fix()   # v93: a daily bar Yahoo sends without its close
 
 SEC_HEADERS = {"User-Agent": "SwingDesk-Dashboard admin@swingdesk.app"}   # SEC fair-use: a descriptive User-Agent
 
