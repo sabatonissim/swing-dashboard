@@ -5727,3 +5727,69 @@ def test_v94_a_momentum_surge_alone_is_not_a_scan(scanner, monkeypatch):
     assert scanner.keep_momentum(surge, None) is None and scanner.keep_momentum(None, None) is None
     monkeypatch.setattr(scanner, "LIST_MOMENTUM_SURGE", True)                  # the rule of v69 is still there if it comes back
     assert scanner.keep_momentum(surge, None) == surge and scanner.keep_momentum(surge, 4) is None and scanner.keep_momentum(surge, 5) == surge
+
+def test_v95_data_already_published_is_not_told_as_ahead():
+    """16.12.2026, the summary of 09:21: "retail sales will be published at 08:30", and it opened with Tuesday's fall."""
+    import datetime as _dt
+    import json as _json
+    from zoneinfo import ZoneInfo
+    import ai_digest as d
+    day, et = _dt.date(2026, 12, 16), ZoneInfo("America/New_York")
+    series = _json.dumps([["2026-09-01", 1000.0], ["2026-10-01", 1008.0], ["2026-11-01", 1008.0]])
+
+    class Conn:
+        def __init__(self, payload):
+            self.payload, self.q = payload, ""
+
+        def cursor(self):
+            return self
+
+        def execute(self, q, args=None):
+            self.q, self.args = q, args
+
+        def fetchall(self):
+            return [("08:30", "Retail Sales (m/m)", "", "high", None, None, "0.6%", "retail"),
+                    ("10:00", "ISM Services PMI", "", "high", None, None, None, "ism_services")]
+
+        def fetchone(self):
+            assert self.args[0] == "retail-2026-12-16" and self.args[1].startswith("series-")
+            return _dt.date(2026, 11, 1), self.payload
+
+        def close(self):
+            pass
+
+        rollback = close
+
+    at = lambda h, m: _dt.datetime(2026, 12, 16, h, m, tzinfo=et)
+    early = d.events_of_day(Conn(series), day, at(6, 0))
+    assert [e["released"] for e in early] == [False, False] and early[0]["actual"] is None
+    evs = d.events_of_day(Conn(series), day, at(9, 21))
+    assert [e["released"] for e in evs] == [True, False] and (evs[0]["actual"], evs[0]["previous"]) == ("0.0%", "0.8%")
+    unknown = d.events_of_day(Conn(_json.dumps(_json.loads(series)[:2])), day, at(9, 21))          # the series is not updated yet
+    assert unknown[0]["released"] and unknown[0]["actual"] is None
+    m = {"day": "2026-12-16", "session_day": "2026-12-15", "same_day": False, "status": "pre_open", "move": "closed", "last_move": "notable",
+         "indices": [{"symbol": "^GSPC", "name_en": "S&P 500", "name_he": "S&P 500", "close": 7000.0, "change_pct": -1.3, "change_points": -92.0}],
+         "before_open": {"futures": [{"symbol": "ES=F", "name_en": "S&P 500 futures", "name_he": "", "change_pct": 1.43}], "events": evs}}
+    text = d._market_text(m, day)
+    assert "ALREADY PUBLISHED" in text and "08:30 Retail Sales (m/m) (actual 0.0%, previous 0.8%)" in text
+    assert "still to come today (New York time): 10:00 ISM Services PMI" in text
+    assert "not in our data" in d._market_text(dict(m, before_open={"events": unknown}), day)
+    assert d.told_as_ahead("Retail sales data will be published at 08:30.", m) == "Retail Sales (m/m)"
+    assert d.told_as_ahead("Futures rose ahead of retail sales.", m)
+    assert not d.told_as_ahead("Retail sales were flat in November.", m) and not d.told_as_ahead("The ISM Services PMI is due at 10:00.", m)
+    assert not d.told_as_ahead("Retail sales were flat, and the ISM Services PMI is due at 10:00.", m)
+    assert not d.told_as_ahead("Retail sales will be released at 08:30.", dict(m, before_open={"events": early}))
+    tue, fut = "On Tuesday the S&P 500 fell 1.3%.", "S&P 500 futures rose 1.43% before the open."
+    assert d.today_first(f"{tue} {fut}", m) == f"{fut} {tue}" and d.today_first(tue, m) == f"{fut} {tue}"
+    assert d.today_first(f"{fut} {tue}", m) == f"{fut} {tue}" and d.today_first(tue, dict(m, status="traded")) == tue
+    items = [dict(id=1, title="US retail sales unexpectedly flat in November", tag="מאקרו", url="https://x.example/1", title_he="", body="")]
+    answer = lambda o: _json.dumps({"overview": o, "why": d.NO_REASON, "why_items": [], "topics": [
+        {"title": "Retail sales flat", "summary": "US retail sales were flat in November.", "impact": "", "items": [1]}]})
+    bad = f"{tue} {fut} Retail sales will be published at 08:30."
+    try:
+        d.clean_answer(answer(bad), items, m)
+        raise AssertionError("accepted")
+    except ValueError as e:
+        assert "already published" in str(e)
+    saved = d.clean_answer(answer(bad), items, m, strict=False)["overview_en"]
+    assert "08:30" not in saved and saved.startswith(fut) and tue in saved

@@ -250,13 +250,15 @@ def futures_now(day):
     return out
 
 
-def events_of_day(conn, day):
+def events_of_day(conn, day, now=None):
     """The day's US data from the calendar the server stored (econ_snapshots): the list, and this month's view if someone opened
-    it. The database picks the rows, so a few hundred bytes come back. [] when there is no recent copy."""
+    it. The database picks the rows, so a few hundred bytes come back. [] when there is no recent copy.
+    v95: `released` = its time has passed. 16.12.2026, 09:21: "retail sales will be published at 08:30" - the stored calendar is
+    built when someone opens it, so it did not have the result yet; the result is taken from the stored series."""
     cur = conn.cursor()
     try:
         cur.execute("""SELECT DISTINCT ON (e->>'id') e->>'time_et', e->>'name_en', e->>'name_he', e->>'impact', e->>'actual',
-                              e->>'forecast', e->>'previous'
+                              e->>'forecast', e->>'previous', e->>'type'
                        FROM econ_snapshots s, json_array_elements(s.payload::json->'events') e
                        WHERE s.skey IN (%s, %s) AND s.updated_at > NOW() - INTERVAL '3 days'
                          AND e->>'date_et' = %s AND e->>'impact' IN ('high', 'medium')
@@ -270,8 +272,37 @@ def events_of_day(conn, day):
     finally:
         cur.close()
     out = [{"time_et": r[0] or "", "name_en": r[1] or "", "name_he": r[2] or "", "impact": r[3], "actual": r[4],
-            "forecast": r[5], "previous": r[6]} for r in rows if r[1]]
+            "forecast": r[5], "previous": r[6], "type": r[7]} for r in rows if r[1]]
+    et = (now or datetime.now(timezone.utc)).astimezone(_ET)
+    for e in out:
+        e["released"] = bool(e["actual"]) or et.date() > day or (et.date() == day and bool(e["time_et"]) and e["time_et"] <= et.strftime("%H:%M"))
+        if e["released"] and not e["actual"]:
+            e.update(_stored_result(conn, e["type"], day))
     return sorted(out, key=lambda e: e["time_et"])
+
+
+def _stored_result(conn, etype, day):
+    """v95: {"actual", "previous"} of a release of `day` from the series econ_refresh.py stores every half hour in the morning.
+    {} when the series does not have the new number yet, or the event has no free source (ISM, UMich)."""
+    cur = conn.cursor()
+    try:
+        import econ_calendar as ec
+        spec = (ec.CATALOG.get(etype) or {}).get("fred")
+        if not spec:
+            return {}
+        cur.execute("""SELECT (SELECT period FROM econ_events WHERE event_key = %s), (SELECT payload FROM econ_snapshots WHERE skey = %s)""",
+                    (f"{etype}-{day.isoformat()}", f"series-{spec['series']}"))
+        period, payload = cur.fetchone() or (None, None)
+        if not payload:
+            return {}
+        got = ec.actual_from_rows(etype, day, period, [(date.fromisoformat(d), float(v)) for d, v in json.loads(payload)]) or {}
+        return {k: v for k, v in got.items() if v}
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        print(f"[ai_digest] no stored result for {etype} ({type(e).__name__}: {e})")
+        return {}
+    finally:
+        cur.close()
 
 
 # ------------------------------------------------------------------ v79: the day's notable earnings (data, not the AI)
@@ -603,7 +634,7 @@ def market_facts(conn, day, now=None):
             if shape:
                 market["shape"] = shape
     if market["status"] == "pre_open":    # v79: what is ahead for the session that is about to open
-        market["before_open"] = {"futures": futures_now(day), "events": events_of_day(conn, day)}
+        market["before_open"] = {"futures": futures_now(day), "events": events_of_day(conn, day, now)}
     if week:
         market["week"] = week
     if today:
@@ -678,6 +709,54 @@ def _event_line(e):
     return f"{e['time_et']} {e['name_en']}" + (f" ({', '.join(bits)})" if bits else "")
 
 
+def _is_out(e):
+    return bool(e.get("actual") or e.get("released"))
+
+
+_STILL_AHEAD = re.compile(r"\b(?:(?:will|to) be (?:released|published|reported|announced|out)|(?:is|are) (?:due|scheduled|set|expected at|coming)|"
+                          r"due (?:at|out|today|later|this)|scheduled|upcoming|await\w*|waiting for|ahead of|comes? out|later today)\b", re.I)
+
+
+def _event_named(e, text):
+    name = re.sub(r"\s*\(.*?\)|,.*$", "", e.get("name_en") or "").strip()
+    return bool(name) and bool(re.search(rf"\b{re.escape(name)}\b", text, re.I))
+
+
+def told_as_ahead(text, market):
+    """v95: the first sentence that says data already published is still to come. A sentence that also names data which really is
+    still to come is left alone."""
+    evs = ((market or {}).get("before_open") or {}).get("events") or []
+    for s in re.split(r"(?<=[.!?])\s+", text or ""):
+        if _STILL_AHEAD.search(s) and not any(_event_named(e, s) for e in evs if not _is_out(e)):
+            hit = next((e for e in evs if _is_out(e) and _event_named(e, s)), None)
+            if hit:
+                return hit["name_en"]
+    return None
+
+
+def today_first(overview, market):
+    """v95, 16.12.2026 before the open: the overview opened with Tuesday's fall, and the futures came after it. The sentences
+    about the last session go to the end; when there is nothing else, the futures are put in front."""
+    if not market or market.get("status") != "pre_open":
+        return overview
+    wd = _weekday(market["session_day"])
+    old = lambda s: bool(re.search(rf"\b{wd}\b", s) and _SESSION_MOVE.search(s)
+                         and not re.search(r"\b(?:futures|pre-?market|before the open)\b", s, re.I))
+    parts = [s for s in re.split(r"(?<=[.!?])\s+", overview or "") if s]
+    n = 0
+    while n < len(parts) and old(parts[n]):
+        n += 1
+    if not n:
+        return overview
+    if n == len(parts):
+        fut = (market.get("before_open") or {}).get("futures") or []
+        if not fut:
+            return overview
+        lead = " and ".join(f"{f['name_en']} {'rose' if f['change_pct'] > 0 else 'fell'} {abs(f['change_pct']):.2f}%" for f in fut)
+        return f"{lead} before the open. {overview}"
+    return " ".join(parts[n:] + parts[:n])
+
+
 _MOVE_WORDS = {"pre": "before the open", "post": "after the close", "live": "today so far", "closed": "at the close"}
 
 
@@ -703,7 +782,14 @@ def _before_open_lines(market, day):
         lines.append("Futures now, against their last settlement: " + ", ".join(f"{f['name_en']} {_signed(f['change_pct'])}%" for f in fut))
     evs = bo.get("events") or []
     if evs:
-        lines.append("US economic data today (New York time): " + "; ".join(_event_line(e) for e in evs))
+        out = [e for e in evs if _is_out(e)]
+        ahead = [e for e in evs if not _is_out(e)]
+        if out:          # v95
+            lines.append("US economic data ALREADY PUBLISHED this morning (New York time). Tell it as published, never as something that will "
+                         "be published: " + "; ".join(_event_line(e) + ("" if e.get("actual") else " [published, but its result is not in "
+                         "our data: give a result only if an item tells it]") for e in out))
+        if ahead:
+            lines.append("US economic data still to come today (New York time): " + "; ".join(_event_line(e) for e in ahead))
     reps = bo.get("reports") or []
     if reps:
         lines.append("Results of large companies since the last close: " + "; ".join(report_line(r) for r in reps))
@@ -1350,6 +1436,14 @@ def clean_answer(text, items, market, strict=True):
                 raise ValueError(f"the topic '{title}' says {against}. That headline may be about an earlier day. "
                                  "Tell what happened on this day, or drop the topic")
             continue
+        late = told_as_ahead(f"{title}. {summary} {impact}", market)
+        if late:
+            if strict:
+                raise ValueError(f"the topic '{title}' says that {late} is still to come, and it was already published this morning")
+            keep = lambda x: " ".join(s for s in re.split(r"(?<=[.!?])\s+", x) if not told_as_ahead(s, market)).strip()
+            summary, impact = keep(summary), keep(impact)
+            if not summary or told_as_ahead(title, market):
+                continue
         wrong = misattributed_move(f"{title}. {summary} {impact}", market, items)
         if wrong:
             if strict:
@@ -1404,6 +1498,13 @@ def clean_answer(text, items, market, strict=True):
         overview = _sentences_without_session(overview, market)
         if not overview:
             raise ValueError("the overview only told a session, on a day with no trading")
+    late = told_as_ahead(overview, market)
+    if late:
+        if strict:
+            raise ValueError(f"the overview says that {late} is still to come, and it was already published this morning. Tell it as published")
+        overview = " ".join(s for s in re.split(r"(?<=[.!?])\s+", overview) if not told_as_ahead(s, market)).strip()
+        if not overview:
+            raise ValueError("the overview only told data that was already published as if it were still to come")
     wrong = misattributed_move(overview, market, items)
     if wrong:
         if strict:
@@ -1440,6 +1541,7 @@ def clean_answer(text, items, market, strict=True):
                              f"Tell what the market did on {_weekday(market['session_day'])}, naming the day and the index with its number")
         lead = _weekend_lead(market)
         overview = (f"{overview} {lead}" if market.get("status") == "pre_open" else f"{lead} {overview}").strip()
+    overview = today_first(overview, market)
     if market and market.get("status") == "weekend":
         said = _LAST_WEEK.search(" ".join([overview] + [f"{t['title_en']} {t['summary_en']} {t['impact_en']}" for t in topics]))
         if said and strict:

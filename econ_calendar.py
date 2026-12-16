@@ -1016,7 +1016,12 @@ def fred_actual(etype, d, period, ttl=FRED_PENDING_TTL):
     spec = CATALOG[etype]["fred"]
     if not spec:
         return None
-    rows = fred_csv(spec["series"], ttl)
+    return actual_from_rows(etype, d, period, fred_csv(spec["series"], ttl))
+
+
+def actual_from_rows(etype, d, period, rows):
+    """The same from a series already at hand (v95: the daily summary reads the stored one). None = not in it yet."""
+    spec = CATALOG[etype]["fred"]
     pos = {r[0]: i for i, r in enumerate(rows)}
     if spec.get("kind") == "daily_level":          # FOMC: the new target range applies from the NEXT day
         nxt, cur = d + timedelta(days=1), d
