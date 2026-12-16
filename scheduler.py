@@ -58,6 +58,10 @@ JOBS = [
     # v34: every 30 minutes around the market's day, hourly at night and on weekends — each run keeps the database awake for
     # ~10 minutes, and at 0.25 CU the night and weekend runs alone were ~20 of the 100 free compute-hours a month
     dict(name="news",       workflow="news-aggregator.yml", kind="interval", every_min=30, window=(6 * 60, 22 * 60),  market_days_only=True, grace_min=25),
+    # v94 (owner, 16.12.2026): the daily summary just before the open and right after the close (ai_digest.update_points). Two
+    # more runs a day: at 16:10 the database is awake anyway, at 09:15 it costs ~10 minutes (~1 CU-hour a month)
+    dict(name="news_preopen", workflow="news-aggregator.yml", kind="daily",  at=(9, 15),  market_days_only=True, grace_min=8),
+    dict(name="news_close",  workflow="news-aggregator.yml", kind="daily",   at=(16, 10), market_days_only=True, grace_min=12),
     dict(name="news_quiet", workflow="news-aggregator.yml", kind="interval", every_min=60, window=None,               weekdays_only=False, grace_min=50,
          not_in_weekday_window=(6 * 60, 22 * 60)),
     # economic-calendar numbers (BLS API/FRED -> Postgres): every 30 min 08:00-10:30 ET (08:30 CPI/PPI/jobs, 10:00 JOLTS), plus once in the evening.

@@ -10,7 +10,9 @@ spacing, two thirds of them small-company earnings):
   * rank_items(): the same story from many outlets becomes one item, and items are ranked for a US-market reader.
     Only the titles of the whole day are read from the database, then the details of those chosen.
   * Every update is written from the whole day. On an extreme day the overview must open with the move and its number.
-  * The first news run after the close always updates, so a move shows up the same evening.
+  * v94 (owner, 16.12.2026): on a trading day it is written at fixed times (update_points): just before the open, every half
+    hour while the market trades, right after the close, again when the close's own numbers are in, and at 18:00 with the
+    evening's results. At night and on days off: every AI_DIGEST_MIN_HOURS (3) with new headlines.
   * When the day ends, one last update closes it ("final") and it stays in the history table, so earlier days
     can be read later (api_server.py -> /api/daily-digest?day=YYYY-MM-DD and /api/daily-digest/days).
 
@@ -70,7 +72,9 @@ EXTREME_SP500, EXTREME_NASDAQ = 2.0, 2.5
 NOTABLE_SP500, NOTABLE_NASDAQ = 1.0, 1.5
 
 _ET = ZoneInfo("America/New_York")
-AFTER_CLOSE = dtime(16, 20)   # the scan and the breadth job of the close have saved their numbers by then
+PRE_OPEN_POINT = dtime(9, 10)                # the news run of 09:15 (scheduler.py "news_preopen") writes it; on the site by ~09:22
+CLOSE_FIRST_MIN, CLOSE_FULL_MIN = 5, 20      # after the close: the first summary, and the one with the close's own breadth and movers
+EVENING_POINT = dtime(18, 0)                 # most of the evening's company results are in
 
 MARKET_SYMBOLS = [("^GSPC", "S&P 500", "S&P 500"), ("^IXIC", "Nasdaq", 'נאסד"ק'), ("^DJI", "Dow Jones", "דאו ג'ונס"),
                   ("^SOX", "Chip stocks (SOX)", "מניות השבבים (SOX)"), ("^VIX", "VIX", "VIX"),
@@ -489,6 +493,43 @@ def _bar_of(bars, day):
     return None
 
 
+def close_time(day):
+    """v94: 16:00, or 13:00 on the early closes: the day after Thanksgiving, and 3.7 / 24.12 on a Monday to Thursday. The same
+    days as nyseSpecialDays in index.html."""
+    first = date(day.year, 11, 1)
+    thanksgiving = first + timedelta(days=(3 - first.weekday()) % 7 + 21)
+    early = day == thanksgiving + timedelta(days=1) or ((day.month, day.day) in ((7, 3), (12, 24)) and day.weekday() <= 3)
+    return dtime(13, 0) if early and day not in nyse_holidays(day.year) else dtime(16, 0)
+
+
+def _plus(t, minutes):
+    m = t.hour * 60 + t.minute + minutes
+    return dtime(m // 60, m % 60)
+
+
+def update_points(day):
+    """v94: the New York times of a trading day after which the summary must have been written again (the next news run does it,
+    the runs are at :00 and :30, and at 09:15 and 16:10). [] on a day without trading."""
+    if day.weekday() >= 5 or day in nyse_holidays(day.year):
+        return []
+    close = close_time(day)
+    points, t = [PRE_OPEN_POINT], FIRST_BAR_BY
+    while t < close:
+        points.append(t)
+        t = _plus(t, 30)
+    return points + [_plus(close, CLOSE_FIRST_MIN), _plus(close, CLOSE_FULL_MIN), EVENING_POINT]
+
+
+def update_due(row, day, now=None):
+    """v94: has one of the day's update points passed since the summary was last saved? A run that failed leaves it due, so the
+    next news run tries again."""
+    et = (now or datetime.now(timezone.utc)).astimezone(_ET)
+    if et.date() != day:
+        return False
+    passed = [p for p in update_points(day) if p <= et.time()]
+    return bool(passed) and row["updated_at"].astimezone(_ET) < datetime.combine(day, passed[-1], tzinfo=_ET)
+
+
 def expected_session(day, now):
     """v93: the last session that must have prices by now: `day` itself from FIRST_BAR_BY on, or the trading day before it."""
     et = now.astimezone(_ET)
@@ -543,7 +584,7 @@ def market_facts(conn, day, now=None):
             if wk is not None:
                 week.append({"symbol": symbol, "name_en": name_en, "name_he": name_he, "change_pct": wk})
     et = now.astimezone(_ET)
-    intraday = same_day and et.date() == day and MARKET_OPEN <= et.time() < dtime(16, 0)
+    intraday = same_day and et.date() == day and MARKET_OPEN <= et.time() < close_time(day)
     market = {"day": day.isoformat(), "session_day": session_day.isoformat(), "same_day": same_day, "indices": indices, "intraday": intraday,
               "status": ("open" if intraday else "traded") if same_day else no_session_reason(day, now),
               "move": move_size(indices, same_day)}
@@ -717,6 +758,14 @@ def _market_text(market, day):
         lines.append("SHAPE OF THE DAY: A TURNAROUND DOWN. The index rose strongly during the session and then gave it back (see 'during "
                      "the session'). This is the main story of the day, more than where it ended: the overview opens with both parts, the "
                      "rise and the fade, with their numbers. Never tell it simply as an up day. 'why' gives the reasons the items give.")
+    if not market["intraday"]:                  # v94: the owner wants a real closing summary
+        lines.append("THE SESSION IS OVER. This is the closing summary, for a reader who did not follow the day: the overview tells how the "
+                     "day went and ended, the first topic is the main story of the US session, and the others are what else moved US "
+                     "stocks in it. How Asia or Europe traded is at most the last topic.")
+        reps = market.get("after_close") or []
+        if reps:
+            lines.append("Results of large companies published after the close: " + "; ".join(report_line(r) for r in reps)
+                         + ". They are not a reason for the day's move. A topic may tell them only if an item does.")
     return "\n".join(lines)
 
 
@@ -740,8 +789,16 @@ def item_score(it):
     return _nl.headline_score(it["title"], it.get("source") or "", it.get("tag") or "", it.get("outlets", 1))
 
 
-def rank_items(items, cap=MAX_ITEMS):
-    """One entry per story, the most important first. `outlets` = how many different outlets ran it."""
+# v94: the summary of 15.12.2026 (S&P 500 -1.3%) opened its topics with "Asian markets follow Wall Street lower": the night's
+# headlines about Asia, in many outlets, outranked the US session they came after.
+_ABROAD_SESSION = re.compile(r"^\W*(?:(?:mainland|most|major)\s+)?(?:asian?|asia[- ]pacific|european?|japan(?:ese)?|chin(?:a|ese)|hong kong|"
+                             r"(?:south )?korean?|indian?|uk|u\.k\.|british|german|french|australian?)\b.{0,25}?\b(?:stocks?|shares|markets?|equities|bourses)\b", re.I)
+ABROAD_MINUS = 6
+
+
+def rank_items(items, cap=MAX_ITEMS, us_session=False):
+    """One entry per story, the most important first. `outlets` = how many different outlets ran it.
+    us_session: the US market has traded on that day, so how other markets traded comes after it."""
     clusters = []
     for it in items:
         if is_unwanted_headline(it["title"]) or is_advice_outlet(it.get("source") or ""):
@@ -762,7 +819,7 @@ def rank_items(items, cap=MAX_ITEMS):
     for c in clusters:
         outlets = len({(m.get("source") or "").lower() for m in c["members"] if m.get("source")}) or 1
         best = max((dict(m, outlets=outlets) for m in c["members"]), key=lambda m: (item_score(m), m["id"]))
-        ranked.append((item_score(best), best))
+        ranked.append((item_score(best) - (ABROAD_MINUS if us_session and _ABROAD_SESSION.search(best["title"]) else 0), best))
     ranked.sort(key=lambda p: (-p[0], -p[1]["id"]))
     out, earnings = [], 0
     for score, it in ranked:
@@ -1576,20 +1633,6 @@ def _digest_models():
                 os.environ[k] = v
 
 
-def after_close_update_due(row, day, now=None):
-    """The first run after the close always updates, whatever the time since the last one."""
-    et = (now or datetime.now(timezone.utc)).astimezone(_ET)
-    if et.date() != day or et.weekday() >= 5 or et.time() < AFTER_CLOSE:
-        return False
-    return row["updated_at"].astimezone(_ET) < datetime.combine(day, AFTER_CLOSE, tzinfo=_ET)
-
-
-def after_open_update_due(row, day, now=None):
-    """v38b: a digest written before the open has no session in it; the first run after the open writes it again with one."""
-    et = (now or datetime.now(timezone.utc)).astimezone(_ET)
-    market = (row.get("payload") or {}).get("market") or {}
-    return et.date() == day and et.weekday() < 5 and et.time() >= FIRST_BAR_BY and market.get("status") == "pre_open"
-
 
 @contextmanager
 def _connected(get_conn):
@@ -1609,11 +1652,11 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
         row = _load_row(conn, day)
         if row and row["is_final"] and not force:
             return False
-        close_due = bool(row) and (after_close_update_due(row, day) or after_open_update_due(row, day))
-        if row and not force and not final and not close_due and row["age_h"] < min_hours:
+        due = bool(row) and update_due(row, day)
+        if row and not force and not final and not due and row["age_h"] < min_hours:
             print(f"[ai_digest] {day}: last update is {row['age_h']:.1f}h old (< {min_hours}h) — skipping")
             return False
-        if row and not force and not close_due:
+        if row and not force and not due:
             new = _count_new(conn, day, row["last_item_id"])
             if new < (1 if final else MIN_NEW):
                 if final:
@@ -1627,7 +1670,7 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
         if len(fetched) < MIN_ITEMS:
             print(f"[ai_digest] {day}: only {len(fetched)} headlines — too few for a digest")
             return False
-        sel = _add_details(conn, rank_items(fetched))
+        sel = _add_details(conn, rank_items(fetched, us_session=expected_session(day, datetime.now(timezone.utc)) == day))
         if not sel:
             print(f"[ai_digest] {day}: no headline left after the filters")
             return False
@@ -1638,6 +1681,8 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
         earn = add_reactions(earn, day)
         if market.get("status") == "pre_open":
             market.setdefault("before_open", {})["reports"] = earn["reacted"]
+        elif market.get("status") == "traded":
+            market["after_close"] = earn["tonight"]
     print(f"[ai_digest] {day}: {len(fetched)} headlines, sending {len(sel)} stories, market move: "
           f"{market['move'] if market else 'no numbers'}; first: {sel[0]['title'][:80]}")
 

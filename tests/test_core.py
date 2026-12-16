@@ -1745,10 +1745,9 @@ def test_digest_on_a_day_without_a_session():
     assert d.session_told("The S&P 500 fell 2% last week.", m) is None and d.session_told("Stock futures rose on Sunday.", m) is None
     assert d.session_told("The US market fell.", dict(m, same_day=True)) is None
     # written before the open -> written again once after it; and the health check sees the old mistake
-    row = {"payload": {"market": {"status": "pre_open"}}}
-    assert d.after_open_update_due(row, mon, _dt.datetime(2026, 11, 9, 10, 5, tzinfo=et))
-    assert not d.after_open_update_due(row, mon, _dt.datetime(2026, 11, 9, 9, 40, tzinfo=et))
-    assert not d.after_open_update_due({"payload": {"market": {"status": "open"}}}, mon, _dt.datetime(2026, 11, 9, 11, 0, tzinfo=et))
+    row = {"updated_at": _dt.datetime(2026, 11, 9, 9, 18, tzinfo=et)}
+    assert d.update_due(row, mon, _dt.datetime(2026, 11, 9, 10, 5, tzinfo=et))
+    assert not d.update_due(row, mon, _dt.datetime(2026, 11, 9, 9, 40, tzinfo=et))
     import data_health as dh
     told = {"overview_en": "The US market fell, with the Dow Jones dropping 0.46% while the S&P 500 rose 0.31%.", "market": m}
     assert dh.digest_problems(told) and "S&P 500 0.31%" in dh.digest_problems(told)[0]
@@ -2125,10 +2124,11 @@ def test_digest_updates_after_the_close_once():
     et = ZoneInfo("America/New_York")
     day = _dt.date(2026, 11, 5)
     at = lambda h, m: _dt.datetime(2026, 11, 5, h, m, tzinfo=et)
-    assert d.after_close_update_due({"updated_at": at(15, 0)}, day, at(16, 30))
-    assert not d.after_close_update_due({"updated_at": at(16, 31)}, day, at(17, 0))     # already done
-    assert not d.after_close_update_due({"updated_at": at(13, 0)}, day, at(15, 30))     # still open
-    assert not d.after_close_update_due({"updated_at": at(13, 0)}, _dt.date(2026, 11, 4), at(16, 30))
+    assert d.update_due({"updated_at": at(15, 33)}, day, at(16, 11))
+    assert d.update_due({"updated_at": at(16, 13)}, day, at(16, 31))        # again, with the close's own breadth and movers
+    assert not d.update_due({"updated_at": at(16, 33)}, day, at(17, 0))     # already done
+    assert d.update_due({"updated_at": at(16, 13)}, day, at(17, 1))         # the 16:30 one failed: the next run tries again
+    assert not d.update_due({"updated_at": at(13, 0)}, _dt.date(2026, 11, 4), at(16, 30))
 
 
 def test_digest_hebrew_check():
@@ -3481,11 +3481,12 @@ def test_v73_no_market_jobs_on_a_holiday(scanner):
         for j in s.JOBS:
             fired[j["name"]] = fired.get(j["name"], 0) + s._is_slot(j, now)
     for name in ("scan_open", "scan_close", "quick", "earn_am", "earn_pm", "breadth", "breadth_eod", "insider", "ai_notes",
-                 "ratings_am", "ratings_pm", "news"):
+                 "ratings_am", "ratings_pm", "news", "news_preopen", "news_close"):
         assert fired[name] == 0, name
     assert fired["news_quiet"] == 24 and fired["data_health"] == 1 and fired["backup"] == 1 and fired["econ"] == 6
     friday = {j["name"]: sum(s._is_slot(j, day + _dt.timedelta(days=1, minutes=i)) for i in range(24 * 60)) for j in s.JOBS}
     assert friday["scan_open"] == friday["scan_close"] == 1 and friday["news"] == 33 and friday["news_quiet"] == 7
+    assert friday["news_preopen"] == friday["news_close"] == 1
     assert s.next_slot(next(j for j in s.JOBS if j["name"] == "scan_open"), day.astimezone(s.UTC)).astimezone(s.ET).date() == _dt.date(2026, 11, 27)
     # every job that needs the market says so, one way or the other
     assert all(j.get("market_days_only") or "weekdays_only" in j for j in s.JOBS)
@@ -5651,3 +5652,78 @@ def test_v93_market_move_is_counted_from_the_day_before(api, monkeypatch):
     monkeypatch.setattr(api.yf, "download", lambda *a, **k: frame({"2026-12-15": 6893.46, "2026-12-16": 6840.0}), raising=False)
     assert api._brk_index_moves(_dt.date(2026, 12, 16))["^GSPC"] == -0.78
     assert api._brk_prev_session(_dt.date(2026, 11, 27)) == _dt.date(2026, 11, 25)
+
+# ------------------------------------------------------------------ v94: the summary through the trading day; no momentum-surge scans
+def test_v94_the_summary_is_written_through_the_trading_day():
+    """Every news run of a trading day, replayed: just before the open, every half hour, right after the close, 16:30 and 18:00."""
+    import datetime as _dt
+    import ai_digest as d
+    import scheduler as s
+    D = _dt.date
+
+    def written(day):
+        row, out = {"updated_at": _dt.datetime.combine(day, _dt.time(6, 3), tzinfo=s.ET)}, []
+        for i in range(7 * 60, 24 * 60):
+            now = _dt.datetime.combine(day, _dt.time(i // 60, i % 60), tzinfo=s.ET)
+            if any(s._is_slot(j, now) for j in s.JOBS if j["workflow"] == "news-aggregator.yml"):
+                late = now + _dt.timedelta(minutes=1)
+                if d.update_due(row, day, late):
+                    row = {"updated_at": late + _dt.timedelta(minutes=3)}
+                    out.append(now.strftime("%H:%M"))
+        return out
+    half_hours = [f"{h}:{m:02d}" for h in range(10, 16) for m in (0, 30)]
+    assert written(D(2026, 12, 17)) == ["09:15"] + half_hours + ["16:10", "16:30", "18:00"]
+    assert written(D(2026, 12, 24)) == ["09:15", "10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:30", "18:00"]     # closes at 13:00
+    assert written(D(2026, 12, 25)) == [] and written(D(2026, 12, 19)) == []
+    # the early closes: the same days as nyseSpecialDays in index.html
+    early = [x for x in (D(2026, 1, 1) + _dt.timedelta(days=k) for k in range(365 * 3)) if d.close_time(x) == _dt.time(13, 0)]
+    assert early == [D(2026, 11, 27), D(2026, 12, 24), D(2027, 11, 26), D(2028, 7, 3), D(2028, 11, 24)]
+
+
+def test_v94_the_site_picks_up_the_two_extra_runs(api):
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    at = lambda day, h, m: _dt.datetime(2026, 12, day, h, m, tzinfo=et).timestamp()
+    mark = api._digest_refresh_mark
+    assert mark(at(17, 9, 8)) == at(17, 9, 20) and mark(at(17, 9, 20)) == at(17, 9, 26) and mark(at(17, 9, 27)) == at(17, 9, 37)
+    assert mark(at(17, 16, 8)) == at(17, 16, 15) and mark(at(17, 16, 30)) == at(17, 16, 37)
+    assert mark(at(17, 11, 0)) == at(17, 11, 7) and mark(at(19, 9, 8)) == at(19, 9, 37)        # an ordinary hour; a Saturday
+    calls = []
+
+    @api._cached_answer(mark=lambda: api.time.time() + 100)
+    def f():
+        calls.append(1)
+        return len(calls)
+    assert f() == f() == 1
+
+
+def test_v94_the_closing_summary_is_about_the_us_session():
+    import datetime as _dt
+    import ai_digest as d
+    items = [{"id": n, "title": t, "tag": "שוק", "source": "Reuters"} for n, t in enumerate((
+        "S&P 500 tumbles as bank, energy losses blunt AI gains; Oracle rises",
+        "Asian stocks drop after Wall Street ends lower in a shaky day of trading",
+        "China-Exposed Japan Chip Gear Stocks at Risk on US Trade Curbs"), 1)]
+    assert d.rank_items(items, us_session=True)[0]["id"] == 1
+    assert len(d.rank_items(items, us_session=True)) == len(d.rank_items(items))               # moved down, never dropped
+    abroad = d._ABROAD_SESSION.search
+    assert abroad("European Stocks Slip Ahead Of The ECB Decision") and abroad("Japan's Nikkei and other stocks fall")
+    assert not abroad("US stocks fall as Asian tariffs bite") and not abroad("China halts rare-earth exports to the US")
+    over = dict(_CRASH_MARKET, after_close=[{"ticker": "MU", "name": "Micron", "eps": 4.1, "eps_estimate": 3.9, "revenue_surprise_pct": 2.0,
+                                             "move": {"state": "post", "pct": 5.5}}])
+    text = d._market_text(over, _dt.date(2026, 11, 5))
+    assert "THE SESSION IS OVER" in text and "Micron (MU): EPS 4.10" in text and "5.50" in d.allowed_numbers(over, [])
+    live = d._market_text(dict(_CRASH_MARKET, intraday=True), _dt.date(2026, 11, 5))
+    assert "THE SESSION IS OVER" not in live and "STILL OPEN" in live
+    import data_health as dh
+    p = {"market": {"day": "2026-12-17", "same_day": True}, "updates": 4}
+    assert "only 4" in dh.digest_updates_low(p) and dh.digest_updates_low(dict(p, updates=19)) is None
+    assert dh.digest_updates_low({"market": {"day": "2026-12-19", "same_day": False}, "updates": 4}) is None
+
+
+def test_v94_a_momentum_surge_alone_is_not_a_scan(scanner, monkeypatch):
+    surge = {"pct_change_5d": 9.0}
+    assert scanner.keep_momentum(surge, None) is None and scanner.keep_momentum(None, None) is None
+    monkeypatch.setattr(scanner, "LIST_MOMENTUM_SURGE", True)                  # the rule of v69 is still there if it comes back
+    assert scanner.keep_momentum(surge, None) == surge and scanner.keep_momentum(surge, 4) is None and scanner.keep_momentum(surge, 5) == surge

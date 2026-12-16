@@ -347,6 +347,17 @@ def upcoming_report_days() -> Dict[str, int]:
 # the report: not shown. Every other result is kept and the site tags it "report N days ago".
 POST_REPORT_TAG_DAYS = 5          # the site tags a result whose stock reacted to a report within this many trading days
 POST_REPORT_SURGE_DAYS = 4        # reaction day among the last 5 bars (0-4 days ago) = the 5-day surge is the report
+# v94 (owner's decision, 16.12.2026): a momentum surge alone is not a scan result. Against the S&P 500: -3.0% after 5 trading
+# days (77 scans of November-December), and 1 of 13 beat it on the days not used to choose the rule (HISTORY §27.3קכ).
+# Scanner only, like the quality gate: the stock page still names the pattern. A stock that has another pattern is listed by it.
+LIST_MOMENTUM_SURGE = False
+
+
+def keep_momentum(momentum, since_report):
+    """The momentum surge if it may be a scan result, else None."""
+    if not momentum or not LIST_MOMENTUM_SURGE or (since_report is not None and since_report <= POST_REPORT_SURGE_DAYS):
+        return None
+    return momentum
 
 
 def recent_reports() -> Dict[str, tuple]:
@@ -1834,7 +1845,7 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
             extra_info = {}
     extras_downloaded = False
     reports = recent_reports()          # v69: one query for the whole scan
-    post_report_surges: List[str] = []
+    surges_aside: List[str] = []
     results: List[ScanResult] = []
     consecutive_timeouts = 0
     all_changes: List[tuple] = []  # (ticker, change_pct, close, market_cap) for EVERY ticker fetched —
@@ -1951,9 +1962,9 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
         if rep is None and days_to_earnings is not None and -12 <= days_to_earnings < 0:
             rep = (datetime.now(timezone.utc).date() + timedelta(days=days_to_earnings), None)
         since_report = days_since_report(hist, rep[0], rep[1]) if rep else None
-        if momentum and since_report is not None and since_report <= POST_REPORT_SURGE_DAYS:
+        if momentum and not keep_momentum(momentum, since_report):
             momentum = None
-            post_report_surges.append(ticker)
+            surges_aside.append(ticker)
 
         # v25: leadership data for EVERY liquid stock (not only pattern matches) -> stock_leaders, the site's
         # "leading stocks" table. Same hist/info already fetched — no extra Yahoo calls.
@@ -2198,8 +2209,8 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     # RS >= 70 in a Stage 2 uptrend with ATR >= 3%, or RS >= 90 — went up in 50% of cases 20 trading days later,
     # average +2.1%; the rest 36%, average -2.4% (the S&P 500 over the same days: ~+0.05% per 10 days). Volume made
     # no difference, so it is not part of it.
-    if post_report_surges:
-        print(f"[info] momentum surge set aside — the 5-day move is an earnings reaction: {', '.join(post_report_surges)}")
+    if surges_aside:
+        print(f"[info] momentum surge set aside (not a scan result by itself, v94): {', '.join(surges_aside)}")
     before = len(results)
     results = [r for r in results if passes_quality_gate(r)]
     mega = [r.ticker for r in results if not passes_quality_gate(r, mega=False)]

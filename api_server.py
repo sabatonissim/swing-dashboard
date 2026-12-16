@@ -356,8 +356,28 @@ def _next_refresh_mark(now: Optional[float] = None) -> float:
     return ((now - offset) // 1800 + 1) * 1800 + offset
 
 
-def _cached_answer(ttl_sec: Optional[int] = None, max_keys: int = 64):
-    """Keeps an endpoint's answer per set of parameters: ttl_sec seconds, or (None) until the next refresh mark. Only one
+# v94: the daily summary is written by two more runs on a trading day, at 09:15 (just before the open) and 16:10 ET (right
+# after the close). Their answer is picked up a few minutes later, with a second look in case the AI was slow. The
+# database is awake then: the run itself has just used it.
+_DIGEST_MARKS_ET = ((9, 20), (9, 26), (16, 15), (16, 22))
+
+
+def _digest_refresh_mark(now: Optional[float] = None) -> float:
+    """The next refresh mark of the daily summary: hh:07 / hh:37, or one of _DIGEST_MARKS_ET on a weekday if it is sooner."""
+    now = time.time() if now is None else now
+    best = _next_refresh_mark(now)
+    et = dt.fromtimestamp(now, ZoneInfo("America/New_York"))
+    if et.weekday() < 5:
+        for h, m in _DIGEST_MARKS_ET:
+            t = et.replace(hour=h, minute=m, second=0, microsecond=0).timestamp()
+            if now < t < best:
+                best = t
+    return best
+
+
+def _cached_answer(ttl_sec: Optional[int] = None, max_keys: int = 64, mark=None):
+    """Keeps an endpoint's answer per set of parameters: ttl_sec seconds, or (None) until the next refresh mark (`mark`: a
+    function that gives it, instead of hh:07 / hh:37). Only one
     computation per key at a time — the others wait for it. When it fails (database asleep or over quota, Yahoo down) the
     last good answer is served, however old it is."""
     def deco(fn):
@@ -390,7 +410,7 @@ def _cached_answer(ttl_sec: Optional[int] = None, max_keys: int = 64):
                         return stale[1]
                     if len(store) >= max_keys:
                         store.clear()
-                    store[key] = (time.time() + ttl_sec if ttl_sec else _next_refresh_mark(), value)
+                    store[key] = (time.time() + ttl_sec if ttl_sec else (mark or _next_refresh_mark)(), value)
                     return value
             finally:
                 with guard:
@@ -7834,7 +7854,7 @@ def get_daily_digest_endpoint(day: Optional[str] = Query(default=None, pattern=r
     return get_daily_digest(day)
 
 
-@_cached_answer(max_keys=70)
+@_cached_answer(max_keys=70, mark=_digest_refresh_mark)
 def get_daily_digest(day: Optional[str] = None, top_n: int = DIGEST_TOP_N):
     """Digest of ONE calendar day (DIGEST_TZ, default US Eastern). No `day` -> today, or yesterday while today is
     still thin. Response: rule-based sections (critical + most-covered topics) + the AI running summary."""
@@ -7966,7 +7986,7 @@ def _mark_market_moving(ai_summary, hot_topics, alerts) -> None:
 
 
 @app.get("/api/today")
-@_cached_answer(ttl_sec=300)
+@_cached_answer(ttl_sec=60)         # v94: was 300; it only reads the answer kept above, and the summary changes every half hour
 def get_today_line():
     """v43: the two or three sentences on top of the home page ("the market today") — the overview of the daily digest,
     ~1 KB. Taken from the answer /api/daily-digest already keeps in memory, so it adds no database call of its own.

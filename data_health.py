@@ -489,6 +489,17 @@ def check_ratings(cur, now: datetime) -> List[dict]:
                   f"{day}: {r['ratings']} rating changes, {r['all_changes'] - r['ratings']} target changes{run}", r["all_changes"])]
 
 
+DIGEST_MIN_UPDATES = 10       # v94: a trading day has ~20 (ai_digest.update_points), a day with an early close ~14
+
+
+def digest_updates_low(payload: dict) -> Optional[str]:
+    """v94: a trading day whose summary was rarely written again = the AI refused most of the day, or the runs did not come."""
+    market, n = payload.get("market") or {}, payload.get("updates")
+    if not market.get("same_day") or not isinstance(n, int) or (market.get("day") or "") < "2026-12-17" or n >= DIGEST_MIN_UPDATES:
+        return None
+    return f"the summary was written only {n} time(s) that day (expected ~20)"
+
+
 def check_digest(cur) -> List[dict]:
     """The last closed summary. ~10 KB, once a day."""
     cur.execute("SELECT day, payload FROM ai_daily_digests WHERE is_final ORDER BY day DESC LIMIT 1")
@@ -499,6 +510,9 @@ def check_digest(cur) -> List[dict]:
     odd = digest_problems(p)
     if not p.get("market"):                # v37c: the market prices did not come back, or the old code is still running
         odd.append("the summary was written without market numbers")
+    few = digest_updates_low(p)
+    if few:
+        odd.append(few)
     move = (p.get("market") or {}).get("move") or "no numbers saved"
     return [_line("digest.main_story", "warn" if odd else "ok", f"{r['day']}: {'; '.join(odd) or 'market move: ' + move}", len(odd))]
 

@@ -678,7 +678,7 @@ module.exports = [
 </ul>
 <p>Both conditions are measured from daily closing data. ${QUALITY_EN}</p>
 <h2>Why it is low on the list</h2>
-<p>The scan does not point at a level, so there is no specific price at which it would be proven wrong. It is also listed only when no pattern with a higher priority appears on the same day. A surge that later pauses in a narrow range can turn into a <a href="/learn/bull-flag">bull flag</a>, which does have a defined level.</p>
+<p>Since December 16, 2026 the scanner no longer lists a stock because of a momentum surge alone: in the scans of November and December 2026, these stocks did worse on average than the S&amp;P 500 over the following days. The stock page still names the pattern when it appears. The scan also does not point at a level, so there is no specific price at which it would be proven wrong. A surge that later pauses in a narrow range can turn into a <a href="/learn/bull-flag">bull flag</a>, which does have a defined level.</p>
 <h2>What it does not tell you</h2>
 <p>After a sharp rise a stock has moved far from its recent average price, so even an ordinary pullback can be large. The rule does not check why the stock rose. Reading the headline and the date of the next earnings report on the stock page is a common next step. A surge caused by a takeover offer, for example, behaves very differently from one that comes from steady demand.</p>`,
     },
@@ -696,7 +696,7 @@ module.exports = [
 </ul>
 <p>שני התנאים נמדדים מנתוני סוף יום. ${QUALITY_HE}</p>
 <h2>למה הוא נמוך ברשימה</h2>
-<p>הסריקה לא מצביעה על רמה, ולכן אין מחיר מסוים שבו היא תתברר כשגויה. היא גם מוצגת רק כשאין באותו יום תבנית בעדיפות גבוהה יותר. זינוק שנעצר אחר כך בטווח צר יכול להפוך ל<a href="/he/learn/bull-flag">דגל שורי</a>, שלו יש רמה מוגדרת.</p>
+<p>מאז 16.12.2026 הסורק כבר לא מציג מניה רק בגלל זינוק מומנטום: בסריקות של נובמבר ודצמבר 2026 המניות האלה הניבו בממוצע פחות ממדד S&amp;P 500 בימים שאחרי הסריקה. עמוד המניה עדיין מציין את התבנית כשהיא מופיעה. בנוסף, הסריקה לא מצביעה על רמה, ולכן אין מחיר מסוים שבו היא תתברר כשגויה. זינוק שנעצר אחר כך בטווח צר יכול להפוך ל<a href="/he/learn/bull-flag">דגל שורי</a>, שלו יש רמה מוגדרת.</p>
 <h2>מה הוא לא אומר</h2>
 <p>אחרי עלייה חדה המניה התרחקה מאוד מהמחיר הממוצע האחרון שלה, ולכן גם תיקון רגיל יכול להיות גדול. הכלל לא בודק למה המניה עלתה. קריאת הכותרת ומועד הדוח הבא בעמוד המניה הם צעד מקובל בהמשך. זינוק שנובע למשל מהצעת רכישה מתנהג אחרת לגמרי מזה שנובע מביקוש רציף.</p>`,
     },
