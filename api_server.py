@@ -2264,8 +2264,10 @@ def search_macro_news(q: str = "", days: int = NEWS_SEARCH_DAYS, limit: int = NE
 
 @app.get("/api/ping")
 def ping():
-    """Cheapest possible answer — no database. Used by the server's own keep-alive."""
-    return {"ok": True}
+    """Cheapest possible answer — no database. Used by the server's own keep-alive.
+    v97: `version` = the commit Render is running (RENDER_GIT_COMMIT, set by Render itself). deploy-check.yml compares it with
+    the commit that was just uploaded, so a deploy that failed quietly (16.12: "Timed Out") turns into a red run and an e-mail."""
+    return {"ok": True, "version": os.environ.get("RENDER_GIT_COMMIT") or None}
 
 
 @app.get("/api/scheduler/status")

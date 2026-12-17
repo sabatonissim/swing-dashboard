@@ -9,5 +9,7 @@ module.exports = (req, res) => {
   const choice = /[?&]choice=(yes|no)(?:&|$)/.exec(String(req.url || ''));
   if (choice) res.setHeader('Set-Cookie', 'swing_consent=' + choice[1] + '; Path=/; Max-Age=31536000; SameSite=Lax; Secure');
   res.statusCode = 200;
-  res.end(JSON.stringify({ country }));
+  // v97: the commit this deployment was built from (a Vercel system variable), for deploy-check.yml. Public anyway: the repo is public.
+  const version = process.env.VERCEL_GIT_COMMIT_SHA || null;
+  res.end(JSON.stringify({ country, version }));
 };

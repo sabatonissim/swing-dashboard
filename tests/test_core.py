@@ -52,6 +52,63 @@ def test_api_server_imports(api):
     assert api.app is not None
 
 
+def test_ping_reports_the_running_version(api, monkeypatch):
+    """v97: deploy-check.yml compares /api/ping's version with the commit just uploaded."""
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abc123")
+    assert api.ping() == {"ok": True, "version": "abc123"}
+    monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
+    assert api.ping()["version"] is None
+
+
+# ------------------------------------------------------------------ 2b. no secrets in the public repo (v97)
+import re as _re
+
+_SECRET_PATTERNS = [
+    ("a database address with a password", _re.compile(r"postgres(?:ql)?://([^\s'\"`<>/:@]+):([^\s'\"`<>@]+)@([^\s'\"`<>/:]+)")),
+    ("an NVIDIA (AI) key", _re.compile(r"nvapi-[A-Za-z0-9_\-]{20,}")),
+    ("a GitHub token", _re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}")),
+    ("a private key", _re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("an OpenAI/Anthropic-style key", _re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_\-]{30,}")),
+    ("a secret written into the code", _re.compile(
+        r"(?:JWT_SECRET|VAPID_PRIVATE_KEY|ADMIN_TOKEN|LLM_API_KEY|GITHUB_DISPATCH_TOKEN|BACKUP_KEY|DATABASE_URL|"
+        r"FRED_API_KEY|BLS_API_KEY|GOOGLE_CLIENT_SECRET)[\"']?\s*[:=]\s*[\"'][^\"'\s]{16,}[\"']")),
+]
+_FAKE_DB = {"test", "password", "pass", "pw", "secret", "xxx", "***", "user", "PASSWORD"}
+_TEXT_SUFFIXES = {".py", ".js", ".html", ".yml", ".yaml", ".md", ".json", ".txt", ".ps1", ".sql", ".toml", ".cfg",
+                  ".ini", ".env", ".csv", ".xml", ".css", ".sh"}
+_SKIP_DIRS = {".git", "node_modules", "__pycache__", "ארכיון", "out", ".pytest_cache"}
+
+
+def test_no_secrets_in_the_repo():
+    """The repo is public: a real password or key in any uploaded file = everyone has it. A red test here = remove it from
+    the file, and change that password/key (it is already out if the file reached GitHub)."""
+    found = []
+    for p in ROOT.rglob("*"):
+        if not p.is_file() or any(part in _SKIP_DIRS for part in p.relative_to(ROOT).parts):
+            continue
+        if p.suffix.lower() not in _TEXT_SUFFIXES and not p.name.startswith(".env"):
+            continue
+        if p.stat().st_size > 5_000_000:
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        for what, rx in _SECRET_PATTERNS:
+            for m in rx.finditer(text):
+                if what.startswith("a database"):
+                    pw, host = m.group(2), m.group(3)
+                    if pw in _FAKE_DB or pw.startswith(("<", "$", "{")) or host in ("127.0.0.1", "localhost", "host"):
+                        continue
+                found.append(f"{p.relative_to(ROOT)}: {what}")
+    assert not found, "possible secret in the public repo: " + "; ".join(sorted(set(found)))
+
+
+def test_secret_check_catches_the_real_shapes():
+    db = "postgresql://neondb_owner:" + "npg_Ab12Cd34Ef56" + "@ep-cool-name-123.eu-central-1.aws.neon.tech/neondb"
+    nv = "nvapi-" + "A" * 40
+    for sample in (db, nv, "JWT_SECRET = '" + "k" * 40 + "'", "-----BEGIN " + "PRIVATE KEY-----"):
+        assert any(rx.search(sample) for _, rx in _SECRET_PATTERNS), sample
+    assert not _SECRET_PATTERNS[0][1].search("postgres://") and "test" in _FAKE_DB
+
+
 # ------------------------------------------------------------------ 3. twins
 def _constants(path):
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
