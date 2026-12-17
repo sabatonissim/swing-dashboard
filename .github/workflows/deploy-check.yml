@@ -1,0 +1,50 @@
+name: Deploy Check
+
+# v97: after every upload to main, waits until the API (Render) and the site (Vercel) both run the commit that was just
+# uploaded. Red = one of them still runs an older version after the wait — the e-mail from GitHub says so.
+# Found 16.12: Render's deploy "Timed Out" quietly and the server kept the old code.
+# What to do when it is red: Render -> the service -> Manual Deploy -> "Deploy latest commit"
+# (or Vercel -> Deployments -> Redeploy), then Actions -> Deploy Check -> Re-run.
+# A newer upload cancels the check of the older one (grey, no e-mail). No secrets, no database: ~35 requests at most.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Wait for Render and Vercel to run this commit
+        env:
+          API_URL: https://swing-dashboard-3btx.onrender.com/api/ping
+          SITE_URL: https://swing-desk-tau.vercel.app/api/geo
+          WANT: ${{ github.sha }}
+        run: |
+          # Render waited 15 minutes before it even started on 16.12, so the wait is long on purpose.
+          api_ok=""; site_ok=""; api_seen=""; site_seen=""
+          for i in $(seq 1 35); do
+            if [ -z "$api_ok" ]; then
+              api_seen=$(curl -s -m 30 -A "swing-desk-deploy-check" "$API_URL" | jq -r '.version // "none"' 2>/dev/null || echo "no answer")
+              if [ "$api_seen" = "$WANT" ]; then api_ok=1; echo "API (Render) runs $WANT after ~$i min"; fi
+              if [ "$api_seen" = "null" ] || [ "$api_seen" = "none" ]; then api_ok=skip; echo "::warning::the API does not report its version (RENDER_GIT_COMMIT missing) — not checked"; fi
+            fi
+            if [ -z "$site_ok" ]; then
+              site_seen=$(curl -s -m 30 -A "swing-desk-deploy-check" "$SITE_URL" | jq -r '.version // "none"' 2>/dev/null || echo "no answer")
+              if [ "$site_seen" = "$WANT" ]; then site_ok=1; echo "Site (Vercel) runs $WANT after ~$i min"; fi
+              if [ "$site_seen" = "null" ] || [ "$site_seen" = "none" ]; then site_ok=skip; echo "::warning::the site does not report its version (VERCEL_GIT_COMMIT_SHA missing) — not checked"; fi
+            fi
+            if [ -n "$api_ok" ] && [ -n "$site_ok" ]; then exit 0; fi
+            sleep 60
+          done
+          [ -z "$api_ok" ] && echo "::error::Render still runs '$api_seen', not $WANT, after 35 minutes. Render -> Manual Deploy -> Deploy latest commit."
+          [ -z "$site_ok" ] && echo "::error::Vercel still runs '$site_seen', not $WANT, after 35 minutes. Vercel -> Deployments -> Redeploy."
+          exit 1
