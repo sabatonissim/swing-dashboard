@@ -844,6 +844,11 @@ def _market_text(market, day):
         lines.append("SHAPE OF THE DAY: A TURNAROUND DOWN. The index rose strongly during the session and then gave it back (see 'during "
                      "the session'). This is the main story of the day, more than where it ended: the overview opens with both parts, the "
                      "rise and the fade, with their numbers. Never tell it simply as an up day. 'why' gives the reasons the items give.")
+    for i in big_asset_moves(market):           # v96: oil +3.58% on 16.12.2026 and no word of it
+        lines.append(f"{i['name_en']} moved {_signed(i['change_pct'])}% today, a large move: if an item tells why, one topic tells that story.")
+    for a in market.get("alerts") or []:        # v96: the site's own market-moving alert of that day was not in its summary
+        lines.append(f"Today the site sent its readers a market-moving alert about: \"{a['titles'][0]}\". If an item tells this story, "
+                     "one topic tells it.")
     if not market["intraday"]:                  # v94: the owner wants a real closing summary
         lines.append("THE SESSION IS OVER. This is the closing summary, for a reader who did not follow the day: the overview tells how the "
                      "day went and ended, the first topic is the main story of the US session, and the others are what else moved US "
@@ -880,6 +885,19 @@ def item_score(it):
 _ABROAD_SESSION = re.compile(r"^\W*(?:(?:mainland|most|major)\s+)?(?:asian?|asia[- ]pacific|european?|japan(?:ese)?|chin(?:a|ese)|hong kong|"
                              r"(?:south )?korean?|indian?|uk|u\.k\.|british|german|french|australian?)\b.{0,25}?\b(?:stocks?|shares|markets?|equities|bourses)\b", re.I)
 ABROAD_MINUS = 6
+# v96: the closing summary of 16.12.2026 (S&P 500 +1.17%, chips +6%) opened its topics with "UK inflation holds steady" (4 outlets
+# outranked the US session) and put the chip rally that moved the market last. Another country's own data or central bank, with
+# no word of the US in the headline, goes down like the other markets' sessions. Moved down, never dropped (BOJ can still lead).
+_ABROAD_MACRO = re.compile(r"^\W*(?:the\s+)?(?:uk|u\.k\.|britain|british|japan(?:ese)?|euro[- ]?zone|europe(?:an)?|german[y]?|france|french|"
+                           r"china|chinese|canada|canadian|australian?|swiss|switzerland|indian?|(?:south )?korean?|bank of england|boe|"
+                           r"ecb|boj|bank of japan|bank of canada|rba|snb|pound|sterling|yen|euro)\b.{0,60}?\b(?:inflation|cpi|gdp|growth|"
+                           r"jobs|unemployment|wages|retail sales|rates?|central bank)\b", re.I)
+_US_TIE = re.compile(r"\b(?:fed|federal reserve|wall street|u\.s\.?|us|america\w*|dollar|treasur\w*|s&p|nasdaq|dow)\b", re.I)
+
+
+def abroad_story(title):
+    """v96: how another market traded, or another country's own data / central bank, with no word of the US."""
+    return bool(_ABROAD_SESSION.search(title or "") or (_ABROAD_MACRO.search(title or "") and not _US_TIE.search(title or "")))
 
 
 def rank_items(items, cap=MAX_ITEMS, us_session=False):
@@ -905,7 +923,7 @@ def rank_items(items, cap=MAX_ITEMS, us_session=False):
     for c in clusters:
         outlets = len({(m.get("source") or "").lower() for m in c["members"] if m.get("source")}) or 1
         best = max((dict(m, outlets=outlets) for m in c["members"]), key=lambda m: (item_score(m), m["id"]))
-        ranked.append((item_score(best) - (ABROAD_MINUS if us_session and _ABROAD_SESSION.search(best["title"]) else 0), best))
+        ranked.append((item_score(best) - (ABROAD_MINUS if us_session and abroad_story(best["title"]) else 0), best))
     ranked.sort(key=lambda p: (-p[0], -p[1]["id"]))
     out, earnings = [], 0
     for score, it in ranked:
@@ -1031,6 +1049,34 @@ def _fetch_titles(conn, day):
     rows = cur.fetchall()
     cur.close()
     return [dict(id=r[0], tag=r[1], title=r[2] or "", source=r[3] or "", ts=r[4]) for r in rows]
+
+
+def alerts_of_day(conn, day):
+    """v96: the market-moving alerts the server sent during `day` (push_alerts `breaking_alerts`, at most ~5 a day, ~2 KB).
+    Before the first alert the table does not exist: then none."""
+    start, end = day_bounds(day)
+    cur = conn.cursor()
+    try:
+        cur.execute("SAVEPOINT digest_alerts")
+        cur.execute("SELECT key, ticker, titles FROM breaking_alerts WHERE sent_at >= %s AND sent_at < %s ORDER BY sent_at", (start, end))
+        rows = cur.fetchall()
+        cur.execute("RELEASE SAVEPOINT digest_alerts")
+    except Exception as e:  # noqa: BLE001
+        cur.execute("ROLLBACK TO SAVEPOINT digest_alerts")
+        if "breaking_alerts" not in str(e):
+            print(f"[warn] market-moving alerts not read: {type(e).__name__}: {e}")
+        rows = []
+    finally:
+        cur.close()
+    out = []
+    for key, tk, titles in rows:
+        try:
+            titles = [str(t) for t in (json.loads(titles) if isinstance(titles, str) else titles or []) if t]
+        except ValueError:
+            titles = []
+        if titles and not str(key or "").startswith("market_move"):     # the index-move alert has no headline of its own
+            out.append({"key": key or "", "ticker": tk, "titles": titles})
+    return out
 
 
 def _add_details(conn, items):
@@ -1384,6 +1430,77 @@ def _home_first(overview, market):
     return " ".join(kept).strip()
 
 
+# ------------------------------------------------------------------ v96: the closing summary of 16.12.2026
+# Three things in it were wrong, with every number right: (1) "UK inflation" was the first topic and the chip rally that moved
+# the S&P 500 +1.17% the last; (2) oil +3.58% on Iran's tanker attacks, which the site had sent an alert about, was not in it;
+# (3) "the data raises the chances of a rate hike from the Bank of England" under "Raising Chances of BOE Rate Hold".
+BIG_ASSET_MOVES = {"CL=F": (3.0, r"\boil\b|\bcrude\b|\bwti\b|\bbrent\b"), "GC=F": (2.5, r"\bgold\b")}
+_US_SESSION_RE = re.compile(r"\b(?:s&p(?: 500)?|nasdaq|dow(?: jones)?|wall street|u\.?s\.? (?:stocks|shares|equities|market)|sox|"
+                            r"chip(?:maker)? stocks|semiconductor\w*|tech(?:nology)? stocks|stock market)\b", re.I)
+_RATE_ODDS = re.compile(r"\b(?:rais\w*|increas\w*|boost\w*|lift\w*|add\w* to|fuel\w*|ris(?:e|es|ing)|higher)\s+(?:the\s+)?"
+                        r"(?:chances?|odds|bets?|likelihood|expectations?)\s+(?:of|for|on)\s+(?:an?\s+|another\s+|the\s+)?"
+                        r"(?:[\w&'.-]+\s+){0,3}?(?:interest[- ]rate\s+|rate\s+)?(hikes?|increases?|cuts?|reductions?|holds?|pause)\b", re.I)
+_ODDS_KIND = {"hike": "hike", "increase": "hike", "cut": "cut", "reduction": "cut", "hold": "hold", "pause": "hold"}
+
+
+def big_asset_moves(market):
+    """The rows of `indices` (oil, gold) that moved enough to be a story of their own."""
+    if not market or not market.get("same_day"):
+        return []
+    return [i for i in market.get("indices") or [] if i.get("symbol") in BIG_ASSET_MOVES
+            and abs(i.get("change_pct") or 0) >= BIG_ASSET_MOVES[i["symbol"]][0]]
+
+
+def rate_odds(text):
+    return {_ODDS_KIND[m.group(1).lower().rstrip("s")] for m in _RATE_ODDS.finditer(text or "")}
+
+
+def odds_against(text, cited):
+    """'raises the chances of a rate hike' when the topic's own items say the chances of a hold (or a cut) rose."""
+    said, given = rate_odds(text), rate_odds(cited)
+    wrong = said - given if given else set()
+    return f"the chances of a rate {sorted(wrong)[0]}" if wrong else None
+
+
+def _alert_items(alert, items):
+    try:
+        from breaking_news import alert_covers
+    except Exception:  # noqa: BLE001 — the check is an extra; without it the summary is written as before
+        return []
+    return [it for it in items if alert_covers(it["title"], alert)]
+
+
+def missing_big_story(overview, why, topics, items, market):
+    """v96: a big oil / gold move, or the day's market-moving alert, that the items tell and no topic does."""
+    told = " ".join([overview or "", why or ""] + [f"{t['title_en']} {t['summary_en']}" for t in topics])
+    for i in big_asset_moves(market):
+        rx = BIG_ASSET_MOVES[i["symbol"]][1]
+        if not re.search(rx, told, re.I):
+            n = next((k for k, it in enumerate(items, 1) if re.search(rx, it["title"], re.I)), None)
+            if n:
+                return f"{i['name_en']} moved {_signed(i['change_pct'])}% today and no topic tells it. Item [{n}] tells that story"
+    shown = {s["title_en"] for t in topics for s in t["sources"]}
+    for a in (market or {}).get("alerts") or []:
+        about = _alert_items(a, items)
+        if about and not any(it["title"] in shown for it in about):
+            return (f"the site sent a market-moving alert today about \"{a['titles'][0]}\" and no topic tells it. "
+                    f"Item [{items.index(about[0]) + 1}] tells that story")
+    return None
+
+
+def closing_order(topics, market):
+    """v96: after the close the first topic is the story of the US session, and other countries' news goes last."""
+    if not (market and market.get("same_day") and market.get("status") == "traded" and not market.get("intraday")):
+        return topics
+    home = [t for t in topics if not abroad_story(t["title_en"])]
+    away = [t for t in topics if abroad_story(t["title_en"])]
+    lead = next((t for t in home if _US_SESSION_RE.search(f"{t['title_en']} {t['summary_en']}")), None)
+    if lead:
+        home.remove(lead)
+        home.insert(0, lead)
+    return home + away
+
+
 def clean_answer(text, items, market, strict=True):
     """The model's answer as the English part of the digest. ValueError (with a reason the model can act on) when rejected.
     strict=False, after the attempts ran out: what can be saved is saved. A topic with an invented number is dropped, a
@@ -1421,6 +1538,14 @@ def clean_answer(text, items, market, strict=True):
                 raise ValueError(f"the topic '{title}' explains things on its own ('{guess}'). Write only what the items say")
             summary, impact = _sentences_without_guess(summary, cited), _sentences_without_guess(impact, cited)
             if not summary:
+                continue
+        odds = odds_against(f"{title}. {summary} {impact}", cited)       # v96
+        if odds:
+            if strict:
+                raise ValueError(f"the topic '{title}' says that {odds} rose, and its own items say otherwise. Keep each item's words")
+            keep = lambda x: " ".join(s for s in re.split(r"(?<=[.!?])\s+", x) if not odds_against(s, cited)).strip()
+            summary, impact = keep(summary), keep(impact)
+            if not summary or odds_against(title, cited):
                 continue
         told = session_told(f"{title}. {summary} {impact}", market)
         if told:
@@ -1481,6 +1606,10 @@ def clean_answer(text, items, market, strict=True):
             topics.insert(0, tells[0])
     if strict and market and market.get("move") in ("extreme", "notable") and topics[0]["_rank"] != 1:
         raise ValueError("the day's move was large and no topic tells item [1], the most covered story. Make it the first topic")
+    missing = missing_big_story(overview, raw.get("why", ""), topics, items, market) if strict else None
+    if missing:
+        raise ValueError(f"{missing}. Add a topic for it")
+    topics = closing_order(topics, market)                          # v96
     for t in topics:
         del t["_rank"]
     extra = invented_numbers(overview, allowed)
@@ -1777,6 +1906,8 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
             print(f"[ai_digest] {day}: no headline left after the filters")
             return False
         market = market_facts(conn, day) or kept_market(row, day)
+        if market and market.get("same_day"):
+            market["alerts"] = alerts_of_day(conn, day)             # v96: told to the model, not saved with the market
         # v79: the day's notable earnings (shown by the site as data; before the open the model is told them too)
         earn = notable_earnings(earnings_rows(conn, day)) if market and market.get("status") in ("pre_open", "open", "traded") else None
     if earn:
@@ -1796,6 +1927,8 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
             with _connected(get_conn) as conn:
                 payload = add_earlier_why(payload, market, _earlier_why(conn, day, market))
         payload = _add_hebrew(payload, translate_fn, row["payload"] if row else None, deadline + 120)
+    if market:
+        market.pop("alerts", None)
     payload["market"] = market
     if earn:
         payload["earnings"] = earn

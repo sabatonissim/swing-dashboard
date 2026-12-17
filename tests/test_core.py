@@ -5728,6 +5728,101 @@ def test_v94_a_momentum_surge_alone_is_not_a_scan(scanner, monkeypatch):
     monkeypatch.setattr(scanner, "LIST_MOMENTUM_SURGE", True)                  # the rule of v69 is still there if it comes back
     assert scanner.keep_momentum(surge, None) == surge and scanner.keep_momentum(surge, 4) is None and scanner.keep_momentum(surge, 5) == surge
 
+def test_v96_the_closing_summary_leads_with_the_us_session_and_tells_oil_and_the_alert():
+    """16.12.2026, closing summary: S&P 500 +1.17%, chips +5.99%, oil +3.58% on Iran's tanker attacks (an alert was sent).
+    Topics came out UK inflation, Fed, Asia/Europe, chips; no oil; and "raises the chances of a rate hike" under "Rate Hold"."""
+    import json as _json
+    import ai_digest as d
+    head = ["UK inflation unexpectedly holds at 3.6% in November",
+            "U.K. Inflation Holds Steady, Raising Chances of BOE Rate Hold",
+            "Semiconductor stocks rise after China says Trump vowed to 'cooperate' in chip sector",
+            "Iran Broadens Tanker Attacks But Oil Flows Are Holding Strong",
+            "Fed's Bowman says closely watching inflation for clues for next rate move",
+            "Asian stocks fall sharply as worries over AI trade, US rate hikes swirl"]
+    raw = [dict(id=n, title=t, tag="שוק", source=s) for n, (t, s) in enumerate(zip(
+        head, ["Reuters", "WSJ", "CNBC", "Bloomberg", "Reuters", "Reuters"]), 1)]
+    raw += [dict(id=10 + n, title="UK inflation unexpectedly holds at 3.6% in November", tag="שוק", source=s)
+            for n, s in enumerate(["AP News", "Bloomberg", "CNBC", "Guardian"])]                    # many outlets, as on the day
+    ranked = [r["title"] for r in d.rank_items(raw, us_session=True)]
+    assert ranked.index(head[2]) < ranked.index(head[0]) and len(ranked) == len(d.rank_items(raw))
+    assert d.abroad_story(head[0]) and d.abroad_story("Pound Volatility Jumps as Inflation Complicates BOE Rate Path")
+    assert not d.abroad_story("Fed's Bowman says closely watching inflation") and not d.abroad_story("Euro falls as Fed signals hike")
+    assert not d.abroad_story(head[2]) and not d.abroad_story("China halts rare-earth exports to the US")
+    # (3) the direction of the rate odds
+    assert d.odds_against("The data raises the chances of a rate hike from the Bank of England.", head[1]) == "the chances of a rate hike"
+    assert d.odds_against("The data raises the chances of the BOE holding.", head[1]) is None                  # not that form: no claim
+    assert d.odds_against("It raised the odds of a Fed rate cut.", "Soft jobs data raise odds of Fed rate cut") is None
+    assert d.odds_against("Traders boost bets on a rate hike.", "Inflation fuels bets for another interest-rate hike") is None
+    # the market as on the day, with the alert
+    alert = {"key": "war", "ticker": None, "titles": [head[3]]}
+    m = {"day": "2026-12-16", "session_day": "2026-12-16", "same_day": True, "intraday": False, "status": "traded", "move": "normal",
+         "indices": [{"symbol": "^GSPC", "name_en": "S&P 500", "close": 6974.08, "change_pct": 1.17, "change_points": 80.62},
+                     {"symbol": "^SOX", "name_en": "Chip stocks (SOX)", "close": 9369.93, "change_pct": 5.99, "change_points": 529.74},
+                     {"symbol": "CL=F", "name_en": "Oil (WTI)", "close": 78.8, "change_pct": 3.58, "change_points": 2.72},
+                     {"symbol": "GC=F", "name_en": "Gold", "close": 3677.6, "change_pct": -1.62, "change_points": -60.5}],
+         "breadth": {"advancers": 302, "decliners": 200}, "movers": {"down": [], "up": []}, "alerts": [alert]}
+    assert [i["symbol"] for i in d.big_asset_moves(m)] == ["CL=F"] and d.big_asset_moves(dict(m, same_day=False)) == []
+    text = d._market_text(m, __import__("datetime").date(2026, 12, 16))
+    assert "Oil (WTI) moved +3.58% today" in text and "market-moving alert about: \"Iran Broadens" in text
+    items = [dict(it, url=f"https://x.example/{it['id']}", title_he="", body="") for it in raw[:6]]
+    topic = lambda title, summary, n: {"title": title, "summary": summary, "impact": "", "items": [n]}
+    uk = topic("UK inflation holds steady", "UK inflation unexpectedly held at 3.6% in November.", 1)
+    chips = topic("Chip stocks lead the S&P 500 higher", "Semiconductor stocks rose 5.99% after China said Trump vowed to cooperate in the chip sector.", 3)
+    fed = topic("Fed's Bowman watches inflation", "Fed Governor Bowman said she is closely watching inflation for clues on the next rate move.", 5)
+    oil = topic("Oil rises as Iran broadens tanker attacks", "Oil rose 3.58% as Iran broadened its attacks on tankers.", 4)
+    answer = lambda topics: _json.dumps({"overview": "The S&P 500 rose 1.17%, led by chip stocks.", "why": d.NO_REASON, "why_items": [],
+                                         "topics": topics})
+    try:                                                            # (2) oil and the alert must be told
+        d.clean_answer(answer([uk, fed, chips]), items, m)
+        raise AssertionError("accepted")
+    except ValueError as e:
+        assert "Oil (WTI) moved +3.58%" in str(e) and "Item [4]" in str(e)
+    no_oil = dict(m, indices=m["indices"][:2] + m["indices"][3:])
+    try:
+        d.clean_answer(answer([uk, fed, chips]), items, no_oil)
+        raise AssertionError("accepted")
+    except ValueError as e:
+        assert "market-moving alert" in str(e) and "Item [4]" in str(e)
+    saved = d.clean_answer(answer([uk, fed, chips, oil]), items, m)                     # (1) the US session first, the UK last
+    assert [t["title_en"] for t in saved["topics"]] == [chips["title"], oil["title"], fed["title"], uk["title"]]
+    assert d.clean_answer(answer([uk, fed, chips]), items, m, strict=False)["topics"][0]["title_en"] == chips["title"]
+    live = d.clean_answer(answer([uk, fed, chips, oil]), items, dict(m, status="open", intraday=True))
+    assert live["topics"][0]["title_en"] == uk["title"]                              # during the session the order is the items'
+    boe = topic("UK inflation holds steady", "UK inflation held at 3.6%. The data raises the chances of a rate hike from the Bank of England.", 2)
+    try:
+        d.clean_answer(answer([chips, oil, boe]), items, m)
+        raise AssertionError("accepted")
+    except ValueError as e:
+        assert "the chances of a rate hike" in str(e)
+    kept = d.clean_answer(answer([chips, oil, boe]), items, m, strict=False)["topics"]
+    assert kept[-1]["summary_en"] == "UK inflation held at 3.6%."
+
+    class Conn:                                                     # reading the alerts of the day
+        def __init__(self, rows, fail=None):
+            self.rows, self.fail, self.q = rows, fail, []
+
+        def cursor(self):
+            return self
+
+        def execute(self, q, args=None):
+            self.q.append(q)
+            if self.fail and q.startswith("SELECT"):
+                raise Exception(self.fail)
+
+        def fetchall(self):
+            return self.rows
+
+        def close(self):
+            pass
+
+    got = d.alerts_of_day(Conn([("war", None, _json.dumps([head[3]])), ("market_move", None, "[]")]), __import__("datetime").date(2026, 12, 16))
+    assert got == [alert]
+    c = Conn([], fail='relation "breaking_alerts" does not exist')
+    assert d.alerts_of_day(c, __import__("datetime").date(2026, 12, 16)) == [] and "ROLLBACK TO SAVEPOINT digest_alerts" in c.q
+    src = (ROOT / "ai_digest.py").read_text(encoding="utf-8")
+    assert 'market.pop("alerts", None)' in src                       # told to the model, never saved on the site
+
+
 def test_v95_data_already_published_is_not_told_as_ahead():
     """16.12.2026, the summary of 09:21: "retail sales will be published at 08:30", and it opened with Tuesday's fall."""
     import datetime as _dt
