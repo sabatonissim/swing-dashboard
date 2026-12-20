@@ -7236,11 +7236,12 @@ def move_reasons():
     if c["data"] is not None and time.time() - c["ts"] < MOVE_REASONS_STALE_MAX:
         # v99 (live.speed 20.12: a visitor waited 12.7 s for the rebuild): the copy we have is served at once and the
         # new one is built in the background — one at a time, at most one per 5 minutes when the list changed
+        have = c["data"]                           # taken before the thread starts: a fast rebuild must not race the answer
         if time.time() - max(c["ts"], _move_reasons_bg["tried"]) >= 5 * 60 and not _move_reasons_bg["on"]:
             _move_reasons_bg.update(on=True, tried=time.time())
             ctx = contextvars.copy_context()
             threading.Thread(target=lambda: ctx.run(_move_reasons_rebuild, movers, key), daemon=True).start()
-        return c["data"]
+        return have
     with _move_reasons_lock:                       # nothing to serve yet (first visitor after a restart): wait
         if c["data"] is not None and c["key"] == key and time.time() - c["ts"] < _move_reasons_ttl():
             return c["data"]

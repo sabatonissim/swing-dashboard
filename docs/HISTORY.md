@@ -1460,6 +1460,7 @@ Actions → **AI Digest (manual test)** → Run workflow → `mode = probe` → 
 **בדיקות:** `test_v99_upcoming_previous_is_the_latest_reading`, `test_v99_summary_without_hebrew_is_told_and_translated_again`, `test_v99_model_probe_rates_hebrew_and_reports_it`, `test_v99_move_reasons_never_keeps_a_visitor_waiting` (מדולג בדפדפן — אין threads). 287 עברו, 8 דולגו, pyflakes נקי. הפרונט המקומי מול נתונים חיים: הפסקה האנגלית LTR, אין שגיאות JS חדשות.
 **עומס:** אין ג'וב חדש. probe ידני: ~33 קריאות קטנות + עד ~10 מבחני עברית, שורה אחת במסד. `repair_hebrew`: SELECT של שתי שורות בכל ריצת חדשות (כבר מחוברת), וקריאת AI רק כשחסרה עברית. `move-reasons`: אותה כמות בניות, ברקע.
 **לא נבדק עד העלאה:** למה המודל נכשל בעברית מ-19.12 (ייראה ב-`he_error` אחרי הריצה הראשונה); ה-probe מ-GitHub; ה-181K (אחרי ריצת Econ הבאה + עד 6 ש').
+**v99b (20.12, אחרי ההעלאה):** Tests אדום — `test_v99_move_reasons_never_keeps_a_visitor_waiting` (294 עברו). הבנייה ברקע הסתיימה לפני ש-`move_reasons` החזיר `c["data"]` ⇒ קיבל את החדש. תוקן: העותק נלקח (`have`) לפני שה-thread מתחיל. הבדיקה הזו מדולגת בבדיקה המקומית (Pyodide בלי threads) ⇒ רק Actions תופס אותה.
 **הוצע ולא נבנה (מחכה לאישור):** `/api/market-ticker` ו-`/api/sector-comparison` להגיש עותק ומיד לרענן ברקע (כמו move-reasons) — או בכלל ב-`_cached_answer`; תרגום שם הסקטור בעמוד מניה; הגדלת אזור המגע של "מה זה אומר"/"סיור קצר"; תרגום "damning" ("מרשיע") בכותרות.
 
 ### 27.3קכה v98 (17.12.2026) — מספר האבטלה ביום הפרסום; התראת "תנועה חריגה" עם כותרות נכונות; תדריך בלי כפילות
