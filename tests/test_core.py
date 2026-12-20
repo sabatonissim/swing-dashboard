@@ -5467,6 +5467,80 @@ def test_v99_summary_without_hebrew_is_told_and_translated_again(monkeypatch):
     assert ad.has_hebrew(json.loads(store[date(2026, 12, 19)]))
 
 
+def test_v99c_price_strip_and_sector_comparison_are_fast(api, monkeypatch):
+    """v99c (stock page 20.12): the price strip waited 3-7 s for 7 Yahoo calls one after another, and the sector
+    comparison fetched the stock first, then the ETFs and peers, every time again for every stock of the sector."""
+    import time
+    from concurrent.futures import Future
+    import pandas as pd
+
+    class SyncPool:                     # threads run in line, so the browser check (no threads) runs this test too
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def submit(self, fn, *a, **k):
+            f = Future()
+            try:
+                f.set_result(fn(*a, **k))
+            except Exception as e:  # noqa: BLE001
+                f.set_exception(e)
+            return f
+
+        def map(self, fn, items):
+            return [fn(x) for x in items]
+
+        def shutdown(self, wait=True):
+            pass
+
+    class SyncThread:
+        def __init__(self, target=None, daemon=None):
+            self.target = target
+
+        def start(self):
+            self.target()
+    monkeypatch.setattr(api, "ThreadPoolExecutor", SyncPool)
+    monkeypatch.setattr(api.threading, "Thread", SyncThread)
+    old = [{"symbol": "^GSPC", "price": 1.0}]
+    monkeypatch.setattr(api, "_market_ticker_cache", {"data": old, "ts": time.time() - 600})
+    monkeypatch.setattr(api, "_market_ticker_bg", {"on": False})
+    monkeypatch.setattr(api, "_market_ticker_quote", lambda e: {"symbol": e["symbol"], "price": 2.0})
+    assert api.get_market_ticker.__wrapped__()["items"] is old                 # the copy is the answer ...
+    new = api._market_ticker_cache["data"]                                     # ... and the new one was fetched
+    assert [q["symbol"] for q in new] == [e["symbol"] for e in api.MARKET_TICKER_SYMBOLS]      # same order
+    assert api._market_ticker_bg["on"] is False
+
+    calls = []
+
+    class FakeTicker:
+        def __init__(self, sym):
+            self.sym = sym
+
+        def history(self, period=None, interval=None):
+            calls.append(self.sym)
+            return pd.DataFrame({"Close": [100.0, 110.0]})
+    monkeypatch.setattr(api.yf, "Ticker", FakeTicker)
+    monkeypatch.setattr(api, "_sector_return_cache", {})
+    sp = {s: {"sector": "Information Technology", "sub_industry": "Semiconductors", "name": s} for s in ("AAA", "BBB", "CCC")}
+    monkeypatch.setattr(api, "get_sp500_info_map", lambda: sp)
+    monkeypatch.setattr(api, "_get_fundamentals_cached", lambda s: {"trailing_pe": 20.0, "market_cap": 1e9})
+    monkeypatch.setattr(api, "_fund_peek", lambda s: {"trailing_pe": 25.0, "market_cap": 2e9})
+    a = api.get_sector_comparison.__wrapped__("AAA", period="1Y")
+    assert a["stock_return"] == 10.0 and len(a["sub_industry_peers"]) == 2 and a["own_pe_ratio"] == 20.0
+    first = len(calls)
+    api.get_sector_comparison.__wrapped__("BBB", period="1Y")
+    # the ETFs and CCC were kept; asked: BBB itself, and AAA (the stock of the first call, now a peer)
+    assert sorted(calls[first:]) == ["AAA", "BBB"]
+    monkeypatch.setattr(FakeTicker, "history", lambda self, period=None, interval=None: pd.DataFrame({"Close": []}))
+    with pytest.raises(api.HTTPException):
+        api.get_sector_comparison.__wrapped__("ZZZ", period="1Y")
+
+
 def test_v99_move_reasons_never_keeps_a_visitor_waiting(api, monkeypatch):
     """v99: live.speed showed /api/move-reasons at 12.7 s — the visitor waited for the whole rebuild (Yahoo + news)."""
     import sys as _sys

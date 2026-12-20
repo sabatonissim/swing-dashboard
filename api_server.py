@@ -2810,6 +2810,20 @@ def _norm_sector(s):
     return _SECTOR_NORM.get(s, s) or None
 
 
+SECTOR_RETURN_TTL = 30 * 60
+_sector_return_cache: dict = {}
+
+
+def _own_hist(future, ticker: str):
+    try:
+        hist = future.result(timeout=30)
+    except Exception:
+        raise HTTPException(status_code=502, detail="שגיאה בשליפת הנתונים")
+    if hist is None or hist.empty:
+        raise HTTPException(status_code=404, detail=f"הטיקר {ticker} לא נמצא")
+    return hist
+
+
 @app.get("/api/sector-comparison/{ticker}")
 @_cached_answer(ttl_sec=600, max_keys=128)
 def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern="^(1M|3M|YTD|1Y)$")):
@@ -2822,16 +2836,15 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
     compare against directly."""
     ticker = _canon_ticker(ticker)
     yf_period = SECTOR_PERIOD_MAP[period]
-    try:
-        tk = yf.Ticker(ticker)
-        stock_hist = tk.history(period=yf_period, interval="1d")
-    except Exception:
-        raise HTTPException(status_code=502, detail="שגיאה בשליפת הנתונים")
-
-    if stock_hist.empty:
-        raise HTTPException(status_code=404, detail=f"הטיקר {ticker} לא נמצא")
+    tk = yf.Ticker(ticker)
+    # v99c (stock page 20.12: 6.8 s): the stock's own prices are asked together with the ETFs and peers below, not first
+    own_pool = ThreadPoolExecutor(max_workers=1)
+    own_future = own_pool.submit(tk.history, period=yf_period, interval="1d")
+    own_pool.shutdown(wait=False)
 
     sp500_map = get_sp500_info_map()
+    if ticker not in sp500_map:
+        _own_hist(own_future, ticker)              # not an S&P 500 name: make sure it exists before any other work
     own_info = sp500_map.get(ticker) or {}
     sector_name = own_info.get("sector")
     sub_industry = own_info.get("sub_industry")
@@ -2848,7 +2861,6 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
     # just "vs. tech broadly". YF_SUB_INDUSTRY_TO_ETF already existed in
     # this file but was never actually wired into this endpoint.
     sub_industry_etf_ticker = YF_SUB_INDUSTRY_TO_ETF.get(sub_industry) if sub_industry else None
-    stock_return = round((float(stock_hist["Close"].iloc[-1]) / float(stock_hist["Close"].iloc[0]) - 1) * 100, 2)
 
     peer_tickers = []
     if sub_industry:
@@ -2863,11 +2875,19 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
     # frontend's timeout and vanish silently. Fetching them concurrently
     # cuts that to roughly the time of the single slowest call.
     def _fetch_return(sym: str):
+        # v99c: an ETF's / a peer's return is the same for every stock of the sector — kept SECTOR_RETURN_TTL
+        hit = _sector_return_cache.get((sym, yf_period))
+        if hit and time.time() - hit[0] < SECTOR_RETURN_TTL:
+            return hit[1]
         try:
             hist = yf.Ticker(sym).history(period=yf_period, interval="1d")
             if hist.empty:
                 return None
-            return round((float(hist["Close"].iloc[-1]) / float(hist["Close"].iloc[0]) - 1) * 100, 2)
+            value = round((float(hist["Close"].iloc[-1]) / float(hist["Close"].iloc[0]) - 1) * 100, 2)
+            if len(_sector_return_cache) > 2000:
+                _sector_return_cache.clear()
+            _sector_return_cache[(sym, yf_period)] = (time.time(), value)
+            return value
         except Exception as e:
             print(f"[warn] sector-comparison: fetch failed for {sym}: {e}")
             return None
@@ -2930,6 +2950,9 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
                     "pe_ratio": val.get("pe_ratio"),
                     "market_cap": val.get("market_cap"),
                 })
+
+    stock_hist = _own_hist(own_future, ticker)
+    stock_return = round((float(stock_hist["Close"].iloc[-1]) / float(stock_hist["Close"].iloc[0]) - 1) * 100, 2)
 
     # Where does this stock's own trailing P/E rank among the peer group
     # (cheapest to most expensive)? Skipped for a peer group of 0-1 (no
@@ -7769,40 +7792,65 @@ _market_ticker_cache = {"data": None, "ts": 0}
 MARKET_TICKER_CACHE_TTL = 90  # seconds — this doesn't need to be live-live, just "not stale"
 
 
+def _market_ticker_quote(entry: dict) -> Optional[dict]:
+    sym = entry["symbol"]
+    try:
+        hist = yf.Ticker(sym).history(period="5d", interval="1d")
+        closes = hist["Close"].dropna() if hist is not None and not hist.empty else None
+        if closes is None or len(closes) < 2:
+            return None
+        last = float(closes.iloc[-1])
+        prev = float(closes.iloc[-2])
+        if prev == 0:
+            return None
+        change = last - prev
+        return {
+            "symbol": sym,
+            "name_he": entry["name_he"],
+            "name_en": entry["name_en"],
+            "price": round(last, 2),
+            "change_points": round(change, 2),
+            "change_pct": round(change / prev * 100, 2),
+        }
+    except Exception as e:
+        print(f"[warn] market-ticker: failed to fetch {sym}: {e}")
+        return None
+
+
 def _fetch_market_ticker_quotes() -> list:
-    items = []
-    for entry in MARKET_TICKER_SYMBOLS:
-        sym = entry["symbol"]
-        try:
-            hist = yf.Ticker(sym).history(period="5d", interval="1d")
-            closes = hist["Close"].dropna() if hist is not None and not hist.empty else None
-            if closes is None or len(closes) < 2:
-                continue
-            last = float(closes.iloc[-1])
-            prev = float(closes.iloc[-2])
-            if prev == 0:
-                continue
-            change = last - prev
-            items.append({
-                "symbol": sym,
-                "name_he": entry["name_he"],
-                "name_en": entry["name_en"],
-                "price": round(last, 2),
-                "change_points": round(change, 2),
-                "change_pct": round(change / prev * 100, 2),
-            })
-        except Exception as e:
-            print(f"[warn] market-ticker: failed to fetch {sym}: {e}")
-            continue
-    return items
+    # v99c: the 7 symbols together (were one after another: 3-7 s on every page load)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return [q for q in pool.map(_market_ticker_quote, MARKET_TICKER_SYMBOLS) if q]
+
+
+MARKET_TICKER_STALE_MAX = 30 * 60
+_market_ticker_bg = {"on": False}
+
+
+def _market_ticker_refresh():
+    try:
+        items = _fetch_market_ticker_quotes()
+        if items:
+            _market_ticker_cache.update(data=items, ts=time.time())
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] market-ticker: background refresh failed: {type(e).__name__}: {e}")
+    finally:
+        _market_ticker_bg["on"] = False
 
 
 @app.get("/api/market-ticker")
 @_cached_answer(ttl_sec=MARKET_TICKER_CACHE_TTL, max_keys=1)   # v34: also one Yahoo fetch at a time when the copy runs out
 def get_market_ticker():
     now = time.time()
-    if _market_ticker_cache["data"] and (now - _market_ticker_cache["ts"]) < MARKET_TICKER_CACHE_TTL:
-        return {"items": _market_ticker_cache["data"]}
+    have = _market_ticker_cache["data"]
+    if have and (now - _market_ticker_cache["ts"]) < MARKET_TICKER_CACHE_TTL:
+        return {"items": have}
+    if have and (now - _market_ticker_cache["ts"]) < MARKET_TICKER_STALE_MAX:
+        # v99c: the strip on top of every page waited 3-7 s for Yahoo — the copy is served, the new one fetched behind it
+        if not _market_ticker_bg["on"]:
+            _market_ticker_bg["on"] = True
+            threading.Thread(target=_market_ticker_refresh, daemon=True).start()
+        return {"items": have}
 
     executor = ThreadPoolExecutor(max_workers=1)
     try:
