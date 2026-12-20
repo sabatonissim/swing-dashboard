@@ -370,8 +370,7 @@ def sec_ceo_change(text: str) -> Optional[str]:
 # November 2026 alone had 7 such S&P days: in a stormy month this is close to one a few days.
 MOVE_LIMITS = {"^GSPC": 2.0, "^IXIC": 3.0}
 MOVE_NAMES = {"^GSPC": ("S&P 500", "S&P 500"), "^IXIC": ("Nasdaq", 'נאסד"ק')}
-MOVE_HEADLINES = 2          # headlines in the alert
-MOVE_HEADLINES_HOURS = 2    # ... from the news saved in this many hours before the alert
+MOVE_HEADLINES = 2          # headlines in the alert (v98: from the news saved since the previous close)
 
 
 def market_move_hit(moves: dict) -> Optional[str]:
@@ -395,9 +394,56 @@ def market_move_line(moves: dict, lang: str) -> str:
     return " · ".join(parts)
 
 
-def pick_move_headlines(rows: list, n: int = MOVE_HEADLINES) -> list:
-    """rows = recent macro_news rows (newest first: summary_en, source_name, category_tag ...). The n most important for
-    the home page (news_links.home_score, at least HOME_MIN_SCORE), one per story."""
+# v98 (owner 17.12.2026, with a screenshot): the S&P 500 +2.0% / Nasdaq +2.8% alert listed "the ECB raised rates for the
+# third time" and "Samsung raises its Texas investment to $133B" — the most "important" headlines of the last two hours,
+# but neither was the move. The chip rally was ("Nvidia and other chipmaker stocks gain as investors eye Lutnick hearing,
+# Micron earnings", "Tech bounce lifts stocks ahead of ECB, BoE rate decisions"), and the +2% was already in the futures
+# overnight, before the two-hour window. Now:
+#   - the window is the whole time since the previous close (MOVE_SINCE_CLOSE in api_server);
+#   - a headline must be about the US market itself, going the same way as the move (move_headline_kind "move"), or a
+#     US driver that moves markets — the Fed, US data, tariffs, Treasury yields ("driver"); another country's market,
+#     data or central bank never (ai_digest.abroad_story's rules);
+#   - market headlines that say why ("as", "on", "after", "amid") come first;
+#   - no such headline = the alert carries the move alone. A misleading headline is worse than none.
+_MKT_SUBJ = (r"(?:u\.?s\.? stocks?|stocks?|wall street|s&p(?: 500)?|nasdaq|dow|stock futures|futures|equities|"
+             r"chip ?(?:maker)?s?(?: stocks| shares)?|semiconductor(?:s| stocks)?|tech(?: stocks| shares)?|megacaps?|"
+             r"big tech|ai stocks|the market|markets)")
+_UP = r"(?:rall(?:y|ies|ied)|jump\w*|surg\w*|soar\w*|gain\w*|ris(?:e|es|ing)|rose|climb\w*|bounc\w*|rebound\w*|lift\w*|" \
+      r"boost\w*|higher|advanc\w*|record high|best day)"
+_DOWN = r"(?:fall\w*|fell|drop\w*|slid\w*|slump\w*|tumbl\w*|sink\w*|sank|plung\w*|sell-?off|lower|retreat\w*|declin\w*|" \
+        r"drag\w*|weigh\w*|rout|crash\w*|losses|worst day|slammed|hit)"
+_MKT_MOVE = {d: re.compile(rf"\b{_MKT_SUBJ}\b[^.;:]{{0,40}}?\b{v}\b|\b{v}\b[^.;:]{{0,15}}?\b{_MKT_SUBJ}\b", re.I)
+             for d, v in (("up", _UP), ("down", _DOWN))}
+_US_DRIVER = re.compile(r"\b(?:fed|federal reserve|fomc|powell|warsh|treasury yields?|u\.?s\.? (?:inflation|cpi|jobs|payrolls|"
+                        r"gdp|economy|data)|jobs report|payrolls|cpi|tariffs?|trade (?:deal|war|talks)|white house|"
+                        r"u\.?s\.?-china)\b", re.I)
+_US_MARKET = re.compile(r"\b(?:u\.?s\.?|wall street|fed|federal reserve|s&p|nasdaq|dow)\b", re.I)
+_WHY_WORD = re.compile(r"\b(?:as|on|after|amid|ahead of|following|over)\b", re.I)
+
+
+def move_headline_kind(title: str, down: bool) -> Optional[str]:
+    """"move" (the US market going the alert's way), "driver" (a US event that moves markets) or None."""
+    from ai_digest import abroad_story, _ABROAD_MACRO
+    t = title or ""
+    if not t or abroad_story(t):
+        return None
+    # "Canadian Dollar Loses Support as Soft CPI ..." — abroad_story lets it through for the word "dollar"
+    if _ABROAD_MACRO.search(t) and not _US_MARKET.search(t):
+        return None
+    same, other = _MKT_MOVE["down" if down else "up"].search(t), _MKT_MOVE["up" if down else "down"].search(t)
+    if other:
+        return None                                  # the market going the other way is not this move
+    if same:
+        return "move"
+    if _US_DRIVER.search(t):
+        return "driver"
+    return None
+
+
+def pick_move_headlines(rows: list, n: int = MOVE_HEADLINES, down: bool = False) -> list:
+    """rows = macro_news rows since the previous close (newest first: summary_en, source_name, category_tag ...). Up to n
+    headlines about this move (move_headline_kind), one per story: the market's own headlines that give a reason first, then
+    the others, then US drivers; inside a kind by news_links.home_score (at least HOME_MIN_SCORE), then the newest."""
     from news_links import home_score, story_groups, HOME_MIN_SCORE
     rows = [r for r in rows if r.get("summary_en")]
     if not rows:
@@ -405,11 +451,18 @@ def pick_move_headlines(rows: list, n: int = MOVE_HEADLINES) -> list:
     groups = story_groups([r["summary_en"] for r in rows])
     best = []
     for g in groups:
-        scored = [(home_score(rows[i]["summary_en"], rows[i].get("source_name") or "", rows[i].get("category_tag") or ""), -k, i)
-                  for k, i in enumerate(g)]
-        s, _k, i = max(scored)
-        if s >= HOME_MIN_SCORE:
-            best.append((s, -i, rows[i]))
+        scored = []
+        for k, i in enumerate(g):
+            t = rows[i]["summary_en"]
+            kind = move_headline_kind(t, down)
+            hs = home_score(t, rows[i].get("source_name") or "", rows[i].get("category_tag") or "")
+            if not kind or hs < HOME_MIN_SCORE:
+                continue
+            rank = 2 if kind == "move" and _WHY_WORD.search(t) else 1 if kind == "move" else 0
+            scored.append(((rank, hs), -i, i))
+        if scored:
+            key, neg_i, i = max(scored)
+            best.append((key, neg_i, rows[i]))
     best.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [r for _s, _i, r in best[:n]]
 

@@ -6498,8 +6498,16 @@ def _morning_story(conn, day) -> dict:
     if not row or not row[0]:
         return {}
     p = json.loads(row[0])
-    return {"story_en": morning_sentence(p.get("overview_en"), r"\bfutures\b"),
-            "story_he": morning_sentence(p.get("overview_he"), r"חוזים|החוזים")}
+    return {"story_en": morning_sentence(p.get("overview_en"), MORNING_SKIP_EN),
+            "story_he": morning_sentence(p.get("overview_he"), MORNING_SKIP_HE)}
+
+
+# v98 (owner 17.12.2026): the brief said "jobless claims will be published at 8:30" from the summary AND, two lines lower,
+# "initial claims 15:30" from the calendar — the same release twice, in two wordings. The release line is the brief's own
+# (with its history), so the summary's sentence about what is due today is skipped, like the one about the futures.
+MORNING_SKIP_EN = (r"\bfutures\b|\b(?:is|are) (?:due|scheduled|expected|set) (?:at|out|for|later|to be)|\bdue (?:at|out|later)\b|"
+                   r"\bwill be (?:released|published|out)\b")
+MORNING_SKIP_HE = r"חוזים|החוזים|יתפרס[םמ]|צפוי(?:ה|ים|ות)? להתפרסם|יפורס[םמ]|מתוכננ"
 
 
 def morning_sentence(text: Optional[str], skip: str, max_len: int = 150) -> Optional[str]:
@@ -6806,15 +6814,23 @@ def _brk_index_moves(today) -> Optional[dict]:
     return out
 
 
+def _brk_move_since(today):
+    """v98: the previous session's close (16:00 New York time), in UTC — where the move of an unusual-move alert starts."""
+    prev = _brk_prev_session(today)
+    return dt(prev.year, prev.month, prev.day, 16, 0, tzinfo=_EM_NY).astimezone(timezone.utc)
+
+
 def _brk_send_market_move(ref: str, sym: str, moves: dict) -> int:
     """v92: the alert of an unusual market move — the indices and the latest important headlines (not "the reason")."""
+    down = moves[sym] < 0
+    since = _brk_move_since(dt.now(_EM_NY).date())
     conn = get_conn()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         try:
+            # v98: since the previous close (the move is counted from there; 17.12 it was already +2% in the futures)
             cur.execute("""SELECT summary_en, summary_he, source_name, category_tag FROM macro_news
-                           WHERE timestamp >= NOW() - %s * INTERVAL '1 hour' ORDER BY timestamp DESC LIMIT 60""",
-                        (breaking_news.MOVE_HEADLINES_HOURS,))
+                           WHERE timestamp >= %s ORDER BY timestamp DESC LIMIT 200""", (since,))
             rows = [_tidy_news_row(r) for r in cur.fetchall()]
         except Exception as e:  # noqa: BLE001 — the move alone is still worth sending
             conn.rollback()
@@ -6822,16 +6838,16 @@ def _brk_send_market_move(ref: str, sym: str, moves: dict) -> int:
             rows = []
         finally:
             cur.close()
-        heads = breaking_news.pick_move_headlines(rows)
-        down = moves[sym] < 0
+        heads = breaking_news.pick_move_headlines(rows, down=down)
 
         def payload(lang):
             en = lang == "en"
-            title = ("Market-moving news · " if en else "חדשות שמזיזות שוק · ") + (
-                ("Unusual market drop" if down else "Unusual market rise") if en else ("ירידה חריגה בשוק" if down else "עלייה חריגה בשוק"))
+            # v98: not "Market-moving news ·" — the owner read it as "these headlines moved the market"
+            title = (("Unusual market move · down" if down else "Unusual market move · up") if en
+                     else ("תנועה חריגה בשוק · ירידה" if down else "תנועה חריגה בשוק · עלייה"))
             lines = [breaking_news.market_move_line(moves, "en" if en else "he")]
             if heads:
-                lines.append("In the news in the last 2 hours:" if en else "בחדשות בשעתיים האחרונות:")
+                lines.append("In the market news since the last close:" if en else "בחדשות על השוק מאז הסגירה הקודמת:")
                 for h in heads:
                     lines.append("• " + ((h.get("summary_en") if en else (h.get("summary_he") or h.get("summary_en"))) or "")[:150])
             return {"title": title[:120], "body": "\n".join(lines)[:480], "url": "/market", "tag": "brk"}

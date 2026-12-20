@@ -3172,6 +3172,13 @@ def test_v80h_morning_story_sentence(api):
     assert api.morning_sentence(he, r"חוזים|החוזים") == "מדד מישיגן יתפרסם ב-10:00."
     assert api.morning_sentence(None, r"x") is None
     assert api.morning_sentence("futures up. " + "x" * 200 + ".", r"\bfutures\b") is None     # too long for a phone line
+    # v98 (owner 17.12): what is due today is the brief's own release line — the summary's sentence about it is skipped
+    assert api.morning_sentence(en, api.MORNING_SKIP_EN) == "Asia rose."
+    assert api.morning_sentence(he, api.MORNING_SKIP_HE) == "אסיה עלתה."
+    claims = ("Stock futures point higher. Initial jobless claims are due at 8:30 a.m. ET. "
+              "On Wednesday the S&P 500 rose 1.17%, led by chips.")
+    assert api.morning_sentence(claims, api.MORNING_SKIP_EN) == "On Wednesday the S&P 500 rose 1.17%, led by chips."
+    assert api.morning_sentence("היום יתפרסמו תביעות אבטלה ראשונות ב-8:30 בבוקר. אסיה עלתה.", api.MORNING_SKIP_HE) == "אסיה עלתה."
 
 
 # ------------------------------------------------------------------ v38: scheduler connections, db meter, sign out other devices
@@ -5586,8 +5593,9 @@ def test_v92_unusual_market_move(api):
             {"summary_en": "Fed raises rates as inflation stays at 3.7%, Warsh says", "source_name": "CNBC", "category_tag": "Fed"},
             {"summary_en": "Stocks slide on AI financing worries; bonds and dollar gain", "source_name": "Reuters", "category_tag": "Market"},
             {"summary_en": "4 Reasons to Buy This Dividend Stock", "source_name": "Motley Fool", "category_tag": "Market"}]
-    picked = [r["summary_en"] for r in bn.pick_move_headlines(rows)]
+    picked = [r["summary_en"] for r in bn.pick_move_headlines(rows, down=True)]
     assert len(picked) == 2 and "4 Reasons to Buy This Dividend Stock" not in picked
+    assert picked[0] == "Stocks slide on AI financing worries; bonds and dollar gain"   # v98: the market's own move first
     assert sum("inflation stays at 3.7%" in p for p in picked) == 1                  # one per story
     assert bn.pick_move_headlines([]) == []
     ny = api._EM_NY
@@ -5599,6 +5607,71 @@ def test_v92_unusual_market_move(api):
     assert bn.LABEL_HE["market_move"] and bn.LABEL_EN["market_move"]
     # the alert is kept without headlines: "(market-moving)" in the summary stays for an event's own story
     assert not bn.alert_covers("Stocks slide on AI financing worries", {"key": "market_move", "ticker": None, "titles": []})
+
+
+def test_v98_market_move_alert_tells_the_move(api):
+    """Owner 17.12.2026 (screenshot): S&P 500 +2.0% / Nasdaq +2.8%, and the alert listed the ECB hike and Samsung's Texas
+    investment. These are the headlines saved between the previous close and the alert (09:57 ET) — the real ones."""
+    import breaking_news as bn
+    from datetime import date
+    news = [("ABC News", "European Central Bank raises rates by a quarter point to contain inflation intensified by Iran war"),
+            ("Barron's", "Samsung Raises Texas Investment to $133B Which Could Benefit These Stocks"),
+            ("Reuters", "ECB raises key inflation projection"),
+            ("ing think", "ECB hikes interest rates again and brings deposit rate to 2.75%"),
+            ("Yahoo Finance", "Nvidia and other chipmaker stocks gain as investors eye Lutnick hearing, Micron earnings"),
+            ("Yahoo Finance", "Tech bounce lifts stocks ahead of ECB, BoE rate decisions"),
+            ("StoneX", "Canadian Dollar Loses Support as Soft CPI Trims Rate Hike Bets"),
+            ("Kitco", "Gold prices struggling against the euro after ECB raises interest rates"),
+            ("Yahoo Finance", "Accenture Shares Rise 1.9% as First-Quarter Earnings and Revenue Exceed Estimates"),
+            ("Seeking Alpha", "Buying AI Stocks The Right Way For 2027 (SP500)"),
+            ("Nasdaq", "Value Stocks & ETFs Top Growth in 2026: What Awaits in 2027?"),
+            ("Yahoo Finance", "India Export Stocks That Could Benefit Most From New Trade Deals"),
+            ("Yahoo Finance", "Asian shares advance, led by tech stocks after Wall Street rallies to its best day in weeks"),
+            ("CNBC", "Jim Cramer's top 10 things to watch in the stock market Thursday")]
+    rows = [{"summary_en": t, "source_name": s, "category_tag": "Market"} for s, t in news]
+    picked = [r["summary_en"] for r in bn.pick_move_headlines(rows)]
+    assert picked == ["Nvidia and other chipmaker stocks gain as investors eye Lutnick hearing, Micron earnings",
+                      "Tech bounce lifts stocks ahead of ECB, BoE rate decisions"]
+    # nothing about the US market going that way = the move alone, never the ECB or Samsung
+    assert bn.pick_move_headlines(rows[:4]) == []
+    assert bn.pick_move_headlines(rows, down=True) == []                              # the same news on a falling day
+    assert bn.move_headline_kind("Stocks tumble as Fed signals more hikes", down=True) == "move"
+    assert bn.move_headline_kind("Stocks tumble as Fed signals more hikes", down=False) is None
+    assert bn.move_headline_kind("Fed's Warsh says rates may need to rise further", down=False) == "driver"
+    assert bn.move_headline_kind("European stocks slide as ECB hikes", down=True) is None          # another market
+    assert bn.move_headline_kind("Bank of Japan raises rates to 1%", down=True) is None
+    # the window starts at the previous close: Thursday's alert reads the news from Wednesday 16:00 New York time
+    assert api._brk_move_since(date(2026, 12, 17)).isoformat() == "2026-12-16T21:00:00+00:00"
+    assert api._brk_move_since(date(2026, 12, 21)).isoformat() == "2026-12-18T21:00:00+00:00"     # Monday -> Friday
+
+
+def test_v98_jobless_claims_on_the_release_morning():
+    """17.12.2026: the summary before the open had no claims number — the Labor Department's database (the XML) runs 3-4
+    weeks behind. The weekly release (data.pdf) has it at 08:30 ET. The text below is what pdf_text read from it."""
+    import econ_refresh as er
+    import zlib
+    from datetime import date
+    text = ("News Release Contact: ... TRANSMISSION OF MATERIALS IN THIS RELEASE IS EMBARGOED UNTIL   8:30 A.M. (Eastern) "
+            "Thursday, December 17, 2026   UNEMPLOYMENT INSURANCE WEEKLY CLAIMS    SEASONALLY ADJUSTED DATA   In the week "
+            "ending December 12, the advance figure for seasonally adjusted  initial claims   was 181,000, a decrease of  "
+            "14,000 from the previous week's revised level. The p revious week's level was revised up by 2,000 from 193,000 "
+            "to  195,000. The 4 - week moving average was 187,000")
+    assert er.claims_from_release(text, date(2026, 12, 17)) == [(date(2026, 12, 5), 195000.0), (date(2026, 12, 12), 181000.0)]
+    assert er.claims_from_release(text, date(2026, 12, 28)) == []                   # an old release is not this week's
+    assert er.claims_from_release("whatever", date(2026, 12, 17)) == []
+    jan = text.replace("December 17, 2026", "January 4, 2024").replace("ending December 12", "ending December 30")
+    assert er.claims_from_release(jan, date(2024, 1, 4))[-1] == (date(2023, 12, 30), 181000.0)   # the week of the year before
+    unrev = text.replace("was revised up by 2,000 from 193,000 to  195,000", "was unrevised at 193,000")
+    assert er.claims_from_release(unrev, date(2026, 12, 17))[0] == (date(2026, 12, 5), 193000.0)
+    # the PDF itself: deflated streams with (...) Tj and [...] TJ, kerning inside the words
+    stream = zlib.compress(b"BT (In the week ending December 12, the advance figure for seasonally adjusted) Tj "
+                           b"[(initial claims w) -20 (as 181,000) ] TJ (EMBARGOED \\(Eastern\\) Thursday) Tj ET")
+    pdf = b"%PDF-1.4\n1 0 obj<</Filter/FlateDecode>>stream\n" + stream + b"\nendstream\nendobj\n"
+    got = er.pdf_text(pdf)
+    assert "initial claims was 181,000" in got and "(Eastern) Thursday" in got
+    assert er.merge_rows([(date(2026, 11, 21), 191000.0), (date(2026, 12, 5), 193000.0)],
+                         [(date(2026, 12, 5), 195000.0), (date(2026, 12, 12), 181000.0)]) == [
+        (date(2026, 11, 21), 191000.0), (date(2026, 12, 5), 195000.0), (date(2026, 12, 12), 181000.0)]
 
 
 def test_v91_daily_digest_marks_topics(api):

@@ -142,6 +142,93 @@ def dol_claims():
     return sorted(rows)
 
 
+# v98 (17.12.2026): the claims number of the day. The XML above is the Labor Department's database, which runs 3-4 weeks
+# behind (on 17.12 its newest week was 21.11), so on the release morning the calendar and the daily summary never had the
+# number. The weekly news release itself (www.dol.gov/ui/data.pdf, replaced every Thursday at 08:30 ET; it answered from
+# home with our User-Agent, while the HTML pages of dol.gov said 403) carries the advance figure and the previous week as
+# revised: "In the week ending December 12, the advance figure for seasonally adjusted initial claims was 181,000 ...
+# The previous week's level was revised up by 2,000 from 193,000 to 195,000." Read with zlib only (no PDF library): the
+# text streams are deflated and their words sit in (...) Tj / [...] TJ; the PDF breaks words with kerning ("p revious"),
+# so the sentence is matched with every space removed.
+DOL_WEEKLY_PDF = "https://www.dol.gov/ui/data.pdf"
+_MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                "November", "December"]
+_MONTH_ALT = "(" + "|".join(_MONTH_NAMES) + ")"
+
+
+def pdf_text(raw: bytes) -> str:
+    """The words of a PDF's deflated text streams, in order, joined by spaces (enough for one sentence)."""
+    import re
+    import zlib
+    out = []
+    for m in re.finditer(rb"stream\r?\n", raw):
+        start = m.end()
+        end = raw.find(b"endstream", start)
+        if end < 0:
+            continue
+        try:
+            data = zlib.decompressobj().decompress(raw[start:end])
+        except zlib.error:
+            continue                                   # an image or another filter
+        for t in re.finditer(rb"\(((?:\\.|[^\\)])*)\)\s*Tj|\[(.*?)\]\s*TJ", data, re.S):
+            if t.group(1) is not None:
+                out.append(t.group(1))
+            else:
+                out.append(b"".join(re.findall(rb"\(((?:\\.|[^\\)])*)\)", t.group(2), re.S)))
+    txt = b" ".join(out).decode("latin-1")
+    txt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), txt)
+    txt = re.sub(r"\\(.)", r"\1", txt)
+    return re.sub(r"\s+", " ", txt)
+
+
+def claims_from_release(text: str, today: date):
+    """[(previous week, its revised level), (week, advance figure)] from the weekly release's text, or [] when the text is
+    not a release of the last 10 days or does not read as expected (a wrong number is worse than none)."""
+    import re
+    t = re.sub(r"\s+", "", text)
+    rel = re.search(r"EMBARGOED.{0,80}?" + _MONTH_ALT + r"(\d{1,2}),(20\d\d)", t, re.I)
+    adv = re.search(r"weekending" + _MONTH_ALT + r"(\d{1,2}),theadvancefigureforseasonallyadjustedinitialclaimswas([\d,]+)",
+                    t, re.I)
+    if not rel or not adv:
+        return []
+    try:
+        released = date(int(rel.group(3)), _MONTH_NAMES.index(rel.group(1).capitalize()) + 1, int(rel.group(2)))
+        month = _MONTH_NAMES.index(adv.group(1).capitalize()) + 1
+        week = date(released.year - (1 if month > released.month else 0), month, int(adv.group(2)))
+        value = float(adv.group(3).replace(",", ""))
+    except ValueError:
+        return []
+    if not (0 <= (today - released).days <= 10 and week.weekday() == 5 and 4 <= (released - week).days <= 7
+            and 100_000 <= value <= 3_000_000):
+        return []
+    rows = [(week, value)]
+    prev = (re.search(r"previousweek.{0,3}slevelwasrevised(?:up|down)by[\d,]+from[\d,]+to([\d,]+)", t, re.I)
+            or re.search(r"previousweek.{0,3}slevelwasunrevisedat([\d,]+)", t, re.I))
+    if prev:
+        p = float(prev.group(1).replace(",", ""))
+        if 100_000 <= p <= 3_000_000:
+            rows.insert(0, (week - timedelta(days=7), p))
+    return rows
+
+
+def dol_weekly_release():
+    import requests
+    r = requests.get(DOL_WEEKLY_PDF, headers=ec.HTTP_HEADERS_ALT, timeout=40)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code} for the weekly claims release")
+    rows = claims_from_release(pdf_text(r.content), date.today())
+    if not rows:
+        raise RuntimeError("the weekly claims release did not read as this week's")
+    return rows
+
+
+def merge_rows(base, newer):
+    """`base` with the rows of `newer` added or replacing the same dates, oldest first."""
+    out = dict(base or [])
+    out.update(dict(newer))
+    return sorted(out.items())
+
+
 # Retail sales (RSAFS): the Census release page states the newest month in one sentence — "...for September 2026 ... were
 # $745.0 billion, up 0.8 percent ... from the previous month ... The July 2026 to August 2026 percent change was revised
 # from up 1.1 percent ... to up 1.3 percent". The calendar shows month-on-month % changes, so three monthly levels are
@@ -230,6 +317,20 @@ def main():
                 stored[s] = (src, fn())
             except Exception as e:  # noqa: BLE001
                 log(f"{src} {s}: failed — {type(e).__name__}: {str(e)[:120]}")
+
+    # 4) v98: the claims number of the day, from the weekly release, on top of whatever came above (or the stored copy)
+    if "ICSA" in series:
+        try:
+            fresh = dol_weekly_release()
+            src, base = stored.get("ICSA", (None, None))
+            if base is None:
+                got = ec.snap_load(get_conn, "series-ICSA", max_age=10 ** 9)
+                base = [(date.fromisoformat(d), float(v)) for d, v in got[0]] if got else []
+                src = "stored"
+            stored["ICSA"] = (f"{src} + DOL weekly release", merge_rows(base, fresh))
+            log(f"DOL weekly release: week {fresh[-1][0]} = {fresh[-1][1]:.0f}")
+        except Exception as e:  # noqa: BLE001 — the rest of the series is still saved
+            log(f"DOL weekly release: failed — {type(e).__name__}: {str(e)[:120]}")
 
     for s, (src, rows) in sorted(stored.items()):
         ec.series_to_db(get_conn, s, rows)
