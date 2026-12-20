@@ -7256,7 +7256,8 @@ function buildTechnicalSetupSvg(priceSeries, lines){
       const i1 = dateIndex[ln.from], i2 = dateIndex[ln.to];
       if(i1===undefined || i2===undefined) return '';
       const y = yOf(ln.price);
-      entries.push({color:'var(--struct)', kind:'horizontal', name, value:'$'+fmtP(ln.price), note:'', anchorX: xOf(i2), anchorY: y, dim,
+      entries.push({color:'var(--struct)', kind:'horizontal', name, value:'$'+fmtP(ln.price),
+                    note: ln.touches ? (t ? `${ln.touches} touches` : `${ln.touches} נגיעות`) : '', anchorX: xOf(i2), anchorY: y, dim,
                     alert: {kind:'level', price: ln.price, ...labels(ln)}});
       // no touch dots: the server puts the line on the wick it comes from (_snap_horizontal_lines) and the price is in the legend
       return `<line x1="${xOf(i1).toFixed(1)}" y1="${y.toFixed(1)}" x2="${xOf(i2).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--struct)" stroke-opacity="${dim}" stroke-width="2" stroke-dasharray="5 3"/>`;
@@ -7381,7 +7382,8 @@ function renderTechnicalSetup(data, elId){
   if(!data || !data.has_setup || !data.candidates || !data.candidates.length){
     // v55 (owner, ZS): no named pattern is not "nothing to draw" — the support / resistance zones near the price and
     // the main trendline are still shown on the chart
-    const marks = data ? [...(data.context_lines || []), ...(data.zones || [])] : [];
+    const marks = !data ? [] : Array.isArray(data.chart_marks) ? data.chart_marks   // v100: chosen by the server
+      : [...(data.context_lines || []), ...(data.zones || [])];
     const chart = marks.length && data.price_series
       ? buildTechnicalSetupSvg(data.price_series, [...marks, ...(ma && ma.line ? [ma.line] : [])]) : '';
     el.innerHTML = `
@@ -7420,7 +7422,11 @@ function renderTechnicalSetup(data, elId){
   const sameArea = o => c.key_level && o.key_level && hasLines(c) && Math.abs(o.key_level / c.key_level - 1) <= 0.025;
   const extra = others.filter(o => hasLines(o) && !sameArea(o)).slice(0, hasLines(c) ? 1 : 2);
   const drawCandidates = [c, ...extra];
-  const svg = buildTechnicalSetupSvg(data.price_series, [...drawCandidates.flatMap(dc => dc.lines), ...(data.context_lines || []), ...(data.zones || []), ...(ma && ma.line ? [ma.line] : [])]);
+  // v100 (owner, TXN/SNOW/MRK): the server picks what the chart draws, most important first (chart_marks); the lines
+  // above are only for an answer from an older server
+  const marks = Array.isArray(data.chart_marks) ? data.chart_marks
+    : [...drawCandidates.flatMap(dc => dc.lines), ...(data.context_lines || []), ...(data.zones || [])];
+  const svg = buildTechnicalSetupSvg(data.price_series, [...marks, ...(ma && ma.line ? [ma.line] : [])]);
 
   // RSI and momentum have no price level: their key_level is the RSI threshold (30) / today's close, not a "$ level"
   const statCard = (k, v) => `<div class="dd-stat-card"><div class="k">${k}</div><div class="v">${v}</div></div>`;

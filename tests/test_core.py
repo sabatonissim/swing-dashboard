@@ -158,7 +158,8 @@ def _norm(v):
     return v
 
 
-FIXTURE_TICKERS = ["KO", "ANET", "NOW", "NVDA", "ZS", "AVGO", "RBRK"]     # the last three: downloaded 16.11.2026 (v55)
+FIXTURE_TICKERS = ["KO", "ANET", "NOW", "NVDA", "ZS", "AVGO", "RBRK",     # ZS, AVGO, RBRK: downloaded 16.11.2026 (v55)
+                   "TXN", "SNOW", "MRK"]                                  # v100: downloaded 21.12.2026 (to 18.12)
 END_OFFSETS = range(0, 120, 7)       # 18 different "today"s per stock
 
 
@@ -289,6 +290,54 @@ def test_a_level_the_price_keeps_crossing_is_not_a_level(api):
     c = _np.array([10, 12, 10, 12, 10, 12, 11, 12.0])
     assert api._crossings(c, 10.9, 11.1) == 5 and api._crossings(_np.array([10, 10.5, 12, 13.0]), 10.9, 11.1) == 1
     assert api._crossings(_np.array([11.0]), 10.9, 11.1) == 0
+
+
+def test_v100_chart_draws_the_owners_lines(api, monkeypatch):
+    """v100 (owner's TradingView drawings, 21.12.2026; data to 18.12). What the stock-page chart (chart_marks) draws:
+    TXN: the ~$298 level of the 21.7 / 6.10 / 19.11 / 3.12 highs, first in the legend; NOT the $255.18 support (cut through
+    on 3.9 and 25.11) nor the $285.58 line (crossed 19 times). SNOW: the zone from the June-1 high ($284.99) and the
+    unbroken falling highs 12.10 -> 10.12. MRK: the 13-month rising line from the $82.01 low of 4.11.2025, and the falling
+    line from the $156.92 top. And what was fixed before stays: KO's 85.13-85.68 zone; AVGO's $341.10 breakout line and
+    March-low support with no rectangle through the sideways months."""
+    def marks(t):
+        r = _setup_answer(api, monkeypatch, t)
+        m = r["chart_marks"]
+        assert m is not None and len(m) <= 8, f"{t}: {len(m or [])} lines on the chart"
+        return r, m
+
+    def zone_at(m, price):
+        return next((z for z in m if z["type"] == "zone" and z["lo"] <= price <= z["hi"]), None)
+
+    _, m = marks("TXN")
+    z = zone_at(m, 298.75)
+    assert z and z["from"] == "2026-06-17" and z["touches"] >= 4 and m[0] is z
+    assert not [ln for ln in m if ln.get("price") in (255.18, 285.58)]
+
+    _, m = marks("SNOW")
+    z = zone_at(m, 284.99)
+    assert z and z["from"] == "2026-06-01" and z["lo"] <= 279.25
+    fh = next(ln for ln in m if ln.get("label_en", "").startswith("Falling highs"))
+    assert fh["points"][0] == ["2026-10-12", 370.55] and 300 < fh["points"][-1][1] < 303
+
+    r, m = marks("MRK")
+    long_ = next(ln for ln in m if ln.get("label_en") == "Long rising trendline")
+    assert long_["points"][0] == ["2025-11-04", 82.01] and 134 < long_["points"][-1][1] < 136
+    assert [d for d, _ in long_["touches"]] == ["2025-11-04", "2026-06-18", "2026-11-19", "2026-12-16"]
+    assert any(ln["type"] == "trend" and ln["points"][0] == ["2026-08-25", 156.92] for ln in m)
+    assert r["price_series"][0][0] <= "2025-11-04"           # the chart reaches back to the line's first low
+
+    _, m = marks("KO")
+    assert any(z["type"] == "zone" and (z["lo"], z["hi"]) == (85.13, 85.68) for z in m)
+
+    _, m = marks("AVGO")
+    assert any(ln.get("price") == 341.1 for ln in m) and any(ln.get("price") == 289.96 for ln in m)
+    assert not [z for z in m if z["type"] == "zone" and z["lo"] < 347.01 < z["hi"] * 1.03]
+
+
+def test_v100_level_band_follows_the_daily_moves(api):
+    df = _hist("KO")
+    assert api._level_band(df) == api._ZONE_MAX_WIDTH          # a quiet stock keeps the 0.8% zones
+    assert 0.015 < api._level_band(_hist("TXN")) < 0.02 and 0.02 < api._level_band(_hist("SNOW")) <= 0.025
 
 
 # ------------------------------------------------------------------ 4. fixed rules shown on the site

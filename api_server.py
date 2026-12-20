@@ -4387,6 +4387,367 @@ def _sr_zones(window: pd.DataFrame) -> list:
     return out
 
 
+# ------------------------------------------------------------------
+# v100 (owner, 21.12.2026 — TXN, SNOW, MRK next to his own TradingView drawings). What the stock-page chart draws.
+# Display only: the scanner has no twin of anything below.
+#  - TXN: the ~$298 level (swing highs 297.59 / 298.75 / 301.00 / 297.61 on 21.7, 6.10, 19.11, 3.12; closed over it on
+#    18.12) was missing: TXN moves ~3.5% a day, so its tests are ~1.2% apart, zones were at most 0.8% tall, and the
+#    level failed "crossed more often than touched" (9 crossings, 5 touches). _key_levels: zones as tall as the stock's
+#    daily moves (_level_band), up to 2 per side, at most _LEVEL_MAX_CROSS crossings per touch. (Tried first and
+#    dropped: counting every session that reached a level as a test — on a stock this volatile every level qualified.)
+#  - SNOW: the June-1 high ($284.99) with the July highs ($279.19-279.49) and the 4.12 low is one 2% zone. The falling
+#    highs 12.10 -> 10.12 had only two touches; _falling_highs_line draws such a line while it is unbroken.
+#  - MRK: the rising line from the Nov 2025 low ($82.01 -> 111.57 -> 131.36 -> 133.81) is ~280 sessions long, longer
+#    than the 250-session search; _long_trendline looks back _LONG_TL_BARS. Its falling line from the $156.92 top was
+#    found but never drawn: the page drew the headline + one more pattern. _chart_marks now picks what is drawn by
+#    importance, drops far / sliced / undercut levels (TXN's $255.18; $285.58, 19 crossings) and duplicates.
+# ------------------------------------------------------------------
+_LEVEL_MIN_TESTS = 3
+_LEVEL_MAX_DIST = 0.12       # like _ZONE_MAX_DIST
+# crossed by the closes at most this many times per touch. Measured 21.12.2026: TXN ~$298 = 9 crossings / 5 touches
+# (the owner's line), SNOW $279-285 = 7 / 4 (his line); TXN $285.58 = 19 / 6 (he called it wrong). AVGO's $339-343
+# (9 / 6) passes too, but there the breakout line at $341.10 is drawn and keeps the place (_chart_marks).
+_LEVEL_MAX_CROSS = 2
+_LONG_TL_BARS = 300          # the long-trendline search (the chart widens to show it, up to _LONG_TL_BARS + 10 bars)
+_LONG_TL_MIN_SPAN = 120      # first to last touch, sessions
+_LONG_TL_TOL = 0.01          # no low (high) may cut the line by more than this
+_LONG_TL_TOUCH_TOL = 0.012
+_LONG_TL_MIN_TOUCHES = 4
+_FALLING_HIGHS_SPAN = 10     # a "high" for the two-point line = the highest high 10 sessions either side
+_CHART_MAX_MARKS = 5         # structures on the chart besides the 150-day MA
+_CHART_MAX_DIST = 0.12       # nothing further than this from the price is drawn (the headline pattern always is)
+_CHART_SAME_LEVEL = 0.025    # two levels (or two lines of the same direction, today) this close = one place on the chart
+
+
+def _level_band(window: pd.DataFrame) -> float:
+    """How tall a level may be (top / bottom - 1), from how far the stock moves in a day: half the median (high-low)/close
+    of the last 60 sessions, between _ZONE_MAX_WIDTH (0.8%) and 2.5%. A quiet stock (KO, ~1.3% a day) keeps 0.8%; TXN
+    (~3.5% a day) ~1.75% — its highs at $297.59, 297.61, 298.75 and 301 are one level; SNOW (~5%) ~2.3%: the June-1 high
+    at $284.99, the July highs at $279.19-279.49 and the 4.12 low at $279.25 are one level."""
+    w = window.tail(60)
+    rng = float(np.median((w["High"].values - w["Low"].values) / w["Close"].values))
+    return min(max(0.5 * rng, _ZONE_MAX_WIDTH), 0.025)
+
+
+def _band_touches(pivots: list, lo: float, hi: float, start: int = 0) -> int:
+    """Swing highs/lows (strict, 2 bars each side — the chart's turning points) inside lo..hi from bar `start` on."""
+    return sum(1 for i, v, _ in pivots if i >= start and lo <= v <= hi)
+
+
+def _pivots(window: pd.DataFrame) -> list:
+    return sorted([(i, v, "H") for i, v in _find_swing_points(window["High"].values, mode="high")] +
+                  [(i, v, "L") for i, v in _find_swing_points(window["Low"].values, mode="low")])
+
+
+def _key_levels(window: pd.DataFrame) -> list:
+    """Support / resistance zones like _sr_zones, but as tall as the stock's daily moves (_level_band) and up to two on
+    each side of the price: >= _LEVEL_MIN_TESTS swing highs/lows inside the band, within _LEVEL_MAX_DIST of the price,
+    not crossed by the closes more often than touched (the v55 AVGO rule). Among overlapping zones, the most touched.
+    TXN 18.12.2026: $297.59-301.00 (the owner's ~$298 line, closed over on 18.12); SNOW: $279.19-284.99 from 1 June."""
+    n = len(window)
+    if n < 60:
+        return []
+    closes = window["Close"].values.astype(float)
+    close = float(closes[-1])
+    band = _level_band(window)
+    piv = _pivots(window)
+    by_price = sorted(piv, key=lambda p: p[1])
+    found = []
+    for s in range(len(by_price)):
+        base = by_price[s][1]
+        grp = [p for p in by_price[s:] if p[1] <= base * (1 + band)]
+        if len(grp) < _LEVEL_MIN_TESTS:
+            continue
+        lo, hi = base, max(p[1] for p in grp)
+        mid = (lo + hi) / 2
+        if abs(mid / close - 1) > _LEVEL_MAX_DIST:
+            continue
+        first = min(p[0] for p in grp)
+        cross = _crossings(closes[first:], lo, hi)
+        if cross > _LEVEL_MAX_CROSS * len(grp):
+            continue
+        found.append({"lo": lo, "hi": hi, "n": len(grp), "first": first, "cross": cross, "dist": abs(mid / close - 1),
+                      "H": any(p[2] == "H" for p in grp), "L": any(p[2] == "L" for p in grp)})
+    found.sort(key=lambda f: (-f["n"], f["cross"], f["dist"]))
+    kept = []
+    for f in found:
+        if any(f["lo"] <= k["hi"] and k["lo"] <= f["hi"] for k in kept):
+            continue
+        side = (f["lo"] + f["hi"]) / 2 > close
+        if sum(1 for k in kept if ((k["lo"] + k["hi"]) / 2 > close) == side) >= 2:
+            continue
+        kept.append(f)
+    dates = window.index
+    out = []
+    for f in kept:
+        if close > f["hi"]:
+            he, en = ("אזור תמיכה (התנגדות שהפכה לתמיכה)", "Support zone (old resistance, now support)") if f["H"] \
+                else ("אזור תמיכה", "Support zone")
+        elif close < f["lo"]:
+            he, en = ("אזור התנגדות (תמיכה שהפכה להתנגדות)", "Resistance zone (old support, now resistance)") if f["L"] \
+                else ("אזור התנגדות", "Resistance zone")
+        else:
+            he, en = "אזור שהמחיר בודק עכשיו", "Zone the price is testing now"
+        out.append({"type": "zone", "kind": "support" if close > f["hi"] else "resistance",
+                    "lo": round(float(f["lo"]), 2), "hi": round(float(f["hi"]), 2), "from": _fmt_date(dates[f["first"]]),
+                    "to": _fmt_date(dates[-1]), "touches": f["n"], "label_he": he, "label_en": en})
+    return out
+
+def _long_trendline(hist: pd.DataFrame, kind: str) -> Optional[dict]:
+    """A trendline over up to _LONG_TL_BARS sessions (MRK 18.12.2026: from the $82.01 low of 4.11.2025 through
+    $111.57, $131.36 and $133.81 — the owner's line). No low (for a falling line: high) cuts it by more than
+    _LONG_TL_TOL, so it is unbroken today; >= _LONG_TL_MIN_TOUCHES swing points within _LONG_TL_TOUCH_TOL, spread over at
+    least _LONG_TL_MIN_SPAN sessions; within _CHART_MAX_DIST of the price. Most touches, then the longest."""
+    window = hist.tail(_LONG_TL_BARS)
+    support = kind == "support"
+    vals = (window["Low"] if support else window["High"]).values.astype(float)
+    n = len(vals)
+    if n < 200:
+        return None
+    close = float(window["Close"].iloc[-1])
+    pts = _find_swing_points(vals, mode="low" if support else "high")
+    best = None
+    for a in range(len(pts) - 1):
+        i1, v1 = pts[a]
+        if n - 1 - i1 < _LONG_TL_MIN_SPAN:
+            break
+        for b in range(a + 1, len(pts)):
+            i2, v2 = pts[b]
+            if i2 - i1 < _TL_MIN_SPAN_BARS:
+                continue
+            slope = (v2 - v1) / (i2 - i1)
+            if (support and slope <= 0) or (not support and slope >= 0):
+                continue
+            line = v1 + slope * (np.arange(i1, n) - i1)
+            if (line <= 0).any():
+                continue
+            seg = vals[i1:]
+            viol = float(((line - seg) / line).max() if support else ((seg - line) / line).max())
+            if viol > _LONG_TL_TOL:
+                continue
+            today = float(line[-1])
+            if abs(close / today - 1) > _CHART_MAX_DIST:
+                continue
+            touches = [(i, v) for i, v in pts if i >= i1 and abs(v - (v1 + slope * (i - i1))) / (v1 + slope * (i - i1)) <= _LONG_TL_TOUCH_TOL]
+            span = touches[-1][0] - touches[0][0] if touches else 0
+            if len(touches) < _LONG_TL_MIN_TOUCHES or span < _LONG_TL_MIN_SPAN:
+                continue
+            score = (len(touches), span)
+            if best is None or score > best[0]:
+                best = (score, i1, v1, today, touches)
+    if not best:
+        return None
+    _, i1, v1, today, touches = best
+    dates = window.index
+    return {
+        "type": "trend", "style": "context",
+        "label_he": "קו מגמה ארוך (עולה)" if support else "קו מגמה ארוך (יורד)",
+        "label_en": "Long rising trendline" if support else "Long falling trendline",
+        "points": [[_fmt_date(dates[i1]), round(float(v1), 2)], [_fmt_date(dates[-1]), round(today, 2)]],
+        "touches": [[_fmt_date(dates[i]), round(float(v), 2)] for i, v in touches],
+    }
+
+
+def _falling_highs_line(window: pd.DataFrame) -> Optional[dict]:
+    """Falling highs the price has not broken yet, from two highs only (SNOW 18.12.2026: $370.55 on 12.10 -> $310.24 on
+    10.12, ~$301.6 today; the owner draws it, the 3-touch rule of _fit_trendline did not). A "high" is the highest high
+    _FALLING_HIGHS_SPAN sessions either side. The second is the latest such high; the first is the HIGHEST earlier one
+    that leaves no high between them over the line (by more than _TL_TOLERANCE), at least _TL_MIN_SPAN_BARS sessions
+    before it. After the second high no close went over the line, nor a high except in the last _TL_WICK_BARS sessions.
+    Today's value is over the close and within _CHART_MAX_DIST of it."""
+    highs = window["High"].values.astype(float)
+    closes = window["Close"].values.astype(float)
+    n = len(highs)
+    if n < 60:
+        return None
+    s = _FALLING_HIGHS_SPAN
+    major = [i for i in range(n - 3) if highs[i] >= highs[max(0, i - s):i + s + 1].max()]
+    if len(major) < 2:
+        return None
+    i2 = major[-1]
+    v2 = highs[i2]
+    best = None
+    for i1 in major[:-1]:
+        v1 = highs[i1]
+        if i2 - i1 < _TL_MIN_SPAN_BARS or v1 <= v2 * 1.02:
+            continue
+        slope = (v2 - v1) / (i2 - i1)
+        line = v1 + slope * (np.arange(i1, n) - i1)
+        body = max(1, n - i1 - _TL_WICK_BARS)
+        if float(((highs[i1:i1 + body] - line[:body]) / line[:body]).max()) > _TL_TOLERANCE:
+            continue
+        if (closes[i2:] > line[i2 - i1:]).any():
+            continue
+        if best is None or v1 > best[1]:
+            best = (i1, v1, slope)
+    if not best:
+        return None
+    i1, v1, slope = best
+    today = float(v1 + slope * (n - 1 - i1))
+    close = float(closes[-1])
+    if not (close < today <= close * (1 + _CHART_MAX_DIST)):
+        return None
+    dates = window.index
+    touches = [(i, v) for i, v in _find_swing_points(highs, mode="high")
+               if i >= i1 and abs(v - (v1 + slope * (i - i1))) / (v1 + slope * (i - i1)) <= _TL_TOUCH_TOL]
+    if not any(i == i1 for i, _ in touches):
+        touches.insert(0, (i1, v1))
+    if not any(i == i2 for i, _ in touches):
+        touches.append((i2, v2))
+    touches.sort()
+    return {
+        "type": "trend", "style": "context",
+        "label_he": "שיאים יורדים (עוד לא נפרץ)", "label_en": "Falling highs (not broken yet)",
+        "points": [[_fmt_date(dates[i1]), round(float(v1), 2)], [_fmt_date(dates[-1]), round(today, 2)]],
+        "touches": [[_fmt_date(dates[i]), round(float(v), 2)] for i, v in touches],
+    }
+
+
+def _mark_ref(ln: dict) -> Optional[float]:
+    """Where a drawn line is today: a level's price, a zone's middle, a straight line's last point."""
+    if ln.get("type") == "horizontal" and ln.get("price"):
+        return float(ln["price"])
+    if ln.get("type") == "zone":
+        return (float(ln["lo"]) + float(ln["hi"])) / 2
+    if ln.get("type") == "trend" and ln.get("points"):
+        return float(ln["points"][-1][1])
+    return None
+
+
+def _chart_marks(candidates: list, extra_lines: list, hist: pd.DataFrame) -> list:
+    """The structures the stock-page chart draws, most important first (the legend numbers follow this order); the
+    150-day MA is drawn besides. The headline pattern always comes first. Then, from the other patterns (active, or
+    within _CHART_MAX_DIST), the context lines, the zones and the key levels: nothing further than _CHART_MAX_DIST from
+    the price, no horizontal line the closes crossed more than _LEVEL_MAX_CROSS times per touch (TXN $285.58: 19 / 6), one
+    structure per place (_CHART_SAME_LEVEL; a zone and a level are one kind, a rising and a falling line two, and two
+    lines of one direction that start months apart are two). A plain support the lows already cut through is dropped.
+    Order: within 1.5% of the price, then within 5%, then the rest; inside each, the most touched / longest. At most
+    _CHART_MAX_MARKS, the best of each kind first (see `slot`)."""
+    window = hist.tail(_TL_SEARCH_DAYS)
+    closes = window["Close"].values.astype(float)
+    close = float(closes[-1])
+    half = _level_band(window) / 2
+    piv = _pivots(window)
+    pos = {_fmt_date(d): k for k, d in enumerate(window.index)}
+
+    def kind_of(ln):
+        if ln.get("type") in ("horizontal", "zone"):
+            return "level"
+        if ln.get("type") == "trend" and len(ln.get("points") or []) >= 2:
+            return "up" if ln["points"][-1][1] > ln["points"][0][1] else "down"
+        return "other"
+
+    def strength(ln):
+        if ln.get("type") == "zone":
+            return float(ln.get("touches") or 0)
+        if ln.get("type") == "horizontal":
+            p = float(ln["price"])
+            return float(_band_touches(piv, p * (1 - half), p * (1 + half)))
+        if ln.get("type") == "trend":
+            tch = ln.get("touches") or []
+            span = (pos.get(tch[-1][0], 0) - pos.get(tch[0][0], 0)) if len(tch) >= 2 else 0
+            first = (ln.get("points") or [[None]])[0][0]
+            if first not in pos:              # a long line that starts before this window
+                span = max(span, _TL_SEARCH_DAYS)
+            return len(tch) + span / 100.0
+        return 0.0
+
+    def sliced(ln):
+        """A horizontal line through the middle of a sideways stretch: the v55 AVGO rule (crossed more often than touched),
+        in a band as tall as the stock's daily moves."""
+        if ln.get("type") != "horizontal":
+            return False
+        p = float(ln["price"])
+        lo, hi = p * (1 - half), p * (1 + half)
+        touched = [i for i, v, _ in piv if lo <= v <= hi]
+        k = touched[0] if touched else pos.get(ln.get("from"), 0)
+        return _crossings(closes[k:], lo, hi) > _LEVEL_MAX_CROSS * max(len(touched), 1)
+
+    lows = window["Low"].values.astype(float)
+
+    def pierced(c, ln):
+        """A plain support (not old resistance) that the lows already cut through by more than a level's height since
+        it formed (TXN $255.18: 248.13 on 3.9, 244.81 on 25.11.2026 — the owner: "line 1 is wrong"). AVGO's $289.96 was
+        never undercut and stays."""
+        if ln.get("type") != "horizontal" or ln.get("wick") != "low" or c.get("role_reversal"):
+            return False
+        k = pos.get(ln.get("from"))
+        return k is not None and float(lows[k + 1:].min(initial=np.inf)) < float(ln["price"]) * (1 - 2 * half)
+
+    # a group: (rank, lines, ref, kind, strength). rank 0 = the headline, 1 = a support the price came back to in the last
+    # _LEVEL_TEST_BARS sessions (AVGO 13.11.2026: the March low, 16% under the price, tested 5 days before — the owner
+    # wanted it on the chart however far it is), 2 = the rest
+    groups = []
+    if candidates:
+        head = candidates[0]
+        if head.get("lines"):
+            one = len(head["lines"]) == 1
+            ref = (_mark_ref(head["lines"][0]) if one else None) or head.get("key_level") or close
+            groups.append((0, list(head["lines"]), float(ref), kind_of(head["lines"][0]) if one else "pattern", 99.0))
+        for c in candidates[1:]:
+            if not c.get("lines"):
+                continue
+            if not (c.get("stage") in ("triggered", "holding") or abs(c.get("distance_pct") or 0) <= _CHART_MAX_DIST * 100):
+                continue
+            recent = c.get("days_since_test") is not None and c["days_since_test"] <= _LEVEL_TEST_BARS
+            if len(c["lines"]) == 1:
+                ln = c["lines"][0]
+                ref = _mark_ref(ln)
+                if ref is None or pierced(c, ln) or (not recent and sliced(ln)):
+                    continue
+                # + 0.5: a pattern's own line keeps its place against a zone of the same strength (AVGO $341.10)
+                groups.append((1 if recent else 2, [ln], ref, kind_of(ln), strength(ln) + 0.5))
+            elif c.get("key_level"):
+                groups.append((1 if recent else 2, list(c["lines"]), float(c["key_level"]), "pattern", 3.0))
+    for ln in extra_lines:
+        ref = _mark_ref(ln)
+        if ref is not None:
+            groups.append((2, [ln], ref, kind_of(ln), strength(ln)))
+
+    head_groups = sorted((g for g in groups if g[0] < 2), key=lambda g: g[0])
+    def near(g):           # where the price is now (TXN: the ~$298 zone) comes first, then within 5%, then the rest
+        d = abs(g[2] / close - 1)
+        return 0 if d <= 0.015 else 1 if d <= 0.05 else 2
+
+    rest = sorted((g for g in groups if g[0] == 2 and abs(g[2] / close - 1) <= _CHART_MAX_DIST),
+                  key=lambda g: (near(g), -g[4], abs(g[2] / close - 1)))
+
+    hpos = {_fmt_date(d): k for k, d in enumerate(hist.index)}
+
+    def start(g):
+        ln = g[1][0]
+        return hpos.get(ln.get("from") or (ln.get("points") or [[None]])[0][0], 0)
+
+    def same_place(g, k):
+        if abs(g[2] / k[2] - 1) > _CHART_SAME_LEVEL or "other" in (g[3], k[3]):
+            return False
+        if g[3] in ("up", "down") and g[3] == k[3]:
+            # two lines end in the same place but start months apart = two structures (MRK: the 13-month line from the
+            # $82.01 low and the line from 4 August, 1.8% under it today — the owner wants the long one)
+            return abs(start(g) - start(k)) <= 40
+        return g[3] == k[3] or {g[3], k[3]} == {"pattern", "level"}
+
+    def slot(g):
+        return g[3] + (("-above" if g[2] > close else "-below") if g[3] == "level" else "")
+
+    # two passes: first the best of each kind (a level under the price, one over it, a rising line, a falling line), then
+    # the strongest of what is left — MRK: the falling line from the $156.92 top was crowded out by horizontal zones
+    ordered = head_groups + rest
+    kept, slots = [], set()
+    for second in (False, True):
+        for g in ordered:
+            if len(kept) >= _CHART_MAX_MARKS:
+                break
+            if any(g is k for k in kept) or (g[0] and not second and slot(g) in slots):
+                continue
+            if g[0] and any(same_place(g, k) for k in kept):
+                continue
+            kept.append(g)
+            slots.add(slot(g))
+    kept.sort(key=lambda g: next(i for i, o in enumerate(ordered) if o is g))
+    return [ln for g in kept for ln in g[1]]
+
+
 def _snap_horizontal_lines(candidates: list, hist: pd.DataFrame) -> None:
     """Display-only (v18, owner's request): a horizontal level that is the AVERAGE of several highs/lows (the
     resistance/support cluster rules, shared with the scanner) does not sit on any one wick, so on the chart the line
@@ -5239,14 +5600,36 @@ def get_technical_setup(ticker: str):
     except Exception as e:
         print(f"[warn] technical-setup {ticker}: S/R zones failed: {type(e).__name__}: {e}")
 
-    # The chart covers 160 bars, or more (up to _TL_SEARCH_DAYS + 10) when a drawn line starts earlier — a line whose
+    # v100: what the chart draws, most important first (_chart_marks); the frontend draws chart_marks + the 150-day MA
+    extra = list(context_lines) + list(zones)
+    try:
+        for kind in ("support", "resistance"):
+            ln = _long_trendline(hist, kind)
+            if ln:
+                extra.append(ln)
+        fh = _falling_highs_line(hist.tail(_TL_SEARCH_DAYS))
+        if fh:
+            extra.append(fh)
+        extra += _key_levels(hist.tail(_TL_SEARCH_DAYS))
+    except Exception as e:
+        print(f"[warn] technical-setup {ticker}: key levels / long lines failed: {type(e).__name__}: {e}")
+    try:
+        chart_marks = _chart_marks(candidates, extra, hist)
+    except Exception as e:
+        print(f"[warn] technical-setup {ticker}: choosing the chart's lines failed: {type(e).__name__}: {e}")
+        chart_marks = None
+
+    # The chart covers 160 bars, or more (up to _LONG_TL_BARS + 10) when a drawn line starts earlier — a line whose
     # start is off the chart used to be silently dropped by the frontend.
-    starts = [ln.get("from") or (ln.get("points") or [[None]])[0][0]
-              for c in candidates for ln in c.get("lines", [])] + [ln["points"][0][0] for ln in context_lines] \
-             + [z["from"] for z in zones]
+    if chart_marks is not None:
+        starts = [ln.get("from") or (ln.get("points") or [[None]])[0][0] for ln in chart_marks]
+    else:
+        starts = [ln.get("from") or (ln.get("points") or [[None]])[0][0]
+                  for c in candidates for ln in c.get("lines", [])] + [ln["points"][0][0] for ln in context_lines] \
+                 + [z["from"] for z in zones]
     pos = {_fmt_date(d): k for k, d in enumerate(hist.index)}
     first = min((pos[s] for s in starts if s in pos), default=len(hist) - 152)
-    n_bars = min(max(160, len(hist) - first + 8), _TL_SEARCH_DAYS + 10)
+    n_bars = min(max(160, len(hist) - first + 8), _LONG_TL_BARS + 10)
     if n_bars != 160:
         tail_hist = hist.tail(n_bars)
         price_series = [
@@ -5264,6 +5647,7 @@ def get_technical_setup(ticker: str):
         "price_series": price_series,
         "context_lines": context_lines,
         "zones": zones,
+        "chart_marks": chart_marks,
         "ma150": ma150,
     }
 
