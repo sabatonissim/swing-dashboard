@@ -514,7 +514,16 @@ def check_digest(cur) -> List[dict]:
     if few:
         odd.append(few)
     move = (p.get("market") or {}).get("move") or "no numbers saved"
-    return [_line("digest.main_story", "warn" if odd else "ok", f"{r['day']}: {'; '.join(odd) or 'market move: ' + move}", len(odd))]
+    return [_line("digest.main_story", "warn" if odd else "ok", f"{r['day']}: {'; '.join(odd) or 'market move: ' + move}", len(odd)),
+            hebrew_line(r["day"], p)]
+
+
+def hebrew_line(day, p: dict) -> dict:
+    """v99: 19-20.12.2026 the daily summary stayed in English on the Hebrew site for two days, and nothing said so."""
+    if not re.search(r"[א-ת]", p.get("overview_he") or ""):
+        return _line("digest.hebrew", "fail", f"{day}: the Hebrew summary is in English — "
+                     f"{p.get('he_error') or 'the model and the translator both failed'} (ai_digest.py translates it again every hour)")
+    return _line("digest.hebrew", "ok", f"{day}: Hebrew by the {p.get('he_by') or 'model'}")
 
 
 def theme_sources_problems(p: dict) -> List[str]:
@@ -695,6 +704,43 @@ def calendar_lines(get_conn, today: date) -> List[dict]:
     return [calendar_line(today), collector_line(info, today)]
 
 
+LLM_PROBE_STALE_DAYS = 45
+
+
+def llm_probe_line(probe: Optional[dict], age_days: Optional[float]) -> dict:
+    """v99: the last 'AI Digest (manual test)' probe (llm_provider.probe): which models pass the Hebrew test, how fast,
+    and whether a model in LLM_MODELS / LLM_MODELS_DIGEST no longer answers. The Actions log is not readable — this is."""
+    if not probe:
+        return _line("ai.models", "info", "no probe stored yet — Actions → AI Digest (manual test) → mode probe")
+    models = probe.get("models") or []
+    passed = [m for m in models if m.get("ok")]
+    configured = list(dict.fromkeys((probe.get("configured") or []) + (probe.get("configured_digest") or [])))
+    dead = [m for m in configured if m in (probe.get("dead") or [])]
+    failed_he = [m["model"] for m in models if not m.get("ok") and m["model"] in configured]
+    new = [m["model"] for m in passed if m["model"] not in configured]
+    text = (f"probe {str(probe.get('at', ''))[:10]}: Hebrew test passed by "
+            + (", ".join(f"{m['model']} {m['sec']}s" for m in passed[:8]) or "none")
+            + (f"; not in use yet: {', '.join(new[:5])}" if new else "")
+            + (f"; in use but NOT answering: {', '.join(dead)}" if dead else "")
+            + (f"; in use but failed the Hebrew test: {', '.join(failed_he)}" if failed_he else ""))
+    if age_days is not None and age_days > LLM_PROBE_STALE_DAYS:
+        text += f"; the probe is {int(age_days)} days old — run it again (new models come out often)"
+    status = "warn" if dead or failed_he else "info"
+    return _line("ai.models", status, text, len(passed))
+
+
+def check_llm_probe(cur) -> List[dict]:
+    cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return [llm_probe_line(None, None)]
+    cur.execute("""SELECT payload, EXTRACT(EPOCH FROM (NOW() - updated_at)) / 86400 AS days
+                   FROM econ_snapshots WHERE skey = 'llm-probe'""")
+    row = cur.fetchone()
+    if not row:
+        return [llm_probe_line(None, None)]
+    return [llm_probe_line(json.loads(row["payload"]), float(row["days"]))]
+
+
 def check_db_size(cur) -> List[dict]:
     """v34: nothing watched the database's size, and news and scan rows are never deleted."""
     cur.execute("SELECT pg_database_size(current_database()) / 1048576 AS mb")
@@ -754,6 +800,7 @@ def main() -> int:
                           ("history", lambda: check_history(cur, now.date())),
                           ("themes timeline", lambda: check_theme_timeline(cur)),
                           ("reactions", lambda: check_reactions(cur)),
+                          ("ai models", lambda: check_llm_probe(cur)),
                           ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:

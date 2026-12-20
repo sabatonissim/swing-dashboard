@@ -5338,6 +5338,160 @@ def test_v82_calendar_applied_and_watched(monkeypatch):
             assert "python -u calendar_refresh.py" in text and "continue-on-error: true" in text
 
 
+def test_v99_upcoming_previous_is_the_latest_reading(monkeypatch):
+    """v99: claims 24.12 showed "previous 198K" (saved when the event entered the calendar) while the latest
+    reading was 181K — the saved "previous" of an upcoming release was never replaced."""
+    import inspect
+    import econ_calendar as ec
+    from datetime import date, datetime, timedelta, timezone
+    d_next, d_later, d_past = date(2099, 12, 24), date(2099, 12, 31), date(2000, 1, 6)
+
+    def occ(d):
+        return dict(type="claims", date=d, estimated=False, when=ec._et_dt(d, "08:30"), sources={"schedule": "rule"})
+
+    saved = {("claims", d_next): dict(forecast=None, previous="198K", actual=None, period=None),
+             ("claims", d_later): dict(forecast=None, previous="202K", actual=None, period=None),
+             ("claims", d_past): dict(forecast=None, previous="210K", actual="205K", period=None)}
+    written = []
+    real_save = inspect.getsource(ec.db_save)
+
+    class InLine:                                                 # (the browser check has no threads)
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def map(self, fn, items):
+            return [fn(x) for x in items]
+    monkeypatch.setattr(ec, "ThreadPoolExecutor", InLine)
+    monkeypatch.setattr(ec, "apply_collected", lambda gc: None)
+    monkeypatch.setattr(ec, "ensure_table", lambda gc: None)
+    monkeypatch.setattr(ec, "db_load", lambda gc, s, e: saved)
+    monkeypatch.setattr(ec, "db_save", lambda gc, occs, sv: written.extend(occs))
+    monkeypatch.setattr(ec, "_merge", lambda s, e, now: ({("claims", d): occ(d) for d in (d_next, d_later, d_past)}, set()))
+    latest = {"v": "181K"}
+
+    def fake_latest(t):
+        if latest["v"] is None:
+            raise RuntimeError("series store down")
+        return latest["v"]
+    monkeypatch.setattr(ec, "fred_latest", fake_latest)
+    res = ec._build_range(lambda: None, date(2000, 1, 1), date(2099, 12, 31), 3)
+    prev = {e["date_et"]: e["previous"] for e in res["events"]}
+    assert prev[d_next.isoformat()] == "181K" and prev[d_later.isoformat()] == "181K"
+    assert prev[d_past.isoformat()] == "210K"                     # a released event keeps its stored previous
+    assert all("_saved_previous" not in o for o in written)
+    latest["v"] = None                                            # latest unreadable -> the stored one, not empty
+    res = ec._build_range(lambda: None, date(2000, 1, 1), date(2099, 12, 31), 3)
+    assert {e["date_et"]: e["previous"] for e in res["events"]}[d_next.isoformat()] == "198K"
+    assert "previous = COALESCE(EXCLUDED.previous, econ_events.previous)" in real_save   # newest wins in the table too
+
+
+def test_v99_model_probe_rates_hebrew_and_reports_it():
+    import llm_provider as lp
+    import data_health as dh
+    good = "מניות Nvidia ירדו ב-3.2% ביום שלישי, ה-S&P 500 ירד ב-0.4% והתשואה לעשר שנים עלתה ל-4.31%."
+    share, kept = lp.hebrew_score(good)
+    assert share >= 0.8 and kept == 3
+    assert lp.hebrew_score("Nvidia shares fell 3.2% while the S&P 500 slipped 0.4% to 4.31%.")[0] < 0.1
+    assert lp.hebrew_score("מניות Nvidia ירדו ב-3% והמדד ירד")[1] == 0                   # numbers lost
+    probe = {"at": "2026-12-21T10:00:00Z", "configured": ["a", "dead-one"], "configured_digest": ["big"],
+             "dead": ["dead-one", "x"], "models": [
+                 {"model": "new-1", "ok": True, "sec": 2.1}, {"model": "a", "ok": True, "sec": 3.0},
+                 {"model": "big", "ok": False, "sec": 9.0}]}
+    line = dh.llm_probe_line(probe, 1.0)
+    assert line["status"] == "warn" and line["value"] == 2
+    assert "not in use yet: new-1" in line["detail"] and "NOT answering: dead-one" in line["detail"]
+    assert "failed the Hebrew test: big" in line["detail"]
+    calm = dh.llm_probe_line(dict(probe, configured=["a"], configured_digest=[]), 60.0)
+    assert calm["status"] == "info" and "60 days old" in calm["detail"]
+    assert dh.llm_probe_line(None, None)["status"] == "info"
+
+
+def test_v99_summary_without_hebrew_is_told_and_translated_again(monkeypatch):
+    """19-20.12.2026: the daily summary's Hebrew fields held the English text (model and translator both failed)."""
+    import json
+    import ai_digest as ad
+    import data_health as dh
+    en = {"overview_en": "On Friday the S&P 500 rose 1.46%.", "overview_he": "On Friday the S&P 500 rose 1.46%.",
+          "topics": [{"title_en": "Fed", "summary_en": "s", "impact_en": "i", "title_he": "Fed", "summary_he": "s", "impact_he": "i"}]}
+    assert not ad.has_hebrew(en)
+    assert dh.hebrew_line("2026-12-19", dict(en, he_error="no usable answer"))["status"] == "fail"
+    assert "no usable answer" in dh.hebrew_line("2026-12-19", dict(en, he_error="no usable answer"))["detail"]
+    monkeypatch.setattr(ad, "_ask", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no usable answer — last: x")))
+    out = ad._add_hebrew(json.loads(json.dumps(en)), lambda t: t, None, 0)          # translator gives the English back
+    assert out["he_by"] == "none" and out["he_error"].startswith("no usable answer") and not ad.has_hebrew(out)
+    out = ad._add_hebrew(json.loads(json.dumps(en)), lambda t: "בעברית " + t, None, 0)
+    assert out["he_by"] == "translator" and ad.has_hebrew(out)
+    monkeypatch.setattr(ad, "_ask", lambda *a, **k: ({"overview": "ביום שישי עלה", "topics": [
+        {"title": "הפד", "summary": "ס", "impact": "ה"}]}, "m"))
+    out = ad._add_hebrew(dict(json.loads(json.dumps(en)), he_error="old"), lambda t: t, None, 0)
+    assert out["he_by"] == "model" and "he_error" not in out and ad.has_hebrew(out)
+    assert dh.hebrew_line("2026-12-21", out)["status"] == "ok"
+
+    class Cur:
+        def __init__(self, store):
+            self.store, self.row = store, None
+
+        def execute(self, sql, args):
+            if sql.startswith("SELECT"):
+                self.row = (self.store.get(args[0]),) if args[0] in self.store else None
+            else:
+                self.store[args[1]] = args[0]
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            pass
+
+    class Conn:
+        def __init__(self, store):
+            self.store = store
+
+        def cursor(self):
+            return Cur(self.store)
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+    from datetime import date
+    store = {date(2026, 12, 19): json.dumps(en), date(2026, 12, 20): json.dumps(out)}
+    assert ad.repair_hebrew(lambda: Conn(store), lambda t: t, [date(2026, 12, 19), date(2026, 12, 20), date(2026, 12, 21)])
+    assert ad.has_hebrew(json.loads(store[date(2026, 12, 19)]))
+
+
+def test_v99_move_reasons_never_keeps_a_visitor_waiting(api, monkeypatch):
+    """v99: live.speed showed /api/move-reasons at 12.7 s — the visitor waited for the whole rebuild (Yahoo + news)."""
+    import sys as _sys
+    import time
+    if _sys.platform == "emscripten":
+        pytest.skip("no threads in the browser check; GitHub Actions runs it")
+    built = []
+    monkeypatch.setattr(api, "_build_move_reasons", lambda movers: built.append(len(movers)) or {"NEW": {"size": "rare"}})
+    monkeypatch.setattr(api, "_movers_cache", {"data": [{"ticker": "NEW", "session": "regular", "change_pct": 9}], "ts": time.time()})
+    old = {"items": {"OLD": {"size": "large"}}, "as_of": "x"}
+    monkeypatch.setattr(api, "_move_reasons_cache", {"ts": time.time() - 3600, "data": old, "key": (("OLD", "regular"),)})
+    monkeypatch.setattr(api, "_move_reasons_bg", {"on": False, "tried": 0.0})
+    assert api.move_reasons() is old                              # served at once, not after the rebuild
+    for _ in range(100):
+        if api._move_reasons_cache["data"] is not old:
+            break
+        time.sleep(0.02)
+    assert built == [1] and api._move_reasons_cache["data"]["items"] == {"NEW": {"size": "rare"}}
+    assert api._move_reasons_bg["on"] is False
+    api.move_reasons()                                            # fresh now: no second rebuild
+    assert built == [1]
+    monkeypatch.setattr(api, "_move_reasons_cache", {"ts": 0.0, "data": None, "key": None})
+    assert api.move_reasons()["items"] == {"NEW": {"size": "rare"}} and built == [1, 1]   # nothing to serve: waits
+
+
 def test_v82b_theme_climb():
     """v82b: the bigger picture behind "since" — cyber was "hot since 2.12" while it had climbed from the April low."""
     import themes

@@ -205,10 +205,52 @@ def probe():
     for mid, status, dt, text in results:
         print(f"[probe] {status:<14} {dt:5.1f}s  {mid}  {text!r}")
     good = sorted([r for r in results if r[1] == "WORKS"], key=lambda r: r[2])
+    LAST_PROBE.clear()
+    LAST_PROBE.update(at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), listed=len(ids),
+                      configured=_models(), configured_digest=[m.strip() for m in _setting("LLM_MODELS_DIGEST").split(",") if m.strip()],
+                      dead=[r[0] for r in results if r[1] != "WORKS"], models=[])
     if not good:
         print("[probe] NO model answered. Check the key, or try again later (the provider may be overloaded).")
         return []
-    names = [r[0] for r in good]
-    print("\n[probe] WORKING models, fastest first. Put this in the LLM_MODELS variable:\n")
+
+    # v99: "answers OK" is not "writes good Hebrew" — every working model gets the site's real kind of task
+    def hebrew(r):
+        mid = r[0]
+        t0 = time.time()
+        try:
+            text = _try_model(base, key, mid, [{"role": "user", "content": HEBREW_TEST}], 500, 0.2)
+        except Exception as e:  # noqa: BLE001
+            return dict(model=mid, ok=False, sec=round(time.time() - t0, 1), error=str(e)[:120])
+        share, kept = hebrew_score(text)
+        return dict(model=mid, ok=share >= 0.8 and kept == len(HEBREW_TEST_NUMBERS), sec=round(time.time() - t0, 1),
+                    hebrew=share, numbers=kept, sample=text[:220])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rated = list(pool.map(hebrew, good))
+    rated.sort(key=lambda x: (not x["ok"], x["sec"]))
+    LAST_PROBE["models"] = rated
+    for x in rated:
+        print(f"[probe] hebrew {'PASS' if x['ok'] else 'FAIL':4} {x['sec']:5.1f}s  {x['model']}  "
+              f"{x.get('hebrew')} {x.get('numbers')} {x.get('sample', x.get('error', ''))[:80]!r}")
+    names = [x["model"] for x in rated if x["ok"]] or [r[0] for r in good]
+    print("\n[probe] WORKING models (Hebrew test passed), fastest first. Put this in the LLM_MODELS variable:\n")
     print("LLM_MODELS=" + ",".join(names[:4]))
     return names
+
+
+# v99: the probe's own Hebrew test — a real kind of headline, with numbers that must come through unchanged
+HEBREW_TEST_NUMBERS = ("3.2%", "0.4%", "4.31%")
+HEBREW_TEST = ("Translate this market news paragraph into natural, fluent Hebrew for Israeli investors. Keep company "
+               "names, tickers and every number exactly as written. Answer with the Hebrew text only.\n\n"
+               "Nvidia shares fell 3.2% on Tuesday after the Commerce Department said it would tighten export rules on "
+               "advanced AI chips to China, while the S&P 500 slipped 0.4% and the 10-year Treasury yield rose to 4.31%.")
+LAST_PROBE = {}           # filled by probe(); ai_digest.py --probe stores it (econ_snapshots 'llm-probe') for data_health
+
+
+def hebrew_score(text):
+    """(share of Hebrew among the letters, how many of the test's numbers came through unchanged)."""
+    letters = re.findall(r"[A-Za-z\u05D0-\u05EA]", text or "")
+    he = sum(1 for c in letters if "\u05D0" <= c <= "\u05EA")
+    share = round(he / len(letters), 2) if letters else 0.0
+    kept = sum(1 for n in HEBREW_TEST_NUMBERS if n in (text or "") or n.replace("%", "") in (text or ""))
+    return share, kept

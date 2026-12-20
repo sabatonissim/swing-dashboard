@@ -1104,7 +1104,7 @@ def db_save(get_conn, occs, saved):
                 VALUES (%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT (event_key) DO UPDATE SET
                   forecast = COALESCE(EXCLUDED.forecast, econ_events.forecast),
-                  previous = COALESCE(econ_events.previous, EXCLUDED.previous),
+                  previous = COALESCE(EXCLUDED.previous, econ_events.previous),   -- v99: newest wins (was frozen)
                   actual   = COALESCE(econ_events.actual, EXCLUDED.actual),
                   period   = COALESCE(EXCLUDED.period, econ_events.period),
                   updated_at = NOW()""", r)
@@ -1372,11 +1372,19 @@ def _build_range(get_conn, start, end, lookback_days, limit=None):
                                period=sv.get("period"), sources={"schedule": "saved"})
 
     # 3) saved values fill gaps (forecast that already rolled off the free feed, stored actuals)
+    #    v99: NOT the "previous" of an upcoming release — that is the latest published reading, which changes
+    #    every week for jobless claims (the saved one froze at 198K while the latest was 181K). It is kept
+    #    aside and used only when the latest reading cannot be read.
     for (t, d), sv in saved.items():
         if (t, d) in occ:
+            o = occ[(t, d)]
+            upcoming = bool(CATALOG[t]["fred"]) and o["when"].astimezone(UTC) > now_utc
             for k in ("forecast", "previous", "actual"):
-                if sv.get(k) and not occ[(t, d)].get(k):
-                    occ[(t, d)][k] = sv[k]
+                if sv.get(k) and not o.get(k):
+                    if k == "previous" and upcoming:
+                        o["_saved_previous"] = sv[k]
+                        continue
+                    o[k] = sv[k]
 
     # 4) actuals for events released in the last few days; previous for upcoming ones
     def enrich(o):
@@ -1403,6 +1411,10 @@ def _build_range(get_conn, start, end, lookback_days, limit=None):
             _set_status("actual", True)
         except Exception as e:  # noqa: BLE001
             _set_status("actual", False, e)
+        finally:
+            saved_prev = o.pop("_saved_previous", None)
+            if saved_prev and not o.get("previous"):
+                o["previous"] = saved_prev          # latest reading unavailable -> the stored one
 
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(enrich, list(occ.values())))

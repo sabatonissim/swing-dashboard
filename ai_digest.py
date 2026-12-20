@@ -1826,22 +1826,32 @@ def _add_hebrew(payload, translate_fn, cache_from, deadline):
     en = _english_blob(payload)
     texts = [en["overview"]] + [t[k] for t in en["topics"] for k in ("title", "summary", "impact") if t[k]]
     he = None
+    payload.pop("he_error", None)
     if not all(x in known for x in texts):
         try:
             he, _ = _ask(SYSTEM_HE, json.dumps(en, ensure_ascii=False), lambda t: clean_hebrew(t, en), 3000, deadline)
         except RuntimeError as e:
             print(f"[ai_digest] the Hebrew falls back to the translator ({e})")
+            payload["he_error"] = str(e)[:300]   # v99: 19-20.12 the whole summary stayed English; the log is not readable
     if he:
         payload["overview_he"] = he["overview"]
         for t, h in zip(payload["topics"], he["topics"]):
             t["title_he"], t["summary_he"], t["impact_he"] = h["title"], h["summary"], h["impact"]
+        payload["he_by"] = "model"
         return payload
     payload["overview_he"] = re.sub(r"(?:למה|מדוע|מַדוּעַ)\s*:", "הסיבה:", _he(payload["overview_en"], translate_fn, known))
     for t in payload["topics"]:
         t["title_he"] = _he(t["title_en"], translate_fn, known)
         t["summary_he"] = _he(t["summary_en"], translate_fn, known)
         t["impact_he"] = _he(t["impact_en"], translate_fn, known)
+    payload["he_by"] = "translator" if has_hebrew(payload) else "none"
     return payload
+
+
+def has_hebrew(payload):
+    """v99: the overview and every topic title have Hebrew letters (else the Hebrew site shows English)."""
+    texts = [payload.get("overview_he") or ""] + [t.get("title_he") or "" for t in payload.get("topics") or []]
+    return all(re.search(r"[א-ת]", x) for x in texts if x is not None) and bool(texts[0])
 
 
 # ------------------------------------------------------------------ one day
@@ -1960,6 +1970,38 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
     return True
 
 
+def repair_hebrew(get_conn, translate_fn, days):
+    """v99 (19-20.12.2026: the summaries of both days stayed in English on the Hebrew site): a day whose saved summary
+    has no Hebrew gets only its Hebrew again — one model call, nothing else is rewritten. True if one was fixed."""
+    fixed = False
+    for day in days:
+        try:
+            with _connected(get_conn) as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT payload FROM ai_daily_digests WHERE day = %s", (day,))
+                r = cur.fetchone()
+                cur.close()
+            if not r:
+                continue
+            payload = json.loads(r[0])
+            if has_hebrew(payload) or not payload.get("overview_en"):
+                continue
+            print(f"[ai_digest] {day}: the saved summary has no Hebrew — translating it again")
+            with _digest_models():
+                payload = _add_hebrew(payload, translate_fn, None, time.time() + UPDATE_BUDGET_SEC)
+            if not has_hebrew(payload):
+                print(f"[ai_digest] {day}: still no Hebrew ({payload.get('he_error') or 'translator failed'})")
+            with _connected(get_conn) as conn:     # also when it failed: he_error tells why (/api/daily-digest)
+                cur = conn.cursor()
+                cur.execute("UPDATE ai_daily_digests SET payload = %s WHERE day = %s", (json.dumps(payload, ensure_ascii=False), day))
+                conn.commit()
+                cur.close()
+            fixed |= has_hebrew(payload)
+        except Exception as e:  # noqa: BLE001
+            print(f"[ai_digest] {day}: Hebrew repair failed (non-fatal): {type(e).__name__}: {e}")
+    return fixed
+
+
 def _mark_final(conn, day):
     cur = conn.cursor()
     cur.execute("UPDATE ai_daily_digests SET is_final = TRUE WHERE day = %s", (day,))
@@ -1990,6 +2032,8 @@ def maybe_generate(get_conn, translate_fn, force=False):
                 _mark_final(conn, d)
         # 2) today
         saved |= _update_day(get_conn, today, translate_fn, force=force)
+        # 3) v99: a summary saved without its Hebrew (model and translator both failed) is translated again
+        saved |= repair_hebrew(get_conn, translate_fn, [today - timedelta(days=1), today])
         with _connected(get_conn) as conn:
             cur = conn.cursor()
             cur.execute("DELETE FROM ai_daily_digests WHERE day < %s", (today - timedelta(days=KEEP_DAYS),))
@@ -2044,7 +2088,14 @@ if __name__ == "__main__":
     import db_meter                       # v38: what this run reads from the database (data_health.py reports it)
     db_meter.install()
     if "--probe" in sys.argv:
-        sys.exit(0 if llm_provider.probe() else 1)
+        names = llm_provider.probe()
+        if llm_provider.LAST_PROBE and os.environ.get("DATABASE_URL"):
+            # v99: the result is kept (econ_snapshots 'llm-probe') and read by data_health.py — the log is not readable
+            import psycopg2
+            import econ_calendar
+            econ_calendar.snap_save(lambda: psycopg2.connect(os.environ["DATABASE_URL"]), "llm-probe", llm_provider.LAST_PROBE)
+            print("[probe] result stored (econ_snapshots 'llm-probe') — /api/data-health shows it after its next run")
+        sys.exit(0 if names else 1)
     import pipeline_b_news_aggregator as pb
     if "--backfill" in sys.argv:
         i = sys.argv.index("--backfill")

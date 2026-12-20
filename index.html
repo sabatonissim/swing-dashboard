@@ -10200,7 +10200,12 @@ function renderToday(){
     if(at && isFinite(at.getTime())) notes.push((en ? 'updated ' : 'עודכן ') + at.toLocaleTimeString(en ? 'en-GB' : 'he-IL', {hour:'2-digit', minute:'2-digit'}));
   }
   document.getElementById('today-sub').textContent = notes.join(' · ');
-  document.getElementById('today-text').textContent = text;
+  const tt = document.getElementById('today-text');
+  tt.textContent = text;
+  // v99: 19-20.12 the Hebrew summary held English and showed right-to-left, the full stop at the start. English = ltr
+  const latin = !!text && !/[א-ת]/.test(text);
+  tt.style.direction = latin ? 'ltr' : '';
+  tt.style.textAlign = latin ? 'left' : '';
   document.getElementById('today-more').textContent = en ? 'Full summary' : 'לסיכום המלא';
   renderTodayEvent();                 // v61
   renderMarketDaysNote();             // v62

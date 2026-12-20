@@ -7233,14 +7233,35 @@ def move_reasons():
         return c["data"]
     if not movers:
         return {"items": {}, "as_of": None}
-    with _move_reasons_lock:
+    if c["data"] is not None and time.time() - c["ts"] < MOVE_REASONS_STALE_MAX:
+        # v99 (live.speed 20.12: a visitor waited 12.7 s for the rebuild): the copy we have is served at once and the
+        # new one is built in the background — one at a time, at most one per 5 minutes when the list changed
+        if time.time() - max(c["ts"], _move_reasons_bg["tried"]) >= 5 * 60 and not _move_reasons_bg["on"]:
+            _move_reasons_bg.update(on=True, tried=time.time())
+            ctx = contextvars.copy_context()
+            threading.Thread(target=lambda: ctx.run(_move_reasons_rebuild, movers, key), daemon=True).start()
+        return c["data"]
+    with _move_reasons_lock:                       # nothing to serve yet (first visitor after a restart): wait
         if c["data"] is not None and c["key"] == key and time.time() - c["ts"] < _move_reasons_ttl():
             return c["data"]
-        if c["data"] is not None and time.time() - c["ts"] < 5 * 60:
-            return c["data"]                       # the list changed a moment ago: at most one rebuild per 5 minutes
         data = {"items": _build_move_reasons(movers), "as_of": dt.now(timezone.utc).isoformat()}
         c.update(ts=time.time(), data=data, key=key)
         return data
+
+
+MOVE_REASONS_STALE_MAX = 6 * 3600
+_move_reasons_bg = {"on": False, "tried": 0.0}
+
+
+def _move_reasons_rebuild(movers, key):
+    try:
+        with _move_reasons_lock:
+            data = {"items": _build_move_reasons(movers), "as_of": dt.now(timezone.utc).isoformat()}
+            _move_reasons_cache.update(ts=time.time(), data=data, key=key)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] move-reasons: background rebuild failed: {type(e).__name__}: {e}")
+    finally:
+        _move_reasons_bg["on"] = False
 
 
 @app.get("/api/market-movers")
