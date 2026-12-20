@@ -1690,10 +1690,10 @@ html[lang="he"] .cal-pill{direction:rtl;text-align:right;}
    small button = add its class here. */
 @media (pointer:coarse){
   .today-more,.rg-more,.since-link,.focus-more,.daily-digest-btn,.sector-btn,.macro-more-btn,.mode-btn,.chart-tab,
-  .movers-toggle-btn,.hx-link,.demo-chip,.rg-chip,.pf-tk,.cal-nav-btn,#lang-toggle,#site-links a,.ts-bell{position:relative;}
+  .movers-toggle-btn,.hx-link,.demo-chip,.rg-chip,.pf-tk,.cal-nav-btn,#lang-toggle,#site-links a,.ts-bell,.intro-tour{position:relative;}
   .today-more::after,.rg-more::after,.since-link::after,.focus-more::after,.daily-digest-btn::after,.sector-btn::after,
   .macro-more-btn::after,.mode-btn::after,.chart-tab::after,.movers-toggle-btn::after,.hx-link::after,.demo-chip::after,
-  .rg-chip::after,.pf-tk::after,.cal-nav-btn::after,#lang-toggle::after,#site-links a::after,.ts-bell::after{
+  .rg-chip::after,.pf-tk::after,.cal-nav-btn::after,#lang-toggle::after,#site-links a::after,.ts-bell::after,.intro-tour::after{
     content:"";position:absolute;left:-3px;right:-3px;top:50%;height:40px;transform:translateY(-50%);}
   .fund-info::after{content:"";position:absolute;left:50%;top:50%;width:36px;height:36px;transform:translate(-50%,-50%);}
 }</style>
@@ -6697,7 +6697,9 @@ function companyProfileHtml(quote, prof){
   const p = prof && prof.available ? ((en ? prof.en : prof.he) || prof.en) : null;
   const f = (prof && prof.available && prof.facts) || {};
   const facts = [
-    [quote.sector, quote.sub_industry].filter(Boolean).join(' · ') || f.industry,
+    // v99d: the sector and sub-industry in Hebrew ("Information Technology · Semiconductors" on the Hebrew page)
+    [quote.sector && sectorLabel(quote.sector), quote.sub_industry && (en ? quote.sub_industry : ((typeof SUBIND_HE !== 'undefined' && SUBIND_HE[quote.sub_industry]) || quote.sub_industry))]
+      .filter(Boolean).join(' · ') || f.industry,
     f.hq ? (en ? 'HQ: ' : 'מטה: ') + f.hq : '',
     f.employees ? (en ? `~${Number(f.employees).toLocaleString('en-US')} employees` : `כ-${Number(f.employees).toLocaleString('en-US')} עובדים`) : '',
   ].filter(Boolean).map(escH).join(' · ');
