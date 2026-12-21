@@ -79,6 +79,7 @@ import scheduler      # starts the GitHub Actions workflows at exact ET times (s
 import db_meter       # v38: counts what each endpoint reads from the database (data_health.py reports it)
 import visits         # v70: the visitor log (a table in the database)
 from price_splits import fix_unadjusted_splits, install_close_fix   # v65: splits Yahoo has not applied yet (also the scanner)
+from price_splits import FUTURES_ROOTS, futures_contract   # v102: a futures change inside one contract
 install_close_fix()   # v93: a daily bar Yahoo sends without its close (every yfinance call of the server)
 db_meter.install("server", flush_every=db_meter.SERVER_FLUSH_EVERY, prune=True)
 
@@ -6820,6 +6821,27 @@ MORNING_BRIEF_WINDOW_ET = (8 * 60, 9 * 60 + 25)    # from 08:00 ET; a server tha
 _morning_brief_done = None                         # the ET date the brief went out (v34: one database visit a day)
 
 
+_futures_contract_cache = {}        # {"ES=F": (time, "ESH27.CME")}
+
+
+def _futures_closes(symbol: str):
+    """v102: daily closes of the contract `symbol` (ES=F, GC=F...) shows now. The bars of ES=F itself join two contracts when
+    one expires: 21.12.2026 "+3.2%" instead of +0.3%. None = not known, and then no number is shown. The contract is kept an hour."""
+    hit = _futures_contract_cache.get(symbol)
+    contract = hit[1] if hit and time.time() - hit[0] < 3600 else None
+    if not contract:
+        t = yf.Ticker(symbol)
+        t.history(period="5d", interval="1d", auto_adjust=False)
+        name = (t.history_metadata or {}).get("shortName")
+        contract = futures_contract(symbol, name)
+        if not contract:
+            print(f"[warn] {symbol}: the contract is not known from the name {name!r}")
+            return None
+        _futures_contract_cache[symbol] = (time.time(), contract)
+    hist = yf.Ticker(contract).history(period="7d", interval="1d", auto_adjust=False)
+    return hist["Close"].dropna() if hist is not None and not hist.empty else None
+
+
 def _brief_moves(tickers: list) -> dict:
     """v80h: {ticker: % of the latest price (pre-market included) vs the last regular close before today}. Two batched chart
     downloads (work from Render); a stock with no trade today is left out. Also the index futures (ES=F, NQ=F)."""
@@ -6841,6 +6863,14 @@ def _brief_moves(tickers: list) -> dict:
         if daily is None or intra is None or t not in daily.columns or t not in intra.columns:
             continue
         d = pd.to_numeric(daily[t], errors="coerce").dropna()
+        if t in FUTURES_ROOTS:
+            try:
+                d = _futures_closes(t)
+            except Exception as e:  # noqa: BLE001 — without its own contract no number is told
+                print(f"[warn] {t}: {type(e).__name__}: {e}")
+                d = None
+            if d is None:
+                continue
         d = d[[pd.Timestamp(i).date() < today for i in d.index]]
         s = pd.to_numeric(intra[t], errors="coerce").dropna()
         if d.empty or s.empty:
@@ -8179,8 +8209,11 @@ MARKET_TICKER_CACHE_TTL = 90  # seconds — this doesn't need to be live-live, j
 def _market_ticker_quote(entry: dict) -> Optional[dict]:
     sym = entry["symbol"]
     try:
-        hist = yf.Ticker(sym).history(period="5d", interval="1d")
-        closes = hist["Close"].dropna() if hist is not None and not hist.empty else None
+        if sym in FUTURES_ROOTS:                       # v102: gold, inside one contract
+            closes = _futures_closes(sym)
+        else:
+            hist = yf.Ticker(sym).history(period="5d", interval="1d")
+            closes = hist["Close"].dropna() if hist is not None and not hist.empty else None
         if closes is None or len(closes) < 2:
             return None
         last = float(closes.iloc[-1])

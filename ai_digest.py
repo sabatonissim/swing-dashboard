@@ -50,6 +50,7 @@ from news_links import is_unwanted_headline, LOCAL_RE, GLOBAL_RE
 from news_links import is_advice_outlet, FOREIGN_INDEX_RE          # v51
 import news_links as _nl                                             # v78: headline_score
 from price_splits import fill_missing_close, install_close_fix       # v93: a daily bar Yahoo sends without its close
+from price_splits import FUTURES_ROOTS, futures_contract             # v102: a futures change inside one contract
 from translation_fixes import fix_he
 
 MAX_ITEMS = 70          # stories sent to the model
@@ -129,16 +130,36 @@ _OHLC = {}      # v79: symbol -> {date: (open, high, low, close)} of the last _h
 _YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36"}
 
 
+def _chart(symbol):
+    """Yahoo's chart answer: the daily bars of the last month."""
+    r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}", params={"range": "1mo", "interval": "1d"},
+                     headers=_YAHOO_HEADERS, timeout=20)
+    r.raise_for_status()
+    data = r.json()
+    fill_missing_close(data["chart"]["result"][0])     # v93: the last day without its close
+    return data
+
+
+def _futures_history(symbol):
+    """v102: the daily closes of the contract that `symbol` shows now, never of two contracts (price_splits.futures_contract).
+    Raises when the contract is not known: the callers leave the number out, a wrong one is worse."""
+    name = (_chart(symbol)["chart"]["result"][0].get("meta") or {}).get("shortName")
+    contract = futures_contract(symbol, name)
+    if not contract:
+        raise RuntimeError(f"the contract is not known from the name {name!r}")
+    data = _chart(contract)
+    _OHLC[symbol] = ohlc_from_chart(data)
+    return bars_from_chart(data)
+
+
 def _history(symbol):
     """[(date, close)] of the last month. v37e: the chart answer itself first: for Bitcoin, yfinance's history gave Thursday's
     -5.55% as Friday's move (the real one: -0.26%). yfinance only if that fails, as the jobs in GitHub Actions already call it.
     v79: the open, high and low of each day are kept in _OHLC (how the day went, not only where it ended)."""
+    if symbol in FUTURES_ROOTS:
+        return _futures_history(symbol)
     try:
-        r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}", params={"range": "1mo", "interval": "1d"},
-                         headers=_YAHOO_HEADERS, timeout=20)
-        r.raise_for_status()
-        data = r.json()
-        fill_missing_close(data["chart"]["result"][0])     # v93: the last day without its close
+        data = _chart(symbol)
         bars = bars_from_chart(data)
         if len(bars) >= 2:
             try:
@@ -977,7 +998,7 @@ SYSTEM_HE = """Translate this market summary from English into natural, simple I
 Keep the meaning exactly: who did what must not change, and add nothing. Never leave an ordinary English word in the Hebrew.
 Glossary: stocks = מניות; session = יום מסחר (never "מפגש"); sell-off or rout = גל מכירות (never "מסלול"); safe haven = נכס מפלט; crypto = קריפטו; 10-year Treasury yield = תשואת אג"ח ממשלתי ל-10 שנים; index = מדד; chip stocks = מניות השבבים; interest rate = ריבית; rate hike = העלאת ריבית; yield = תשואה; Treasury bond = אג"ח ממשלתי; inflation = אינפלציה; results / earnings = דוחות או רווחים; forecast / outlook = תחזית; oil = נפט; tariffs = מכסים; sanctions = סנקציות; midterm elections = בחירות אמצע הקדנציה; the news is dominated by = הכותרות עוסקות בעיקר ב (never "מודגמות"); has not opened yet = עוד לא נפתח; the Fed = הפד; Wall Street = וול סטריט; AI = בינה מלאכותית.
 More (v67, words that came out as a word-for-word translation on 20-21.11.2026): correction territory / in correction = בתיקון (ירידה של יותר מ-10% מהשיא), never "טריטוריה"; names (meaning stocks) = מניות, never "שמות"; turned negative for the year / wiped out its gains for the year = מחק את כל העליות מתחילת השנה; will be watched closely = יעמדו במוקד, never "יעקבו"; this past week = השבוע שהסתיים, never "השבוע שעבר"; the sell-off accelerated = הירידות התגברו; a rebound / bounce / recovery after a fall = התאוששות (never "תיקון", which in Hebrew means a fall); a weekly rout = ירידה שבועית חדה; military strikes = תקיפות (never "שביתות"); safe-haven flows = מעבר לנכסי מפלט; IPO debut = ההנפקה / היום הראשון למסחר; a sentence that starts with "Why:" starts with "הסיבה:".
-More (v79): opened lower = נפתח בירידה; fell as much as X% = ירד עד X% במהלך המסחר; recovered / pared its losses = התאושש / צמצם את הירידה; above its open = מעל מחיר הפתיחה; gave back its gains = מחק את העליות; a turnaround = תפנית; futures = החוזים העתידיים; before the open = לפני הפתיחה; results above the forecast = תוצאות טובות מהצפי.
+More (v79): opened lower = נפתח בירידה; fell as much as X% = ירד עד X% במהלך המסחר; recovered / pared its losses = התאושש / צמצם את הירידה; above its open = מעל מחיר הפתיחה; gave back its gains = מחק את העליות; a turnaround = תפנית; a push for controls / a tougher law = מהלך ל..., never "דחייה" (which means the opposite); a YouTuber-turned-boxer = יוטיובר שהפך למתאגרף; futures = החוזים העתידיים; before the open = לפני הפתיחה; results above the forecast = תוצאות טובות מהצפי.
 Write the way an Israeli financial reporter would: short, clear sentences, the verb early, not English word order.
 Names of companies, indices and people stay in English letters (Nvidia, S&P 500, Nasdaq, VIX). A company is feminine in Hebrew. Keep every number exactly as written.
 Write Hebrew abbreviations with the mark ״ (ארה״ב, נאסד״ק), never with a plain double quote.
@@ -1809,6 +1830,11 @@ def clean_hebrew(text, en):
             raise ValueError(f"the field '{field}' says 'תיקון' for a rebound. Write 'התאוששות'")
         if re.search(r"\b(rout|sell-?off)", en_text or "", re.I) and re.search(r"(?<![א-ת])[הבלמ]?מסלול(?![א-ת])", he):
             raise ValueError(f"the field '{field}' says 'מסלול' for a rout. Write 'גל מכירות' or 'ירידה חדה'")
+        # v102, 21.12.2026: "after export control push" -> "לאחר דחיית הגבלות היצוא" (rejected), the opposite of the story
+        if re.search(r"(?<![א-ת])[ובהלמש]{0,2}דחי(?:ית|יה|ות)(?![א-ת])", he) and not re.search(
+                r"\b(?:reject|delay|postpon|defer|dismiss|den(?:y|ie)|refus|turn(?:s|ed)? down|put(?:s|ting)? off|push(?:es|ed|ing)? back|vot(?:es?|ed) down)",
+                en_text or "", re.I):
+            raise ValueError(f"the field '{field}' says 'דחייה' (rejection or delay), which is not in the English. A push = מהלך or לחץ")
         # v76, 24.11.2026: "jumped on a Q3 beat" -> "קפצה על הכאה ברבעון השלישי"
         if re.search(r"\bbeat", en_text or "", re.I) and re.search(r"(?<![א-ת])[בל]?הכאה(?![א-ת])", he):
             raise ValueError(f"the field '{field}' says 'הכאה' for results above the forecast. Write 'תוצאות טובות מהצפוי'")

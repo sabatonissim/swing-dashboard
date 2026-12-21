@@ -18,6 +18,7 @@ v93 (16.12.2026) - a daily bar without its close: see fill_missing_close() at th
 yfinance call of the process use it: call it once after `import yfinance`.
 """
 import math
+import re
 from datetime import datetime, timezone
 
 PRICE_COLUMNS = ("Open", "High", "Low", "Close", "Adj Close")
@@ -153,3 +154,19 @@ def install_close_fix():
     except Exception as e:  # noqa: BLE001 - another yfinance version: prices stay as Yahoo sends them
         print(f"[warn] the missing-close fix is not installed: {type(e).__name__}: {e}")
         return False
+
+
+# ---------------------------------------------------------------- v102: a futures contract that was replaced
+# 21.12.2026: the daily summary said "Nasdaq 100 futures rose 3.18%" (really +0.30%) and the S&P's 2.69% (+0.49%). ES=F and
+# the like are not one contract: Yahoo's daily bars of ES=F had the December contract until it expired on Friday 18.12 (its
+# last "close" is the settlement of Friday's OPEN, 7215.06) and the March contract from Monday (7408). Oil changes contract
+# every month. A change is told only inside one contract: the one ES=F shows now, which its name tells ("... Mar 27").
+FUTURES_ROOTS = {"ES=F": ("ES", "CME"), "NQ=F": ("NQ", "CME"), "CL=F": ("CL", "NYM"), "GC=F": ("GC", "CMX")}
+_FUTURES_MONTHS = dict(zip(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), "FGHJKMNQUVXZ"))
+_CONTRACT_NAME = re.compile(r"\b(" + "|".join(_FUTURES_MONTHS) + r")[a-z]*[ -]*(?:20)?(\d\d)\s*$")
+
+
+def futures_contract(symbol, name):
+    """("ES=F", "E-Mini S&P 500 Mar 27") -> "ESH27.CME", the contract itself. None when the name does not tell it."""
+    root, m = FUTURES_ROOTS.get(symbol), _CONTRACT_NAME.search(name or "")
+    return f"{root[0]}{_FUTURES_MONTHS[m.group(1)]}{m.group(2)}.{root[1]}" if root and m else None

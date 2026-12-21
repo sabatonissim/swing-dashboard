@@ -6018,6 +6018,80 @@ def test_v101_claims_release_reaches_the_job(monkeypatch):
     assert dh.claims_line(None, None, date(2026, 12, 21))["status"] == "warn"
 
 
+def test_v102_futures_change_inside_one_contract(api, monkeypatch):
+    """21.12.2026, the summary before the open: "S&P 500 futures rose 2.69% and Nasdaq 100 futures rose 3.18%". The December
+    contracts expired on Friday 18.12, so Monday's March price was measured against December's. Really +0.49% and +0.30%."""
+    import datetime as _dt
+    import pandas as pd
+    import ai_digest as d
+    import data_health as dh
+    from price_splits import futures_contract
+    assert futures_contract("ES=F", "E-Mini S&P 500 Mar 27") == "ESH27.CME" and futures_contract("NQ=F", "Nasdaq 100 Mar 27") == "NQH27.CME"
+    assert futures_contract("CL=F", "Crude Oil Feb 27") == "CLG27.NYM" and futures_contract("GC=F", "Gold Feb 27") == "GCG27.CMX"
+    assert futures_contract("ES=F", "E-Mini S&P 500") is None and futures_contract("ES=F", None) is None
+    assert futures_contract("BTC-USD", "Bitcoin Mar 27") is None
+
+    mon = _dt.date(2026, 12, 21)
+    days = [_dt.date(2026, 12, 17), _dt.date(2026, 12, 18), mon]
+    names = {"ES=F": "E-Mini S&P 500 Mar 27", "NQ=F": "Nasdaq 100 Mar 27", "CL=F": "Crude Oil Feb 27"}
+    closes = {"ES=F": [7196.25, 7215.06, 7408.25], "NQ=F": [27385.75, 27370.68, 28201.25], "CL=F": [81.51, 81.25, 81.71],
+              "ESH27.CME": [7260.75, 7372.0, 7408.25], "NQH27.CME": [27668.0, 28118.25, 28201.25], "CLG27.NYM": [80.91, 80.69, 81.71]}
+
+    def chart(symbol):
+        c = closes[symbol]
+        stamps = [int(_dt.datetime(x.year, x.month, x.day, 5, tzinfo=_dt.timezone.utc).timestamp()) for x in days]
+        return {"chart": {"result": [{"meta": {"shortName": names.get(symbol, symbol)}, "timestamp": stamps,
+                                      "indicators": {"quote": [{"open": c, "high": c, "low": c, "close": c}]}}]}}
+    monkeypatch.setattr(d, "_chart", chart)
+    monkeypatch.setattr(d, "_OHLC", {})
+    assert [(f["symbol"], f["change_pct"]) for f in d.futures_now(mon)] == [("ES=F", 0.49), ("NQ=F", 0.3)]
+    oil = d._history("CL=F")
+    assert round((oil[-1][1] / oil[-2][1] - 1) * 100, 2) == 1.26                  # was +0.57%
+    monkeypatch.setitem(names, "ES=F", "E-Mini S&P 500")                          # contract not known: no number, not a wrong one
+    assert [f["symbol"] for f in d.futures_now(mon)] == ["NQ=F"]
+    names["ES=F"] = "E-Mini S&P 500 Mar 27"
+
+    # the server: the morning alert and the price strip
+    class FakeTicker:
+        def __init__(self, sym):
+            self.sym, self.history_metadata = sym, {"shortName": {"GC=F": "Gold Feb 27"}.get(sym, names.get(sym))}
+
+        def history(self, **kw):
+            c = {"GC=F": [3600.0, 3610.0, 3645.0], "GCG27.CMX": [3734.6, 3677.9, 3645.0]}.get(self.sym) or closes[self.sym]
+            return pd.DataFrame({"Close": c}, index=pd.to_datetime(days))
+    today = api.dt.now(api._EM_NY).date()
+    days = [today - _dt.timedelta(days=4), today - _dt.timedelta(days=3), today]
+    monkeypatch.setattr(api.yf, "Ticker", FakeTicker)
+    monkeypatch.setattr(api, "_futures_contract_cache", {})
+
+    def download(tickers, period=None, interval=None, **kw):
+        idx = pd.DatetimeIndex([pd.Timestamp(today.isoformat() + " 00:30", tz="America/New_York")]) if interval == "5m" else pd.to_datetime(days)
+        n = 1 if interval == "5m" else 3
+        return pd.concat({"Close": pd.DataFrame({t: closes[t][-n:] for t in tickers}, index=idx)}, axis=1)
+    monkeypatch.setattr(api.yf, "download", download)
+    assert api._brief_moves(["ES=F", "NQ=F"]) == {"ES=F": 0.49, "NQ=F": 0.3}
+    assert api._market_ticker_quote({"symbol": "GC=F", "name_he": "", "name_en": ""})["change_pct"] == -0.89
+
+    m = {"same_day": True, "indices": [{"symbol": "^GSPC"}, {"symbol": "GC=F"}]}
+    assert "CL=F" in dh.digest_futures_missing({"market": m})
+    assert dh.digest_futures_missing({"market": dict(m, indices=[{"symbol": "CL=F"}, {"symbol": "GC=F"}])}) is None
+    assert dh.digest_futures_missing({"market": dict(m, same_day=False)}) is None
+
+
+def test_v102_a_push_is_not_a_rejection():
+    """21.12.2026: "Nvidia and chip stocks in focus after export control push" came out as "after the export curbs were rejected"."""
+    import json as _json
+    import ai_digest as d
+    en = {"overview": "Stocks rose.", "topics": [{"title": "Nvidia and chip stocks in focus after export control push", "summary": "", "impact": ""}]}
+    he = lambda title: _json.dumps({"overview": "המניות עלו.", "topics": [{"title": title, "summary": "", "impact": ""}]}, ensure_ascii=False)
+    with pytest.raises(ValueError, match="דחייה"):
+        d.clean_hebrew(he("Nvidia ומניות השבבים במוקד לאחר דחיית הגבלות היצוא"), en)
+    assert d.clean_hebrew(he("Nvidia ומניות השבבים במוקד לאחר המהלך להגבלות היצוא"), en)["topics"][0]["title"].startswith("Nvidia")
+    en["topics"][0]["title"] = "Nvidia rises after the Senate rejects export curbs"
+    assert d.clean_hebrew(he("Nvidia עולה לאחר דחיית הגבלות היצוא"), en)
+    assert d.fix_he("מניות ארה״ב רשמות את הרצף הטוב ביותר").startswith("מניות ארה״ב רושמות את")
+
+
 def test_v91_daily_digest_marks_topics(api):
     ai = {"topics": [{"title_en": "Nvidia's CEO", "sources": [{"title_en": "Jensen Huang returns as Nvidia CEO, shares jump"}]},
                      {"title_en": "Oil", "sources": [{"title_en": "Oil prices rise on supply worries"}]}]}
