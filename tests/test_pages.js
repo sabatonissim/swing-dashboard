@@ -419,6 +419,36 @@ async function run() {
   for (let i = 0; i < 70 && last !== 429; i += 1) last = (await ask('/api/ratings?t=' + Array.from({ length: 20 }, (_, k) => 'T' + k).join(','))).statusCode;
   ok(last === 429, 'ratings: a flood is stopped');
   ratings._reset();
+
+  // v101: api/claims.js (the Labor Department's weekly claims release for econ_refresh.py): one fixed address, a PDF or an error
+  const claims = require('../api/claims.js');
+  let upstream = { ok: true, status: 200, body: '%PDF-1.7 release' };
+  asked = [];
+  global.fetch = async (url) => {
+    asked.push(url);
+    return { ok: upstream.ok, status: upstream.status, arrayBuffer: async () => new TextEncoder().encode(upstream.body).buffer };
+  };
+  const askC = async (url) => {
+    const res = { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, end(b) { this.body = b || ''; } };
+    await claims({ url }, res);
+    return res;
+  };
+  for (const bad of ['/api/claims?x=1', '/api/claims?url=https://evil', '/api/claimsx', '/api/claims/../ratings']) {
+    ok((await askC(bad)).statusCode === 400, `claims refuses ${bad}`);
+  }
+  ok(asked.length === 0, 'claims: a refused request asks dol.gov nothing');
+  const pdfOk = await askC('/api/claims');
+  ok(pdfOk.statusCode === 200 && pdfOk.headers['content-type'] === 'application/pdf' && String.fromCharCode(...pdfOk.body).startsWith('%PDF')
+    && /s-maxage/.test(pdfOk.headers['cache-control']) && asked[0] === 'https://www.dol.gov/ui/data.pdf', 'claims: the release, kept a few minutes');
+  upstream = { ok: false, status: 403, body: 'Access Denied' };
+  const denied = await askC('/api/claims');
+  ok(denied.statusCode === 502 && /403/.test(denied.body) && denied.headers['cache-control'] === 'no-store', 'claims: a refusal is told, not kept');
+  upstream = { ok: true, status: 200, body: '<html>maintenance</html>' };
+  ok((await askC('/api/claims')).statusCode === 502, 'claims: a page that is not the release is not passed on');
+  let lastC = 0;
+  for (let i = 0; i < 40 && lastC !== 429; i += 1) lastC = (await askC('/api/claims')).statusCode;
+  ok(lastC === 429, 'claims: a flood is stopped');
+  claims._reset();
   global.fetch = siteFetch;
 
   console.log(`pages: ${passed} passed, ${failed} failed`);

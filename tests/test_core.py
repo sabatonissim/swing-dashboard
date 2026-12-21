@@ -5951,6 +5951,73 @@ def test_v98_jobless_claims_on_the_release_morning():
         (date(2026, 11, 21), 191000.0), (date(2026, 12, 5), 195000.0), (date(2026, 12, 12), 181000.0)]
 
 
+def test_v101_claims_release_reaches_the_job(monkeypatch):
+    """21.12.2026: "previous" of claims stuck at 191K (the database's week of 21.11) — dol.gov refused GitHub's computers on
+    every run from 17.12, and the release (181K) never arrived. Now: dol.gov, then the same file through api/claims.js;
+    a week already read is not asked again; the health check tells it."""
+    import econ_refresh as er
+    import data_health as dh
+    import zlib
+    from datetime import date
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 12, 17)
+    monkeypatch.setattr(er, "date", Today)
+    stream = zlib.compress(b"BT (EMBARGOED UNTIL 8:30 A.M. \\(Eastern\\) Thursday, December 17, 2026) Tj "
+                           b"(In the week ending December 12, the advance figure for seasonally adjusted initial claims) Tj "
+                           b"[(was 181,000, a decrease) ] TJ (The previous week's level was revised up by 2,000 from 193,000 "
+                           b"to 195,000.) Tj ET")
+    pdf = b"%PDF-1.7\n1 0 obj<</Filter/FlateDecode>>stream\n" + stream + b"\nendstream\nendobj\n"
+
+    class Resp:
+        def __init__(self, status, content=b""):
+            self.status_code, self.content = status, content
+    asked = []
+
+    def fake_get(url, **kw):
+        asked.append(url)
+        return answers[url]
+    import requests
+    monkeypatch.setattr(requests, "get", fake_get)
+
+    answers = {er.DOL_WEEKLY_PDF: Resp(403, b"Access Denied"), er.DOL_WEEKLY_VIA: Resp(200, pdf)}
+    rows, via, errors = er.dol_weekly_release()
+    assert rows == [(date(2026, 12, 5), 195000.0), (date(2026, 12, 12), 181000.0)] and via == "vercel"
+    assert errors == ["dol.gov: RuntimeError: HTTP 403"]
+
+    asked.clear()
+    answers = {er.DOL_WEEKLY_PDF: Resp(200, pdf), er.DOL_WEEKLY_VIA: Resp(200, pdf)}
+    assert er.dol_weekly_release()[1:] == ("dol.gov", []) and asked == [er.DOL_WEEKLY_PDF]     # Vercel only when needed
+
+    answers = {er.DOL_WEEKLY_PDF: Resp(403), er.DOL_WEEKLY_VIA: Resp(200, b"<html>busy</html>")}
+    try:
+        er.dol_weekly_release()
+        raise AssertionError("no release, and no error")
+    except RuntimeError as e:
+        assert "dol.gov: RuntimeError: HTTP 403" in str(e) and "vercel: RuntimeError: not a PDF" in str(e)
+
+    # due: the newest week 21.11 on 21.12 (the stuck case) yes; 12.12 on Monday 21.12 no; on the Wednesday before a holiday yes
+    assert er.claims_release_due([(date(2026, 11, 21), 191000.0)], date(2026, 12, 21))
+    assert not er.claims_release_due([(date(2026, 12, 12), 181000.0)], date(2026, 12, 21))
+    assert er.claims_release_due([(date(2026, 12, 12), 181000.0)], date(2026, 12, 23))
+    assert er.claims_release_due([], date(2026, 12, 21))
+    # the database (behind) wins its own weeks; the weeks earlier releases added stay
+    kept = [(date(2026, 11, 21), 190000.0), (date(2026, 12, 5), 195000.0), (date(2026, 12, 12), 181000.0)]
+    assert er.merge_rows(kept, [(date(2026, 11, 14), 202000.0), (date(2026, 11, 21), 191000.0)])[-3:] == [
+        (date(2026, 11, 21), 191000.0), (date(2026, 12, 5), 195000.0), (date(2026, 12, 12), 181000.0)]
+
+    stuck = dh.claims_line(date(2026, 11, 21), {"ok": False, "at": "2026-12-18T15:31:00+00:00",
+                                                 "errors": ["dol.gov: RuntimeError: HTTP 403; vercel: RuntimeError: HTTP 502"]},
+                           date(2026, 12, 21))
+    assert stuck["status"] == "warn" and "HTTP 403" in stuck["detail"] and "30 days ago" in stuck["detail"]
+    fine = dh.claims_line(date(2026, 12, 12), {"ok": True, "via": "vercel", "at": "2026-12-17T14:00:00+00:00",
+                                                "errors": ["dol.gov: RuntimeError: HTTP 403"]}, date(2026, 12, 21))
+    assert fine["status"] == "ok" and "via vercel" in fine["detail"] and "HTTP 403" in fine["detail"]
+    assert dh.claims_line(None, None, date(2026, 12, 21))["status"] == "warn"
+
+
 def test_v91_daily_digest_marks_topics(api):
     ai = {"topics": [{"title_en": "Nvidia's CEO", "sources": [{"title_en": "Jensen Huang returns as Nvidia CEO, shares jump"}]},
                      {"title_en": "Oil", "sources": [{"title_en": "Oil prices rise on supply worries"}]}]}

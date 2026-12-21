@@ -18,7 +18,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import psycopg2
 
@@ -211,15 +211,37 @@ def claims_from_release(text: str, today: date):
     return rows
 
 
+# v101 (21.12.2026): dol.gov answers from home but not GitHub's computers: from 17.12 every run failed, and the calendar's
+# "previous" stayed at the database's 191K (its newest week, 21.11) while the release said 181K. The same file through
+# our Vercel server (api/claims.js), when dol.gov itself refuses. Which way worked, or why both failed, is saved in
+# econ_snapshots 'claims-release' and shown by the health check (econ.claims).
+DOL_WEEKLY_VIA = "https://swing-desk-tau.vercel.app/api/claims"
+CLAIMS_DUE_DAYS = 11       # newest stored week this old = a new release is due (Thursday covers the Saturday 5 days before;
+                           # a holiday week moves it to Wednesday, 11 days after the previous week)
+
+
+def claims_release_due(rows, today: date) -> bool:
+    return not rows or (today - rows[-1][0]).days >= CLAIMS_DUE_DAYS
+
+
 def dol_weekly_release():
+    """-> (rows, which way answered, what failed before it). Raises with every way's error when none gave this week's."""
     import requests
-    r = requests.get(DOL_WEEKLY_PDF, headers=ec.HTTP_HEADERS_ALT, timeout=40)
-    if r.status_code != 200:
-        raise RuntimeError(f"HTTP {r.status_code} for the weekly claims release")
-    rows = claims_from_release(pdf_text(r.content), date.today())
-    if not rows:
-        raise RuntimeError("the weekly claims release did not read as this week's")
-    return rows
+    errors = []
+    for via, url in (("dol.gov", DOL_WEEKLY_PDF), ("vercel", DOL_WEEKLY_VIA)):
+        try:
+            r = requests.get(url, headers=ec.HTTP_HEADERS_ALT, timeout=40)
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code}")
+            if not r.content.startswith(b"%PDF"):
+                raise RuntimeError("not a PDF")
+            rows = claims_from_release(pdf_text(r.content), date.today())
+            if not rows:
+                raise RuntimeError("did not read as this week's")
+            return rows, via, errors
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{via}: {type(e).__name__}: {str(e)[:100]}")
+    raise RuntimeError("; ".join(errors))
 
 
 def merge_rows(base, newer):
@@ -319,18 +341,39 @@ def main():
                 log(f"{src} {s}: failed — {type(e).__name__}: {str(e)[:120]}")
 
     # 4) v98: the claims number of the day, from the weekly release, on top of whatever came above (or the stored copy)
+    #    v101: the weeks earlier releases added are kept (the database runs weeks behind, and saving only its rows
+    #    would drop them), and the release is fetched only when a new one is due.
     if "ICSA" in series:
+        src, base = stored.get("ICSA", (None, None))
         try:
-            fresh = dol_weekly_release()
-            src, base = stored.get("ICSA", (None, None))
-            if base is None:
-                got = ec.snap_load(get_conn, "series-ICSA", max_age=10 ** 9)
-                base = [(date.fromisoformat(d), float(v)) for d, v in got[0]] if got else []
-                src = "stored"
-            stored["ICSA"] = (f"{src} + DOL weekly release", merge_rows(base, fresh))
-            log(f"DOL weekly release: week {fresh[-1][0]} = {fresh[-1][1]:.0f}")
-        except Exception as e:  # noqa: BLE001 — the rest of the series is still saved
-            log(f"DOL weekly release: failed — {type(e).__name__}: {str(e)[:120]}")
+            got = ec.snap_load(get_conn, "series-ICSA", max_age=10 ** 9)
+            kept = [(date.fromisoformat(d), float(v)) for d, v in got[0]] if got else []
+        except Exception as e:  # noqa: BLE001
+            kept = []
+            log(f"ICSA: stored copy not read — {type(e).__name__}: {str(e)[:120]}")
+        if base is None:
+            src, base = "stored", kept
+        else:
+            base = merge_rows(kept, base)      # the database's own rows win; the stored copy only adds newer weeks
+        status = None
+        if claims_release_due(base, date.today()):
+            try:
+                fresh, via, errors = dol_weekly_release()
+                base = merge_rows(base, fresh)
+                src = f"{src} + DOL weekly release ({via})"
+                status = {"ok": True, "via": via, "week": fresh[-1][0].isoformat(), "value": fresh[-1][1], "errors": errors}
+                log(f"DOL weekly release via {via}: week {fresh[-1][0]} = {fresh[-1][1]:.0f}"
+                    + (f" (before it: {'; '.join(errors)})" if errors else ""))
+            except Exception as e:  # noqa: BLE001 — the rest of the series is still saved
+                status = {"ok": False, "errors": [str(e)[:400]]}
+                log(f"DOL weekly release: failed — {type(e).__name__}: {str(e)[:300]}")
+        else:
+            log(f"DOL weekly release: not due, newest week {base[-1][0]}")
+        if base:
+            stored["ICSA"] = (src, base)
+        if status is not None:
+            status["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            ec.snap_save(get_conn, "claims-release", status)
 
     for s, (src, rows) in sorted(stored.items()):
         ec.series_to_db(get_conn, s, rows)

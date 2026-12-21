@@ -741,6 +741,37 @@ def check_llm_probe(cur) -> List[dict]:
     return [llm_probe_line(json.loads(row["payload"]), float(row["days"]))]
 
 
+CLAIMS_STALE_DAYS = 12     # Thursday's release covers the Saturday 5 days before: 12 days = the last one did not arrive
+
+
+def claims_line(newest_week: Optional[date], status: Optional[dict], today: date) -> dict:
+    """v101: jobless claims. From 17.12.2026 the weekly release did not reach the job (dol.gov refuses GitHub), and the
+    calendar showed the database's 21.11 figure (191K) as "previous" for days with nothing to notice it."""
+    if newest_week is None:
+        return _line("econ.claims", "warn", "no stored jobless-claims series (series-ICSA)")
+    age = (today - newest_week).days
+    how = ""
+    if status:
+        how = (f"; last release read {str(status.get('at', ''))[:16]} via {status.get('via')}" if status.get("ok")
+               else f"; last try {str(status.get('at', ''))[:16]} failed: {'; '.join(status.get('errors') or [])}")
+        if status.get("ok") and status.get("errors"):
+            how += f" (before it: {'; '.join(status['errors'])})"
+    text = (f"newest week {newest_week} ({age} days ago)" + how)[:600]
+    return _line("econ.claims", "warn" if age > CLAIMS_STALE_DAYS else "ok", text, age)
+
+
+def check_claims(cur) -> List[dict]:
+    cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return [claims_line(None, None, date.today())]
+    cur.execute("""SELECT skey, CASE WHEN skey = 'series-ICSA' THEN payload::jsonb -> -1 ->> 0 ELSE payload END AS v
+                   FROM econ_snapshots WHERE skey IN ('series-ICSA', 'claims-release')""")
+    got = {r["skey"]: r["v"] for r in cur.fetchall()}
+    week = date.fromisoformat(got["series-ICSA"]) if got.get("series-ICSA") else None
+    status = json.loads(got["claims-release"]) if got.get("claims-release") else None
+    return [claims_line(week, status, date.today())]
+
+
 def check_db_size(cur) -> List[dict]:
     """v34: nothing watched the database's size, and news and scan rows are never deleted."""
     cur.execute("SELECT pg_database_size(current_database()) / 1048576 AS mb")
@@ -801,6 +832,7 @@ def main() -> int:
                           ("themes timeline", lambda: check_theme_timeline(cur)),
                           ("reactions", lambda: check_reactions(cur)),
                           ("ai models", lambda: check_llm_probe(cur)),
+                          ("claims", lambda: check_claims(cur)),
                           ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:
