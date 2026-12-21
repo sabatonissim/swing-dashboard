@@ -298,6 +298,7 @@ EN_REWRITES = [
 ]
 
 HE_FIXES = [
+    ("מתחים מלחמה עם", "מתחים סביב המלחמה עם"),    # v102b (the daily summary of 21.12.2026, 18:05)
     ("רשמות את", "רושמות את"),                    # v102 (the daily summary of 21.12.2026)
     ("מהרשומות שלהם", "מהשיאים שלהם"),          # v70
     # v51 (live feed 15.11.2026)
@@ -523,6 +524,8 @@ def fix_he(text: str) -> str:
     text = text.replace("​", "").replace("﻿", "")      # v67: "האספקה ​​בשפע" came with two zero-width spaces
     for bad, good in HE_FIXES:
         text = text.replace(bad, good)
+    # v102b: "chip stocks fell broadly" -> "ירדו ברחוב" (in the street). Only at the end of a clause, so a real street stays
+    text = re.sub(r"(?<![א-ת])((?:ירד|על|נפל|טיפס|זינק|צנח)[והי]?) ברחוב(?=\s*(?:[.,;:!?]|$))", r"\1 באופן רוחבי", text)
     # v67: "Oil" opening a headline is read as cooking oil ("שמן מפרסם ירידה"); "Anthropic" as "אנתרופי"
     text = re.sub(r"^(\s*)שמן (?!(?:זית|דקלים|קנולה|בישול|סויה)\b)", r"\1הנפט ", text)
     text = text.replace("מחירי השמן", "מחירי הנפט")

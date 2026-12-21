@@ -6092,6 +6092,17 @@ def test_v102_a_push_is_not_a_rejection():
     assert d.fix_he("מניות ארה״ב רשמות את הרצף הטוב ביותר").startswith("מניות ארה״ב רושמות את")
 
 
+def test_v102b_fell_broadly_is_not_in_the_street():
+    """21.12.2026, 18:05: "chip stocks fell broadly" -> "ירדו ברחוב"; "Iran war tensions continue" -> "מתחים מלחמה עם איראן"."""
+    from translation_fixes import fix_he
+    for bad, good in (("ומניות השבבים ירדו ברחוב.", "ומניות השבבים ירדו באופן רוחבי."),
+                      ("המניות עלו ברחוב", "המניות עלו באופן רוחבי"),
+                      ("מתחים מלחמה עם איראן נמשכים", "מתחים סביב המלחמה עם איראן נמשכים")):
+        assert fix_he(bad) == good and fix_he(good) == good
+    for fine in ("המניות ירדו ברחוב וול סטריט.", "מפגינים עלו ברחוב הראשי."):
+        assert fix_he(fine) == fine
+
+
 def test_v91_daily_digest_marks_topics(api):
     ai = {"topics": [{"title_en": "Nvidia's CEO", "sources": [{"title_en": "Jensen Huang returns as Nvidia CEO, shares jump"}]},
                      {"title_en": "Oil", "sources": [{"title_en": "Oil prices rise on supply worries"}]}]}
