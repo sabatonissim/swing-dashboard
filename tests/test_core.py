@@ -6567,7 +6567,10 @@ def test_v103_second_reading_and_the_translator_only_for_what_failed(monkeypatch
     assert out["overview_he"] == "בסיום המסחר S&P 500 ירד ב-0.7%. הסיבה: מניות השבבים ירדו."
     assert out["topics"][0]["title_he"] == "הנפט עולה" and out["topics"][0]["summary_he"] == "הנפט עלה 3%."       # 99% is not in the English
     assert out["topics"][1]["summary_he"] == "ההימורים גדלו." and not google and out["he_by"] == "model"
-    assert out["he_steps"] == {"numbers": True, "edited": 3, "translator": 0}
+    assert out["he_steps"] == {"numbers": True, "edited": 3, "translator": 0, "by": "m", "second": "m", "silent": []}
+    late = d._edit_hebrew(d._english_blob(payload), draft, d.time.time() - 1)
+    assert late == (draft, 0, "skipped: no time left")          # v103b: the live summary of 22.12.2026 said only "edited: 0"
+    assert d._LOST_MINUS.sub("", "ל-5.35%- מיום שני, ב-0.7% וה-S&P") == "ל-5.35% מיום שני, ב-0.7% וה-S&P"
     assert "second reading: 3" in dh.hebrew_line("2026-12-22", out)["detail"]
     # the same English again: no request, and the numbers are today's
     asked.clear()
@@ -6578,3 +6581,23 @@ def test_v103_second_reading_and_the_translator_only_for_what_failed(monkeypatch
     edit["topics"][1]["summary"] = "ההימורים קוויןורש."
     out = d._add_hebrew(_json.loads(_json.dumps(payload)), lambda t: google.append(t) or "תרגום", None, d.time.time() + 60)
     assert google == ["Bets grew."] and out["topics"][1]["summary_he"] == "תרגום" and out["he_steps"]["translator"] == 1
+
+def test_v103b_a_silent_model_waits_at_the_end_of_the_line(monkeypatch):
+    import llm_provider as lp
+    asked = []
+
+    def try_model(base, key, model, *a):
+        asked.append(model)
+        if model == "slow":
+            raise lp._Skip("slow: ReadTimeout: HTTPSConnectionPool(host='x') read timed out")
+        return "text"
+    monkeypatch.setattr(lp, "_try_model", try_model)
+    monkeypatch.setattr(lp, "_resting", {})
+    monkeypatch.setattr(lp, "FAILURES", [])
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    monkeypatch.setenv("LLM_MODELS", "slow,good")
+    assert lp.chat([])[1] == "good" and lp.chat([])[1] == "good"
+    assert asked == ["slow", "good", "good"] and lp.FAILURES == ["slow: ReadTimeout"]       # asked once, not on every request
+    lp._resting["slow"] = 0                                                               # its rest is over
+    lp.chat([])
+    assert asked[3:] == ["slow", "good"]

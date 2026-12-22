@@ -531,7 +531,8 @@ def hebrew_line(day, p: dict) -> dict:
                      f"{p.get('he_error') or 'the model and the translator both failed'} (ai_digest.py translates it again every hour)")
     s = p.get("he_steps") or {}      # v103: how it was written, and how much of it the second reading changed
     how = (f"; numbers by the code: {'yes' if s.get('numbers') else 'no'}, fields changed in the second reading: {s.get('edited')}, "
-           f"filled by the translator: {s.get('translator')}") if s and p.get("he_by") == "model" else ""
+           f"filled by the translator: {s.get('translator')}; written by {s.get('by')}, second reading: {s.get('second')}"
+           + (f"; did not answer: {', '.join(s['silent'])}" if s.get("silent") else "")) if s and p.get("he_by") == "model" else ""
     return _line("digest.hebrew", "ok", f"{day}: Hebrew by the {p.get('he_by') or 'model'}{how}")
 
 

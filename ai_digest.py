@@ -1800,6 +1800,7 @@ def lost_name(en_text, he_text):
 
 # v103: broken words of any kind, not one more word in a list. 22.12.2026: "קוויןורש" (a final letter inside a word) and
 # "שסיכונים בהיצע ובמשתנים משתנים" (the same word twice in a row).
+_LOST_MINUS = re.compile(r"(?<=[\d%])-(?=[\s.,]|$)")          # "ל-5.35%- מיום שני", the live summary of 22.12.2026
 _FINAL_INSIDE = re.compile(r"[א-ת]*[ךםןףץ][א-ת]+")
 _TWICE = re.compile(r"(?<![א-ת])([ובהלמשכ]{0,3}?)([א-ת]{4,})\s+\2(?![א-ת])")
 
@@ -1834,10 +1835,11 @@ def clean_hebrew(text, en, strict=True):
             if strict:
                 raise
             row[field] = ""
-    out["overview"] = fix_he(_GLUED_HE.sub(r"\1 ", out["overview"]))
+    tidy = lambda x: fix_he(_GLUED_HE.sub(r"\1 ", _LOST_MINUS.sub("", x)))
+    out["overview"] = tidy(out["overview"])
     for t in out["topics"]:
         for k in t:
-            t[k] = fix_he(_GLUED_HE.sub(r"\1 ", t[k]))
+            t[k] = tidy(t[k])
     return out
 
 
@@ -2012,7 +2014,7 @@ def join_overview(rest_he, numbers_he, first):
 
 SYSTEM_HE_EDIT = """You are the language editor of an Israeli financial newspaper. You get a market summary in English and a draft of its Hebrew translation, made by a machine. Correct the Hebrew.
 Read every Hebrew sentence on its own, as a reader who does not see the English. If an Israeli reporter would not write it that way, write that sentence again from its meaning in the English, not word by word. If it is good, copy it unchanged.
-Look for: a phrase translated word for word that means nothing in Hebrew; a wrong or invented word; wrong gender, number or tense (מניות ירדו, החברה הודיעה); a wrong preposition; a missing or doubled word; a long English-style sentence that should be two short ones.
+Look for: a phrase translated word for word that means nothing in Hebrew; a wrong or invented word; wrong gender, number or tense (מניות ירדו, החברה הודיעה); a wrong preposition; a missing ה of "the" (המוניטין של הפד); a missing or doubled word; a long English-style sentence that should be two short ones.
 Examples of such mistakes: "לרבעה ימי מסחר רצופים" -> "ארבעה ימי מסחר ברציפות"; "הפוזיציות נגד בקרני ה-ETF" -> "הפוזיציות נגד השוק בקרנות הסל"; "לנתק רצף של ארבעה ימים" -> "לקטוע רצף של ארבעה ימים"; "מכירת השבבים לוחצת על אינדקסים כבדי טכנולוגיה" -> "הירידות במניות השבבים מכבידות על מדדים עתירי טכנולוגיה"; "מניות סמיקונדקטור" -> "מניות השבבים"; "הימר על המוניטין" -> "העמיד למבחן את האמינות".
 Do not change what is said: the same facts, names, numbers and who did what. Add nothing and leave nothing out. Names of companies, indices and people stay in English letters. A sentence that starts with "הסיבה:" keeps that word. Hebrew abbreviations with ״, never a plain double quote.
 Answer with ONLY the JSON of the corrected Hebrew, in the shape of the draft, with the same number of topics. An empty field stays empty."""
@@ -2020,14 +2022,14 @@ Answer with ONLY the JSON of the corrected Hebrew, in the shape of the draft, wi
 
 def _edit_hebrew(en, draft, deadline):
     """The second reading. A corrected field that fails the checks, or that grew or shrank too much to be an edit, is not
-    taken: the draft stays. Returns (hebrew, how many fields changed). Never raises RuntimeError: the draft is usable."""
+    taken: the draft stays. Returns (hebrew, how many fields changed, which model read it or why it was skipped). Never raises RuntimeError: the draft is usable."""
     if time.time() > deadline:
-        return draft, 0
+        return draft, 0, "skipped: no time left"
     try:
-        got, _ = _ask(SYSTEM_HE_EDIT, json.dumps({"english": en, "draft": draft}, ensure_ascii=False), lambda t: clean_hebrew(t, en, strict=False), 3000, deadline)
+        got, model = _ask(SYSTEM_HE_EDIT, json.dumps({"english": en, "draft": draft}, ensure_ascii=False), lambda t: clean_hebrew(t, en, strict=False), 3000, deadline)
     except (RuntimeError, ValueError) as e:
         print(f"[ai_digest] the second reading of the Hebrew was skipped ({e})")
-        return draft, 0
+        return draft, 0, f"skipped: {str(e)[:160]}"
     changed = 0
 
     def better(new, old):
@@ -2038,7 +2040,7 @@ def _edit_hebrew(en, draft, deadline):
         return new
     out = {"overview": better(got["overview"], draft["overview"]),
            "topics": [{k: better(g[k], d[k]) for k in ("title", "summary", "impact")} for g, d in zip(got["topics"], draft["topics"])]}
-    return out, changed
+    return out, changed, model
 
 
 def _add_hebrew(payload, translate_fn, cache_from, deadline):
@@ -2049,19 +2051,20 @@ def _add_hebrew(payload, translate_fn, cache_from, deadline):
     en = _english_blob(payload)
     en["overview"], numbers_he, first = split_overview(payload["overview_en"], payload.get("market"))
     texts = [x for x in [en["overview"]] + [t[k] for t in en["topics"] for k in ("title", "summary", "impact")] if x]
-    he, edited, filled = None, 0, 0
+    he, edited, filled, wrote, read = None, 0, 0, None, None
+    llm_provider.FAILURES.clear()
     payload.pop("he_error", None)
     same = bool(texts) and all(x in known for x in texts)
     if texts and not same:
         ask = json.dumps(en, ensure_ascii=False)
         try:
-            he, _ = _ask(SYSTEM_HE, ask, lambda t: clean_hebrew(t, en), 3000, deadline, fallback=lambda t: clean_hebrew(t, en, strict=False))
+            he, wrote = _ask(SYSTEM_HE, ask, lambda t: clean_hebrew(t, en), 3000, deadline, fallback=lambda t: clean_hebrew(t, en, strict=False))
         except (RuntimeError, ValueError) as e:
             print(f"[ai_digest] the Hebrew falls back to the translator ({e})")
             payload["he_error"] = str(e)[:300]   # v99: 19-20.12 the whole summary stayed English; the log is not readable
     by_model = bool(he)
     if he:
-        he, edited = _edit_hebrew(en, he, deadline)
+        he, edited, read = _edit_hebrew(en, he, deadline)
     else:
         he = {"overview": "", "topics": [dict(title="", summary="", impact="") for _ in en["topics"]]}
 
@@ -2079,7 +2082,8 @@ def _add_hebrew(payload, translate_fn, cache_from, deadline):
         t["title_he"], t["summary_he"], t["impact_he"] = h["title"], h["summary"], h["impact"]
     payload["overview_rest"] = {"en": en["overview"], "he": he["overview"]} if numbers_he else None
     payload["he_by"] = "none" if not has_hebrew(payload) else "model" if by_model else "translator"
-    payload["he_steps"] = {"numbers": bool(numbers_he), "edited": edited, "translator": filled if by_model else None}
+    payload["he_steps"] = {"numbers": bool(numbers_he), "edited": edited, "translator": filled if by_model else None,
+                           "by": wrote, "second": read, "silent": sorted(set(llm_provider.FAILURES))[:4]}
     if same and cache_from.get("he_by"):            # nothing was translated now: who wrote it, as saved with it
         payload["he_by"] = cache_from["he_by"]
         payload["he_steps"] = dict(cache_from.get("he_steps") or {}, numbers=bool(numbers_he))

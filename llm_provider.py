@@ -39,6 +39,19 @@ _BAD = ("guard", "safety", "embed", "rerank", "vision", "-vl", "ocr", "parse", "
         "whisper", "tts", "asr", "omni", "retriev", "content", "translate", "image", "video", "audio", "nemoretriever")
 
 
+# v103b: a model that did not answer waits at the end of the line for a while. 22.12.2026: the first model was silent, every
+# request of the daily summary waited up to 2 minutes for it, and no time was left for the last step.
+REST_AFTER_FAIL_SEC = 600
+_resting = {}             # model -> until when
+FAILURES = []             # "model: ReadTimeout" / "model: HTTP 503" of this run; no provider text (it can hold an account id)
+
+
+def _failed(model, text):
+    code = re.search(r"HTTP \d+|empty answer|unreadable response|[A-Z]\w*(?:Timeout|Error|Exception)\b", text)
+    FAILURES.append(f"{model}: {code.group(0) if code else 'no answer'}")
+    _resting[model] = time.time() + REST_AFTER_FAIL_SEC
+
+
 class LLMNotConfigured(Exception):
     """No API key set — callers treat this as 'AI is off', not as an error."""
 
@@ -159,13 +172,15 @@ def chat(messages, max_tokens=2500, temperature=0.2, validate=None):
                 return text, model
             except _Skip as e:
                 last = str(e)
+                _failed(model, last.partition(": ")[2])
                 print(f"[llm] {last}")
             except ValueError as e:
                 last = f"{model}: answer rejected — {e}"
                 print(f"[llm] {last}")
         return None
 
-    got = run(_models())
+    now = time.time()
+    got = run(sorted(_models(), key=lambda m: _resting.get(m, 0) > now))      # stable: the order of LLM_MODELS otherwise
     if not got and not _setting("LLM_MODELS") and time.time() < deadline:
         extra = [m for m in _list_models(base, key) if m not in tried][:15]
         print(f"[llm] trying models the provider lists: {', '.join(extra[:15]) or 'none'}")
