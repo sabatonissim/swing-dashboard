@@ -1390,12 +1390,13 @@ def test_stocks_read_again_only_after_a_scan(api, monkeypatch):
     stock = dict(ticker="KO", sector="Energy", resistance_targets="[]", timestamp=t1)
     get = api.get_stocks.__wrapped__
     monkeypatch.setattr(api, "_stocks_last", {})
-    db = _FakeDb([{"t": t1}, [stock], {"t": t1}, {"t": t2}, [stock]])
+    deals = {"payload": '{"tickers": {"PTC": "2026-11-04"}}'}       # v103: savepoint, list, release = 3 more statements at a real read
+    db = _FakeDb([{"t": t1}, deals, [stock], {"t": t1}, {"t": t2}, None, [stock]])
     monkeypatch.setattr(api, "db_cursor", db)
-    assert get(limit=150)[0]["ticker"] == "KO" and len(db.sql) == 2
-    assert get(limit=150)[0]["ticker"] == "KO" and len(db.sql) == 3      # same scan: only the small question
+    assert get(limit=150)[0]["ticker"] == "KO" and len(db.sql) == 5 and db.sql[4][1] == (["PTC"], 150)
+    assert get(limit=150)[0]["ticker"] == "KO" and len(db.sql) == 6      # same scan: only the small question
     get(limit=150)
-    assert len(db.sql) == 5                                              # a new scan: read
+    assert len(db.sql) == 11 and db.sql[-1][1] == ([], 150)                                              # a new scan: read
 
 
 def test_heatmap_read_again_only_after_new_prices(api, monkeypatch):
@@ -6447,3 +6448,133 @@ def test_v95_data_already_published_is_not_told_as_ahead():
         assert "already published" in str(e)
     saved = d.clean_answer(answer(bad), items, m, strict=False)["overview_en"]
     assert "08:30" not in saved and saved.startswith(fut) and tue in saved
+
+def test_v103_a_stock_bought_for_cash_is_not_scanned(scanner):
+    """22.12.2026, the owner: PTC ($205 cash from Schneider) and VRNS ($49.75 from Proofpoint) in the scan every day. Real prices."""
+    import datetime as _dt
+    import data_health as dh
+    from price_splits import price_pinned_by_deal
+    for t, announced in (("PTC", "2026-10-05"), ("VRNS", "2026-10-16")):
+        df = _load(t)
+        day = list(df["Date"]).index(announced)
+        assert price_pinned_by_deal(df) and price_pinned_by_deal(df.iloc[:day + 6]), t       # within a week, and until the end
+        assert not any(price_pinned_by_deal(df.iloc[:k]) for k in range(65, day + 1)), t      # never before the deal
+    for t in ("KO", "MRK", "AVGO", "NVDA", "TXN", "SNOW", "ANET", "NOW", "ZS", "RBRK"):       # ordinary stocks, any day
+        df = _load(t)
+        assert not any(price_pinned_by_deal(df.iloc[:k]) for k in range(65, len(df) + 1)), t
+    assert not price_pinned_by_deal(None) and not price_pinned_by_deal(_load("PTC").tail(30))
+
+    today = _dt.date(2026, 12, 22)
+    stored = {"VRNS": "2026-12-20", "SPLK": "2026-10-01", "XYZ": "2026-12-20"}
+    # VRNS left the exchange (not checked): kept. XYZ was checked and moves again: dropped. SPLK: more than 60 days ago.
+    assert scanner.merge_deal_stocks(stored, ["PTC"], {"PTC", "XYZ"}, today) == {"VRNS": "2026-12-20", "PTC": "2026-12-22"}
+    assert scanner.merge_deal_stocks(None, [], set(), today) == {}
+    assert dh.deal_stocks_line({"tickers": {"PTC": "2026-12-22"}})["status"] == "ok"
+    assert dh.deal_stocks_line({"tickers": {f"T{i}": "2026-12-22" for i in range(41)}})["status"] == "warn"
+    assert dh.deal_stocks_line(None)["status"] == "info"
+
+
+def test_v103_the_scan_sets_the_deal_stock_aside(scanner, monkeypatch):
+    """The scan itself: PTC gives no result, no leader row and no RS rating, and its name is saved."""
+    def frame(t):
+        df = _load(t)
+        df.index = pd.to_datetime(df.pop("Date"))
+        return df
+    info = dict(marketCap=2e10, exchange="NMS", shortName="x")
+    seen = {}
+    monkeypatch.setattr(scanner, "fetch_ticker_data_with_timeout", lambda t, *a: (frame(t), info))
+    monkeypatch.setattr(scanner, "recent_reports", lambda: {})
+    monkeypatch.setattr(scanner, "fetch_benchmark_returns", lambda: {})
+    monkeypatch.setattr(scanner, "compute_rs_raw", lambda hist, b: 1.0)
+    monkeypatch.setattr(scanner, "INTER_TICKER_DELAY_SEC", 0)
+    for name in ("upsert_universe_movers", "update_earnings_calendar", "save_stock_estimates", "backfill_estimate_trend"):
+        monkeypatch.setattr(scanner, name, lambda *a, **k: None)
+    monkeypatch.setattr(scanner, "save_stock_leaders", lambda rows, rs: seen.update(leaders=set(rows), rs=set(rs)))
+    monkeypatch.setattr(scanner, "save_deal_stocks", lambda found, checked: seen.update(found=found, checked=checked))
+    out = scanner.scan_universe(["PTC", "NVDA"])
+    assert "PTC" not in {r.ticker for r in out}
+    assert seen == {"leaders": {"NVDA"}, "rs": {"NVDA"}, "found": ["PTC"], "checked": {"PTC", "NVDA"}}
+
+def _digest_market(changes, up=None, down=None, status="traded", **more):
+    names = ("^GSPC", "^IXIC", "^DJI", "^SOX", "CL=F", "GC=F")
+    return dict({"same_day": status != "pre_open", "status": status, "intraday": status == "open",
+                 "indices": [{"symbol": s, "change_pct": c} for s, c in zip(names, changes)],
+                 "breadth": {"advancers": up, "decliners": down} if up else None}, **more)
+
+
+def test_v103_the_numbers_are_written_in_hebrew_by_the_code():
+    """The real overviews of 16-22.12.2026: a sentence of numbers only is not translated; anything that says more goes to the model."""
+    import ai_digest as d
+    today = _digest_market((-0.72, -1.36, -0.13, -5.93, 2.96, -0.21), 287, 216, "open")
+    en = ("Chip stocks plunged 5.9% after Congress passed tougher AI export controls targeting China, pulling the Nasdaq down 1.4% and the "
+          "S&P 500 down 0.7%. The Dow held nearly flat, down 0.1%. Oil rose 3%, and 287 S&P 500 stocks gained against 216 that fell. "
+          "Why: Chip stocks fell after the House passed a package of AI export bills.")
+    rest, he, first = d.split_overview(en, today)
+    assert rest == "Why: Chip stocks fell after the House passed a package of AI export bills." and first
+    assert he == ("במהלך המסחר S&P 500 יורד ב-0.7%, נאסד״ק ב-1.4% ודאו ג׳ונס ב-0.1%. מניות השבבים יורדות ב-5.9% והנפט עולה ב-3%. "
+                  "287 ממניות S&P 500 עולות ו-216 יורדות.")
+    # the same without a reason: the cause is only in the first sentence, so that one is not replaced
+    rest, he, first = d.split_overview(en.partition(" Why:")[0], today)
+    assert rest.startswith("Chip stocks plunged 5.9% after Congress") and "Dow" not in rest and not first
+
+    day21 = _digest_market((0.66, 0.52, 0.45, -0.67, 1.21, -1.14), 305, 197)
+    rest, he, first = d.split_overview("US stocks extended a winning streak, with the S&P 500 rising 0.7% and the Nasdaq gaining 0.5% for a fourth "
+                                       "straight gain, the longest streak since October. 305 of the S&P 500 stocks rose. Chip stocks lagged, with "
+                                       "the SOX index falling 0.7%.", day21)
+    assert rest.startswith("US stocks extended") and rest.endswith("since October.") and not first
+    assert he == "מניות השבבים ירדו ב-0.7%. 305 ממניות S&P 500 עלו ו-197 ירדו."
+
+    day17 = _digest_market((3.19, 4.14, 2.21, 8.65, 4.05, 2.63), 414, 88)
+    rest, he, first = d.split_overview("The S&P 500 surged 3.2% and the Nasdaq jumped 4.1% in an extreme rally led by chip stocks, which soared 8.7%. "
+                                       "The S&P 500 gained 2.0% from its open, with 414 stocks rising versus 88 falling. Why: X.", day17)
+    assert rest == "The S&P 500 gained 2.0% from its open, with 414 stocks rising versus 88 falling. Why: X." and first
+    assert he == "בסיום המסחר S&P 500 עלה ב-3.2% ונאסד״ק ב-4.1%. מניות השבבים עלו ב-8.7%."          # 8.65 -> as _he_pct writes it
+
+    # a number that is not the market's, a weekend, no numbers at all: everything to the model
+    for text, m in (("The S&P 500 fell 9.9%.", day21), ("On Friday the S&P 500 rose 0.7%.", dict(day21, same_day=False, status="weekend")),
+                    ("The Fed raised rates.", day21), ("The S&P 500 rose 0.7%.", None)):
+        assert d.split_overview(text, m) == (text, "", False)
+    pre = _digest_market((), status="pre_open", before_open={"futures": [{"symbol": "ES=F", "change_pct": -0.6}, {"symbol": "NQ=F", "change_pct": -1.54}]})
+    rest, he, first = d.split_overview("S&P 500 futures fell 0.60% and Nasdaq 100 futures fell 1.54%. Traders wait for PCE.", pre)
+    assert rest == "Traders wait for PCE." and he == "לפני הפתיחה החוזים העתידיים יורדים: S&P 500 ב-0.6% ונאסד״ק 100 ב-1.5%."
+    mixed = d.hebrew_numbers([(today["indices"][:2] + [{"symbol": "^DJI", "change_pct": 0.02}], [], None)], today)
+    assert mixed == "במהלך המסחר S&P 500 יורד ב-0.7%, נאסד״ק ב-1.4% ודאו ג׳ונס כמעט ללא שינוי."
+    assert d.join_overview("א. הסיבה: ב.", "מ.", False) == "א. מ. הסיבה: ב." and d.join_overview("", "מ.", True) == "מ."
+
+
+def test_v103_second_reading_and_the_translator_only_for_what_failed(monkeypatch):
+    import json as _json
+    import ai_digest as d
+    import data_health as dh
+    # broken in any word, not from a list (both from the summary of 22.12.2026)
+    assert d.broken_hebrew("יו״ר הפד קוויןורש הימר") and d.broken_hebrew("כשסיכונים בהיצע ובמשתנים משתנים")
+    for fine in ("מניות השבבים ירדו ב-5.9%, ומניות הבנקים עלו.", "יום אחרי יום", "ארה״ב, נאסד״ק ודאו ג׳ונס", "הבנקים בנקים גדולים" [:7]):
+        assert d.broken_hebrew(fine) is None, fine
+    topic = lambda t, s: {"title": t, "summary": s, "impact": ""}
+    payload = {"overview_en": "The S&P 500 fell 0.7%. Why: Chip stocks fell.", "market": _digest_market((-0.72, -1.36, -0.13, -5.93, 0, 0)),
+               "topics": [{"title_en": "Oil rises", "summary_en": "Oil rose 3%.", "impact_en": ""}, {"title_en": "Fed bets", "summary_en": "Bets grew.", "impact_en": ""}]}
+    draft = {"overview": "הסיבה: מניות השבבים נפלו.", "topics": [topic("נפט עולה", "הנפט עלה 3%."), topic("הימורי פד", "ההימורים קוויןורש גדלו.")]}
+    edit = {"overview": "הסיבה: מניות השבבים ירדו.", "topics": [topic("הנפט עולה", "הנפט עלה 99%."), topic("הימורי פד", "ההימורים גדלו.")]}
+    asked = []
+
+    def chat(msgs, **k):
+        asked.append(msgs[0]["content"])
+        return _json.dumps(edit if msgs[0]["content"] == d.SYSTEM_HE_EDIT else draft, ensure_ascii=False), "m"
+    monkeypatch.setattr(d.llm_provider, "chat", chat)
+    google = []
+    out = d._add_hebrew(_json.loads(_json.dumps(payload)), lambda t: google.append(t) or "תרגום", None, d.time.time() + 60)
+    assert asked.count(d.SYSTEM_HE) == d.ATTEMPTS and asked.count(d.SYSTEM_HE_EDIT) == 1       # the broken word was sent back, then edited
+    assert out["overview_he"] == "בסיום המסחר S&P 500 ירד ב-0.7%. הסיבה: מניות השבבים ירדו."
+    assert out["topics"][0]["title_he"] == "הנפט עולה" and out["topics"][0]["summary_he"] == "הנפט עלה 3%."       # 99% is not in the English
+    assert out["topics"][1]["summary_he"] == "ההימורים גדלו." and not google and out["he_by"] == "model"
+    assert out["he_steps"] == {"numbers": True, "edited": 3, "translator": 0}
+    assert "second reading: 3" in dh.hebrew_line("2026-12-22", out)["detail"]
+    # the same English again: no request, and the numbers are today's
+    asked.clear()
+    later = dict(_json.loads(_json.dumps(payload)), overview_en="The S&P 500 fell 0.9%. Why: Chip stocks fell.", market=_digest_market((-0.9, -1.36, -0.13, -5.93, 0, 0)))
+    again = d._add_hebrew(later, lambda t: 1 / 0, out, d.time.time() + 60)
+    assert not asked and again["overview_he"] == "בסיום המסחר S&P 500 ירד ב-0.9%. הסיבה: מניות השבבים ירדו." and "impact_he" in again["topics"][0] and again["he_by"] == "model"
+    # a field both readings got wrong: the translator, for that field only
+    edit["topics"][1]["summary"] = "ההימורים קוויןורש."
+    out = d._add_hebrew(_json.loads(_json.dumps(payload)), lambda t: google.append(t) or "תרגום", None, d.time.time() + 60)
+    assert google == ["Bets grew."] and out["topics"][1]["summary_he"] == "תרגום" and out["he_steps"]["translator"] == 1

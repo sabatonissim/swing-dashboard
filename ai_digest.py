@@ -1171,7 +1171,11 @@ def _known_translations(prev):
     def add(en, he):
         if en and he and en != he:
             known[en] = he
-    add(prev.get("overview_en"), prev.get("overview_he"))
+    rest = prev.get("overview_rest")          # v103: the part the model translated; the sentences of numbers are written anew
+    if rest:
+        add(rest.get("en"), rest.get("he"))
+    else:
+        add(prev.get("overview_en"), prev.get("overview_he"))
     for t in prev.get("topics") or []:
         for k in ("title", "summary", "impact"):
             add(t.get(k + "_en"), t.get(k + "_he"))
@@ -1794,50 +1798,42 @@ def lost_name(en_text, he_text):
     return None
 
 
-def clean_hebrew(text, en):
+# v103: broken words of any kind, not one more word in a list. 22.12.2026: "קוויןורש" (a final letter inside a word) and
+# "שסיכונים בהיצע ובמשתנים משתנים" (the same word twice in a row).
+_FINAL_INSIDE = re.compile(r"[א-ת]*[ךםןףץ][א-ת]+")
+_TWICE = re.compile(r"(?<![א-ת])([ובהלמשכ]{0,3}?)([א-ת]{4,})\s+\2(?![א-ת])")
+
+
+def broken_hebrew(he):
+    m = _FINAL_INSIDE.search(he or "")
+    if m:
+        return f"'{m.group(0)}' is not a word (a final letter in the middle)"
+    m = _TWICE.search(he or "")
+    return f"'{m.group(0)}' has the same word twice" if m else None
+
+
+def clean_hebrew(text, en, strict=True):
+    """The model's Hebrew, checked field by field. strict=False: a field with a problem comes back empty (the caller fills it)
+    instead of throwing the whole answer away."""
     raw = _parse(text)
     topics = raw.get("topics") or []
     if len(topics) != len(en["topics"]):
         raise ValueError(f"there are {len(en['topics'])} topics in the English and {len(topics)} in the answer: keep them all")
     allowed = _numbers(json.dumps(en, ensure_ascii=False))
-    pairs = [("overview", str(raw.get("overview", "")).strip(), en["overview"])]
-    out = {"overview": pairs[0][1], "topics": []}
+    text_of = lambda src, k, en_text: str(src.get(k) or "").strip() if en_text else ""       # an empty field stays empty
+    out = {"overview": text_of(raw, "overview", en["overview"]), "topics": []}
+    places = [(out, "overview", en["overview"])]
     for he_t, en_t in zip(topics, en["topics"]):
-        row = {k: str(he_t.get(k, "")).strip() for k in ("title", "summary", "impact")}
+        row = {k: text_of(he_t, k, en_t[k]) for k in ("title", "summary", "impact")}
         out["topics"].append(row)
-        pairs += [(k, row[k], en_t[k]) for k in ("title", "summary", "impact")]
-    for field, he, en_text in pairs:
-        if en_text and not re.search(r"[א-ת]", he):
-            raise ValueError(f"the field '{field}' is not in Hebrew: {en_text[:60]}")
-        if "�" in he:                                  # "המהלך נבע�", the live summary of 6.11.2026
-            raise ValueError(f"the field '{field}' has a broken character. Write the sentence again")
-        extra = _numbers(he) - allowed
-        if extra:
-            raise ValueError(f"the field '{field}' has numbers that are not in the English: {sorted(extra)[:4]}")
-        left = [w for w in re.findall(r"\b[a-z][a-z-]{2,}\b", he)]      # names start with a capital; "typicall risk-off" does not
-        if left:
-            raise ValueError(f"the field '{field}' has English words left: {left[:4]}. Translate them into Hebrew")
-        gone = lost_name(en_text, he)
-        if gone:
-            raise ValueError(f"the field '{field}' lost the name {gone}. Write {gone} in English letters, exactly as in the English")
-        if "Why:" in (en_text or "") and "הסיבה:" not in he:
-            raise ValueError(f"the field '{field}' has 'Why:' in the English: start that sentence in Hebrew with 'הסיבה:'")
-        if re.search(r"טריטורי|השבוע שעבר", he) and not re.search(r"territor|last week", en_text or "", re.I):
-            raise ValueError(f"the field '{field}' says 'טריטוריה' or 'השבוע שעבר'. Use the glossary: בתיקון / השבוע שהסתיים")
-        # v73, the home page of 23.11.2026: the S&P 500's 4.7% jump, "an extreme rebound", became "תיקון חד", a sharp fall
-        if re.search(r"\b(rebound|bounce|recover)", en_text or "", re.I) and re.search(r"(?<![א-ת])ב?תיקון(?![א-ת])", he) \
-                and not re.search(r"correction", en_text or "", re.I):
-            raise ValueError(f"the field '{field}' says 'תיקון' for a rebound. Write 'התאוששות'")
-        if re.search(r"\b(rout|sell-?off)", en_text or "", re.I) and re.search(r"(?<![א-ת])[הבלמ]?מסלול(?![א-ת])", he):
-            raise ValueError(f"the field '{field}' says 'מסלול' for a rout. Write 'גל מכירות' or 'ירידה חדה'")
-        # v102, 21.12.2026: "after export control push" -> "לאחר דחיית הגבלות היצוא" (rejected), the opposite of the story
-        if re.search(r"(?<![א-ת])[ובהלמש]{0,2}דחי(?:ית|יה|ות)(?![א-ת])", he) and not re.search(
-                r"\b(?:reject|delay|postpon|defer|dismiss|den(?:y|ie)|refus|turn(?:s|ed)? down|put(?:s|ting)? off|push(?:es|ed|ing)? back|vot(?:es?|ed) down)",
-                en_text or "", re.I):
-            raise ValueError(f"the field '{field}' says 'דחייה' (rejection or delay), which is not in the English. A push = מהלך or לחץ")
-        # v76, 24.11.2026: "jumped on a Q3 beat" -> "קפצה על הכאה ברבעון השלישי"
-        if re.search(r"\bbeat", en_text or "", re.I) and re.search(r"(?<![א-ת])[בל]?הכאה(?![א-ת])", he):
-            raise ValueError(f"the field '{field}' says 'הכאה' for results above the forecast. Write 'תוצאות טובות מהצפוי'")
+        places += [(row, k, en_t[k]) for k in ("title", "summary", "impact")]
+    for row, field, en_text in places:
+        try:
+            _check_hebrew(field, row[field], en_text, allowed)
+        except ValueError:
+            if strict:
+                raise
+            row[field] = ""
     out["overview"] = fix_he(_GLUED_HE.sub(r"\1 ", out["overview"]))
     for t in out["topics"]:
         for k in t:
@@ -1845,32 +1841,248 @@ def clean_hebrew(text, en):
     return out
 
 
+def _check_hebrew(field, he, en_text, allowed):
+    """ValueError, with a reason the model can act on, when one Hebrew field cannot be shown."""
+    if en_text and not re.search(r"[א-ת]", he):
+        raise ValueError(f"the field '{field}' is not in Hebrew: {en_text[:60]}")
+    if "�" in he:                                  # "המהלך נבע�", the live summary of 6.11.2026
+        raise ValueError(f"the field '{field}' has a broken character. Write the sentence again")
+    extra = _numbers(he) - allowed
+    if extra:
+        raise ValueError(f"the field '{field}' has numbers that are not in the English: {sorted(extra)[:4]}")
+    left = [w for w in re.findall(r"\b[a-z][a-z-]{2,}\b", he)]      # names start with a capital; "typicall risk-off" does not
+    if left:
+        raise ValueError(f"the field '{field}' has English words left: {left[:4]}. Translate them into Hebrew")
+    gone = lost_name(en_text, he)
+    if gone:
+        raise ValueError(f"the field '{field}' lost the name {gone}. Write {gone} in English letters, exactly as in the English")
+    if "Why:" in (en_text or "") and "הסיבה:" not in he:
+        raise ValueError(f"the field '{field}' has 'Why:' in the English: start that sentence in Hebrew with 'הסיבה:'")
+    if re.search(r"טריטורי|השבוע שעבר", he) and not re.search(r"territor|last week", en_text or "", re.I):
+        raise ValueError(f"the field '{field}' says 'טריטוריה' or 'השבוע שעבר'. Use the glossary: בתיקון / השבוע שהסתיים")
+    # v73, the home page of 23.11.2026: the S&P 500's 4.7% jump, "an extreme rebound", became "תיקון חד", a sharp fall
+    if re.search(r"\b(rebound|bounce|recover)", en_text or "", re.I) and re.search(r"(?<![א-ת])ב?תיקון(?![א-ת])", he) \
+            and not re.search(r"correction", en_text or "", re.I):
+        raise ValueError(f"the field '{field}' says 'תיקון' for a rebound. Write 'התאוששות'")
+    if re.search(r"\b(rout|sell-?off)", en_text or "", re.I) and re.search(r"(?<![א-ת])[הבלמ]?מסלול(?![א-ת])", he):
+        raise ValueError(f"the field '{field}' says 'מסלול' for a rout. Write 'גל מכירות' or 'ירידה חדה'")
+    # v102, 21.12.2026: "after export control push" -> "לאחר דחיית הגבלות היצוא" (rejected), the opposite of the story
+    if re.search(r"(?<![א-ת])[ובהלמש]{0,2}דחי(?:ית|יה|ות)(?![א-ת])", he) and not re.search(
+            r"\b(?:reject|delay|postpon|defer|dismiss|den(?:y|ie)|refus|turn(?:s|ed)? down|put(?:s|ting)? off|push(?:es|ed|ing)? back|vot(?:es?|ed) down)",
+            en_text or "", re.I):
+        raise ValueError(f"the field '{field}' says 'דחייה' (rejection or delay), which is not in the English. A push = מהלך or לחץ")
+    # v76, 24.11.2026: "jumped on a Q3 beat" -> "קפצה על הכאה ברבעון השלישי"
+    if re.search(r"\bbeat", en_text or "", re.I) and re.search(r"(?<![א-ת])[בל]?הכאה(?![א-ת])", he):
+        raise ValueError(f"the field '{field}' says 'הכאה' for results above the forecast. Write 'תוצאות טובות מהצפוי'")
+    broken = broken_hebrew(_GLUED_HE.sub(r"\1 ", he))
+    if broken:
+        raise ValueError(f"in the field '{field}', {broken}. Write that sentence again in simple Hebrew")
+
+
+# ------------------------------------------------------------------ v103: better Hebrew (owner, 22.12.2026: "a general solution, not
+# one more word"). Three layers: (1) the sentences of the overview that only tell the market's numbers are not translated at
+# all: the code writes them in Hebrew from the numbers themselves; (2) the model goes over its own Hebrew once more, next to
+# the English (SYSTEM_HE_EDIT); (3) a field that still has a problem is filled by the free translator, only that field.
+_HE_ASSETS = (      # symbol, how the English names it, the Hebrew name, (rose, fell, is rising, is falling)
+    ("^GSPC", r"S&P(?: 500)?", "S&P 500", "m"), ("^IXIC", r"Nasdaq(?: Composite)?", "נאסד״ק", "m"), ("^DJI", r"Dow(?: Jones)?", "דאו ג׳ונס", "m"),
+    ("^SOX", r"chip ?(?:maker)? stocks|semiconductor stocks|SOX", "מניות השבבים", "p"), ("CL=F", r"oil|crude|WTI", "הנפט", "m"),
+    ("GC=F", r"gold", "הזהב", "m"), ("BTC-USD", r"bitcoin", "הביטקוין", "m"))
+_HE_FUTURES = (("ES=F", r"S&P 500 futures", "S&P 500"), ("NQ=F", r"Nasdaq(?: 100)? futures", "נאסד״ק 100"))
+_HE_VERBS = {("m", False): ("עלה", "ירד"), ("p", False): ("עלו", "ירדו"), ("m", True): ("עולה", "יורד"), ("p", True): ("עולות", "יורדות")}
+_BREADTH_EN = re.compile(r"\bstocks?\b.{0,40}\b(?:rose|rising|gained|advanc\w+|fell|falling|declin\w+)\b|\b(?:rose|rising|gained|advanc\w+|fell|falling|"
+                         r"declin\w+)\b.{0,30}\bstocks\b|\bagainst \d+ that\b", re.I)
+_S_AND_P_STOCKS = re.compile(r"(?:of )?(?:the )?S&P 500(?:'s)? stocks", re.I)
+# anything more than today's numbers: a streak, a week, a record, how the session went, another day. The model translates it
+_MORE_THAN_NUMBERS = re.compile(r"\b(?:weeks?|weekly|months?|years?|since|streak|records?|row|straight|consecutive|best|worst|longest|largest|biggest|highs?|lows?|"
+                                r"open(?:ed|ing)?|session|earlier|recover\w*|rebound\w*|pared|erased|gave|as much as|yields?|treasur\w+|vix|"
+                                r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|asian?|europe\w*|japan\w*|"
+                                r"\w+-day|will|expected|set to|ahead)\b", re.I)
+_CAUSE_EN = re.compile(r"\b(?:after|because|amid|following|due to|driven by|on (?:hopes|fears|news|concerns)|as)\b", re.I)
+
+
+def _he_pct(x):
+    return f"{abs(x):.1f}".removesuffix(".0") + "%"
+
+
+def _facts_in(sentence, market, has_why):
+    """What one English sentence tells, when it is only the market's own numbers: ([asset rows], [futures rows], breadth or
+    None). None = it says more than that, or something the numbers do not cover: the model translates it."""
+    pre = market.get("status") == "pre_open"
+    if not (market.get("same_day") or pre) or _MORE_THAN_NUMBERS.search(sentence) or (_CAUSE_EN.search(sentence) and not has_why):
+        return None
+    if any(re.search(rf"\b{n}\b", sentence) for n in _NAMES_HE if n not in ("Nasdaq", "Bitcoin")) and not has_why:
+        return None
+    left, assets, futures, breadth, allowed = sentence, [], [], None, set()
+    if pre:
+        rows = {f["symbol"]: f for f in (market.get("before_open") or {}).get("futures") or []}
+        for symbol, rx, _ in _HE_FUTURES:
+            if re.search(rx, left, re.I):
+                if symbol not in rows:
+                    return None
+                futures.append(rows[symbol])
+                left = re.sub(rx, " ", left, flags=re.I)
+    else:
+        b = market.get("breadth") or {}
+        if b.get("advancers") and b.get("decliners") and _BREADTH_EN.search(left) and _numbers(_S_AND_P_STOCKS.sub(" ", left)) & {str(b["advancers"]), str(b["decliners"])}:
+            breadth = b
+            allowed |= {str(b["advancers"]), str(b["decliners"])}
+        left = _S_AND_P_STOCKS.sub(" stocks ", left)
+        rows = {i["symbol"]: i for i in market.get("indices") or []}
+        for symbol, rx, _, _ in _HE_ASSETS:
+            if re.search(rf"\b(?:{rx})\b", left, re.I):
+                if symbol not in rows:
+                    return None
+                assets.append(rows[symbol])
+                left = re.sub(rf"\b(?:{rx})\b", " ", left, flags=re.I)
+    for r in assets + futures:
+        exact = f"{abs(r['change_pct']):.2f}"
+        allowed |= {exact, _he_pct(r["change_pct"])[:-1]} | _rounded(exact)
+    said = _numbers(left)
+    return (assets, futures, breadth) if said and said <= allowed and (assets or futures or breadth) else None
+
+
+def _he_list(parts):
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + (" ו-" if re.match(r"[A-Z]", parts[-1]) else " ו") + parts[-1]
+
+
+def _he_moves(rows, live):
+    """[(name, gender, change)] -> 'S&P 500 ירד ב-0.7%, נאסד״ק ב-1.4% ודאו ג׳ונס ב-0.1%': the verb again only when it changes."""
+    parts, last = [], None
+    for name, gender, change in rows:
+        if abs(change) < 0.05:
+            parts.append(f"{name} כמעט ללא שינוי")
+            last = None
+            continue
+        verb = _HE_VERBS[(gender, live)][0 if change > 0 else 1]
+        parts.append(f"{name} " + ("" if verb == last else f"{verb} ") + f"ב-{_he_pct(change)}")
+        last = verb
+    return _he_list(parts)
+
+
+def hebrew_numbers(facts, market):
+    """The Hebrew sentences of the market's numbers, from the numbers. facts: what _facts_in gave for each sentence replaced."""
+    live, out = bool(market.get("intraday")), []
+    has = {r["symbol"]: r["change_pct"] for f in facts for r in f[0] + f[1]}
+    futures = [(he, has[s]) for s, _, he in _HE_FUTURES if s in has]
+    if futures:
+        up = futures[0][1] > 0
+        if all((c > 0) == up and abs(c) >= 0.05 for _, c in futures):
+            out.append(f"לפני הפתיחה החוזים העתידיים {'עולים' if up else 'יורדים'}: " + _he_list([f"{n} ב-{_he_pct(c)}" for n, c in futures]) + ".")
+        else:
+            out.append("לפני הפתיחה, החוזים העתידיים: " + _he_moves([(n, "m", c) for n, c in futures], True) + ".")
+    rows = [(s, he, g, has[s]) for s, _, he, g in _HE_ASSETS if s in has]
+    main = [r[1:] for r in rows if r[0] in ("^GSPC", "^IXIC", "^DJI")]
+    rest = [r[1:] for r in rows if r[0] not in ("^GSPC", "^IXIC", "^DJI")]
+    if main:
+        out.append(("במהלך המסחר " if live else "בסיום המסחר ") + _he_moves(main, live) + ".")
+    if rest:
+        out.append(_he_moves(rest, live) + ".")
+    b = next((f[2] for f in facts if f[2]), None)
+    if b:
+        out.append(f"{b['advancers']} ממניות S&P 500 {'עולות' if live else 'עלו'} ו-{b['decliners']} {'יורדות' if live else 'ירדו'}.")
+    return " ".join(out)
+
+
+def split_overview(overview, market):
+    """(the English left for the model, the Hebrew of the market's numbers, does that Hebrew come first?)"""
+    if not market:
+        return overview, "", False
+    body, sep, why = (overview or "").partition(" Why: ")
+    keep, facts, first = [], [], False
+    for n, s in enumerate(x for x in re.split(r"(?<=[.!?])\s+", body) if x):
+        got = None if s == NO_REASON else _facts_in(s, market, bool(sep))
+        if got:
+            facts.append(got)
+            first = first or n == 0
+        else:
+            keep.append(s)
+    if not facts:
+        return overview, "", False
+    return " ".join(keep + ([f"Why: {why}"] if sep else [])), hebrew_numbers(facts, market), first
+
+
+def join_overview(rest_he, numbers_he, first):
+    if not numbers_he or not rest_he:
+        return rest_he or numbers_he
+    if first:
+        return f"{numbers_he} {rest_he}"
+    at = rest_he.find("הסיבה:")
+    return f"{rest_he} {numbers_he}" if at < 0 else f"{rest_he[:at]}{numbers_he} {rest_he[at:]}"
+
+
+SYSTEM_HE_EDIT = """You are the language editor of an Israeli financial newspaper. You get a market summary in English and a draft of its Hebrew translation, made by a machine. Correct the Hebrew.
+Read every Hebrew sentence on its own, as a reader who does not see the English. If an Israeli reporter would not write it that way, write that sentence again from its meaning in the English, not word by word. If it is good, copy it unchanged.
+Look for: a phrase translated word for word that means nothing in Hebrew; a wrong or invented word; wrong gender, number or tense (מניות ירדו, החברה הודיעה); a wrong preposition; a missing or doubled word; a long English-style sentence that should be two short ones.
+Examples of such mistakes: "לרבעה ימי מסחר רצופים" -> "ארבעה ימי מסחר ברציפות"; "הפוזיציות נגד בקרני ה-ETF" -> "הפוזיציות נגד השוק בקרנות הסל"; "לנתק רצף של ארבעה ימים" -> "לקטוע רצף של ארבעה ימים"; "מכירת השבבים לוחצת על אינדקסים כבדי טכנולוגיה" -> "הירידות במניות השבבים מכבידות על מדדים עתירי טכנולוגיה"; "מניות סמיקונדקטור" -> "מניות השבבים"; "הימר על המוניטין" -> "העמיד למבחן את האמינות".
+Do not change what is said: the same facts, names, numbers and who did what. Add nothing and leave nothing out. Names of companies, indices and people stay in English letters. A sentence that starts with "הסיבה:" keeps that word. Hebrew abbreviations with ״, never a plain double quote.
+Answer with ONLY the JSON of the corrected Hebrew, in the shape of the draft, with the same number of topics. An empty field stays empty."""
+
+
+def _edit_hebrew(en, draft, deadline):
+    """The second reading. A corrected field that fails the checks, or that grew or shrank too much to be an edit, is not
+    taken: the draft stays. Returns (hebrew, how many fields changed). Never raises RuntimeError: the draft is usable."""
+    if time.time() > deadline:
+        return draft, 0
+    try:
+        got, _ = _ask(SYSTEM_HE_EDIT, json.dumps({"english": en, "draft": draft}, ensure_ascii=False), lambda t: clean_hebrew(t, en, strict=False), 3000, deadline)
+    except (RuntimeError, ValueError) as e:
+        print(f"[ai_digest] the second reading of the Hebrew was skipped ({e})")
+        return draft, 0
+    changed = 0
+
+    def better(new, old):
+        nonlocal changed
+        if not new or new == old or (old and not 0.6 <= len(new) / len(old) <= 1.6):
+            return old
+        changed += 1
+        return new
+    out = {"overview": better(got["overview"], draft["overview"]),
+           "topics": [{k: better(g[k], d[k]) for k in ("title", "summary", "impact")} for g, d in zip(got["topics"], draft["topics"])]}
+    return out, changed
+
+
 def _add_hebrew(payload, translate_fn, cache_from, deadline):
     """The model writes the Hebrew; the translator made "מכירת מניות שבבי לחץ" of a sell-off and "תעריפים" of rates.
-    Same English as the last update -> no request. The free translator only if the model fails."""
+    Same English as the last update -> no request. v103: the market's numbers by the code, a second reading by the model,
+    and the free translator for a field that failed (all of them, when the model gave no answer)."""
     known = _known_translations(cache_from)
     en = _english_blob(payload)
-    texts = [en["overview"]] + [t[k] for t in en["topics"] for k in ("title", "summary", "impact") if t[k]]
-    he = None
+    en["overview"], numbers_he, first = split_overview(payload["overview_en"], payload.get("market"))
+    texts = [x for x in [en["overview"]] + [t[k] for t in en["topics"] for k in ("title", "summary", "impact")] if x]
+    he, edited, filled = None, 0, 0
     payload.pop("he_error", None)
-    if not all(x in known for x in texts):
+    same = bool(texts) and all(x in known for x in texts)
+    if texts and not same:
+        ask = json.dumps(en, ensure_ascii=False)
         try:
-            he, _ = _ask(SYSTEM_HE, json.dumps(en, ensure_ascii=False), lambda t: clean_hebrew(t, en), 3000, deadline)
-        except RuntimeError as e:
+            he, _ = _ask(SYSTEM_HE, ask, lambda t: clean_hebrew(t, en), 3000, deadline, fallback=lambda t: clean_hebrew(t, en, strict=False))
+        except (RuntimeError, ValueError) as e:
             print(f"[ai_digest] the Hebrew falls back to the translator ({e})")
             payload["he_error"] = str(e)[:300]   # v99: 19-20.12 the whole summary stayed English; the log is not readable
+    by_model = bool(he)
     if he:
-        payload["overview_he"] = he["overview"]
-        for t, h in zip(payload["topics"], he["topics"]):
-            t["title_he"], t["summary_he"], t["impact_he"] = h["title"], h["summary"], h["impact"]
-        payload["he_by"] = "model"
-        return payload
-    payload["overview_he"] = re.sub(r"(?:למה|מדוע|מַדוּעַ)\s*:", "הסיבה:", _he(payload["overview_en"], translate_fn, known))
-    for t in payload["topics"]:
-        t["title_he"] = _he(t["title_en"], translate_fn, known)
-        t["summary_he"] = _he(t["summary_en"], translate_fn, known)
-        t["impact_he"] = _he(t["impact_en"], translate_fn, known)
-    payload["he_by"] = "translator" if has_hebrew(payload) else "none"
+        he, edited = _edit_hebrew(en, he, deadline)
+    else:
+        he = {"overview": "", "topics": [dict(title="", summary="", impact="") for _ in en["topics"]]}
+
+    def fill(row, k, en_text):
+        nonlocal filled
+        if en_text and not row[k]:
+            row[k] = re.sub(r"(?:למה|מדוע|מַדוּעַ)\s*:", "הסיבה:", _he(en_text, translate_fn, known))
+            filled += 1
+    fill(he, "overview", en["overview"])
+    for h, t in zip(he["topics"], en["topics"]):
+        for k in ("title", "summary", "impact"):
+            fill(h, k, t[k])
+    payload["overview_he"] = join_overview(he["overview"], numbers_he, first)
+    for t, h in zip(payload["topics"], he["topics"]):
+        t["title_he"], t["summary_he"], t["impact_he"] = h["title"], h["summary"], h["impact"]
+    payload["overview_rest"] = {"en": en["overview"], "he": he["overview"]} if numbers_he else None
+    payload["he_by"] = "none" if not has_hebrew(payload) else "model" if by_model else "translator"
+    payload["he_steps"] = {"numbers": bool(numbers_he), "edited": edited, "translator": filled if by_model else None}
+    if same and cache_from.get("he_by"):            # nothing was translated now: who wrote it, as saved with it
+        payload["he_by"] = cache_from["he_by"]
+        payload["he_steps"] = dict(cache_from.get("he_steps") or {}, numbers=bool(numbers_he))
     return payload
 
 
@@ -1962,6 +2174,7 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
         if big_day(market) and not market.get("same_day") and payload.get("why_en", NO_REASON) == NO_REASON:
             with _connected(get_conn) as conn:
                 payload = add_earlier_why(payload, market, _earlier_why(conn, day, market))
+        payload["market"] = market          # v103: _add_hebrew writes the numbers from it
         payload = _add_hebrew(payload, translate_fn, row["payload"] if row else None, deadline + 120)
     if market:
         market.pop("alerts", None)

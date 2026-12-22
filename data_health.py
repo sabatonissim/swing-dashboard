@@ -529,7 +529,10 @@ def hebrew_line(day, p: dict) -> dict:
     if not re.search(r"[א-ת]", p.get("overview_he") or ""):
         return _line("digest.hebrew", "fail", f"{day}: the Hebrew summary is in English — "
                      f"{p.get('he_error') or 'the model and the translator both failed'} (ai_digest.py translates it again every hour)")
-    return _line("digest.hebrew", "ok", f"{day}: Hebrew by the {p.get('he_by') or 'model'}")
+    s = p.get("he_steps") or {}      # v103: how it was written, and how much of it the second reading changed
+    how = (f"; numbers by the code: {'yes' if s.get('numbers') else 'no'}, fields changed in the second reading: {s.get('edited')}, "
+           f"filled by the translator: {s.get('translator')}") if s and p.get("he_by") == "model" else ""
+    return _line("digest.hebrew", "ok", f"{day}: Hebrew by the {p.get('he_by') or 'model'}{how}")
 
 
 def theme_sources_problems(p: dict) -> List[str]:
@@ -778,6 +781,28 @@ def check_claims(cur) -> List[dict]:
     return [claims_line(week, status, date.today())]
 
 
+DEAL_STOCKS_MANY = 40     # ~10 of the ~2,000 scanned at a time are normal; many more = the rule hides ordinary stocks
+
+
+def deal_stocks_line(stored: Optional[dict]) -> dict:
+    """v103: the stocks the scan sets aside because a cash buyout pins their price (price_splits.price_pinned_by_deal). An
+    ordinary company in this list = the rule is wrong."""
+    if not stored:
+        return _line("scan.deal_stocks", "info", "no list yet (pipeline_a_scanner.py: from its first scan after v103)")
+    names = sorted(stored.get("tickers") or {})
+    return _line("scan.deal_stocks", "warn" if len(names) > DEAL_STOCKS_MANY else "ok",
+                 f"{len(names)} set aside, price pinned by a cash buyout: {', '.join(names[:60]) or 'none'}", len(names))
+
+
+def check_deal_stocks(cur) -> List[dict]:
+    cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return [deal_stocks_line(None)]
+    cur.execute("SELECT payload FROM econ_snapshots WHERE skey = 'deal-stocks'")
+    row = cur.fetchone()
+    return [deal_stocks_line(json.loads(row["payload"]) if row else None)]
+
+
 def check_db_size(cur) -> List[dict]:
     """v34: nothing watched the database's size, and news and scan rows are never deleted."""
     cur.execute("SELECT pg_database_size(current_database()) / 1048576 AS mb")
@@ -839,6 +864,7 @@ def main() -> int:
                           ("reactions", lambda: check_reactions(cur)),
                           ("ai models", lambda: check_llm_probe(cur)),
                           ("claims", lambda: check_claims(cur)),
+                          ("deal_stocks", lambda: check_deal_stocks(cur)),
                           ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:

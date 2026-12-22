@@ -956,6 +956,24 @@ _stocks_last: dict = {}      # limit -> (time of the newest scan, when read, the
 STOCKS_LIMITS = (25, 60, 150, 300)        # v50: 300 different limits were 300 different database reads; the site asks for 150
 
 
+def _deal_stocks(cur) -> List[str]:
+    """v103: stocks whose price is pinned by a cash buyout (the scanner's save_deal_stocks). Their results of the last 45
+    days are not shown. [] when it cannot be read."""
+    try:
+        cur.execute("SAVEPOINT deal_stocks")
+        try:
+            cur.execute("SELECT payload FROM econ_snapshots WHERE skey = 'deal-stocks'")
+            row = cur.fetchone()
+            cur.execute("RELEASE SAVEPOINT deal_stocks")
+        except Exception:
+            cur.execute("ROLLBACK TO SAVEPOINT deal_stocks")
+            raise
+        return sorted((json.loads(row["payload"]) if row else {}).get("tickers") or {})
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] cash-buyout list not read: {type(e).__name__}: {e}")
+        return []
+
+
 @app.get("/api/stocks")
 def get_stocks_endpoint(limit: int = Query(default=25, ge=1, le=300)):   # v27: le 100 -> 300 (the scan covers ~2,000 stocks now)
     return get_stocks(min(c for c in STOCKS_LIMITS if c >= limit))[:limit]
@@ -981,13 +999,14 @@ def get_stocks(limit: int = 25):
         prev = _stocks_last.get(limit)
         if prev and prev[0] == newest and time.time() - prev[1] < STOCKS_REREAD_SEC:
             return prev[2]
+        deals = _deal_stocks(cur)          # v103
         cur.execute(
             """
             SELECT s.*, COALESCE(rc.repeat_count_14d, 1) AS repeat_count_14d
             FROM (
                 SELECT DISTINCT ON (ticker) *
                 FROM scanned_stocks
-                WHERE timestamp >= NOW() - INTERVAL '45 days'
+                WHERE timestamp >= NOW() - INTERVAL '45 days' AND NOT (ticker = ANY(%s))
                 ORDER BY ticker, timestamp DESC
             ) s
             LEFT JOIN (
@@ -999,7 +1018,7 @@ def get_stocks(limit: int = 25):
             ORDER BY s.timestamp DESC
             LIMIT %s
             """,
-            (limit,),
+            (deals, limit),
         )
         rows = cur.fetchall()
     sp = _sp500_map_nowait()

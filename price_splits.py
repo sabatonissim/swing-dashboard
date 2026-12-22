@@ -170,3 +170,29 @@ def futures_contract(symbol, name):
     """("ES=F", "E-Mini S&P 500 Mar 27") -> "ESH27.CME", the contract itself. None when the name does not tell it."""
     root, m = FUTURES_ROOTS.get(symbol), _CONTRACT_NAME.search(name or "")
     return f"{root[0]}{_FUTURES_MONTHS[m.group(1)]}{m.group(2)}.{root[1]}" if root and m else None
+
+# ---------------------------------------------------------------- v103: a stock that is being bought for cash
+# 22.12.2026, the owner: "the scan gives me stocks like PTC and VRNS that do not really trade any more". Schneider Electric
+# pays $205 in cash for PTC and Proofpoint $49.75 for VRNS: from the announcement the price sits just under the offer until
+# the deal closes, its "support" always holds and its RS stays high, so it passed the scan every day. Measured on 621 stocks
+# over two years (HISTORY 27.3קל): the usual day's range (high - low) of such a stock falls to 4-11% of what it was
+# (PTC, VRNS, SYNA, BRZE, BILL, INSM, MOD, RYTM); no other stock went under 24% in any week, holidays included.
+DEAL_WINDOW = 7              # trading days; the middle one counts, so 4 quiet days are enough
+DEAL_MAX_RANGE_SHARE = 0.20  # of the stock's own busy day (the 75th percentile of its history, up to two years)
+DEAL_MIN_BARS = 65
+
+
+def price_pinned_by_deal(df):
+    """True when the stock almost stopped moving next to its own past: the mark of an agreed cash buyout. A deal paid in
+    shares is not caught (the price keeps moving with the buyer's), nor the first 3-4 days after the announcement."""
+    try:
+        if df is None or len(df) < DEAL_MIN_BARS:
+            return False
+        share = ((df["High"] - df["Low"]) / df["Close"]).dropna()
+        if len(share) < DEAL_MIN_BARS:
+            return False
+        busy = float(share.quantile(0.75))
+        return busy > 0 and float(share.tail(DEAL_WINDOW).median()) <= DEAL_MAX_RANGE_SHARE * busy
+    except Exception as e:  # noqa: BLE001 - the check is an extra: without it the stock is scanned as before
+        print(f"[warn] cash-deal check skipped: {type(e).__name__}: {e}")
+        return False

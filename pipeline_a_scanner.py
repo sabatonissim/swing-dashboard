@@ -64,6 +64,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import yfinance as yf
+from price_splits import price_pinned_by_deal     # v103: a stock bought for cash is not scanned
 from price_splits import fix_unadjusted_splits, install_close_fix     # v65: splits Yahoo has not applied yet (also api_server.py)
 install_close_fix()   # v93: a daily bar Yahoo sends without its close
 
@@ -1846,6 +1847,8 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     extras_downloaded = False
     reports = recent_reports()          # v69: one query for the whole scan
     surges_aside: List[str] = []
+    deal_checked: set = set()          # v103
+    deal_stocks: List[str] = []
     results: List[ScanResult] = []
     consecutive_timeouts = 0
     all_changes: List[tuple] = []  # (ticker, change_pct, close, market_cap) for EVERY ticker fetched —
@@ -1928,6 +1931,12 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
                     estimate_rows.append(_est)
             except Exception as e:
                 print(f"[warn] change_pct calc failed for {ticker}: {e}")
+
+        # v103: under a cash buyout the price is pinned to the offer: no scan result, no "leading stock", no RS rating
+        deal_checked.add(ticker)
+        if price_pinned_by_deal(hist):
+            deal_stocks.append(ticker)
+            continue
 
         if not passes_liquidity_and_cap_filter(ticker, info, hist):
             continue
@@ -2211,6 +2220,8 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     # no difference, so it is not part of it.
     if surges_aside:
         print(f"[info] momentum surge set aside (not a scan result by itself, v94): {', '.join(surges_aside)}")
+    print(f"[info] set aside, the price is pinned by a cash buyout: {', '.join(deal_stocks) or 'none'}")
+    save_deal_stocks(deal_stocks, deal_checked)
     before = len(results)
     results = [r for r in results if passes_quality_gate(r)]
     mega = [r.ticker for r in results if not passes_quality_gate(r, mega=False)]
@@ -2232,6 +2243,31 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     except Exception as e:
         print(f"[warn] saving stock leaders failed: {type(e).__name__}: {e}")
     return results
+
+
+DEAL_KEEP_DAYS = 60            # a bought company leaves the exchange and is not scanned again; the site shows 45 days of results
+
+
+def merge_deal_stocks(stored: Optional[dict], found: List[str], checked: set, today: date) -> dict:
+    """{ticker: the last day it was seen pinned}. A stock this scan checked and did not find is dropped (the deal fell
+    through); one it did not reach (delisted, or the scan stopped early) stays for DEAL_KEEP_DAYS."""
+    out = {t: d for t, d in (stored or {}).items()
+           if t not in checked and (today - date.fromisoformat(d)).days <= DEAL_KEEP_DAYS}
+    out.update({t: today.isoformat() for t in found})
+    return out
+
+
+def save_deal_stocks(found: List[str], checked: set):
+    """v103: econ_snapshots 'deal-stocks'. The server hides the earlier scan results of these stocks, and data_health.py
+    lists them (scan.deal_stocks), so a stock hidden by mistake is seen."""
+    try:
+        import econ_calendar as ec
+        stored = ec.snap_load(get_conn, "deal-stocks", max_age=DEAL_KEEP_DAYS * 86400)
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        tickers = merge_deal_stocks((stored[0] if stored else {}).get("tickers"), found, checked, today)
+        ec.snap_save(get_conn, "deal-stocks", {"tickers": tickers, "checked": len(checked)})
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] saving the cash-buyout list failed: {type(e).__name__}: {e}")
 
 
 QUALITY_MIN_RS = 70            # with a Stage 2 uptrend and ATR >= QUALITY_MIN_ATR_PCT
