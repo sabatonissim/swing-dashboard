@@ -1573,13 +1573,19 @@ def get_demo_portfolio(min_score: int = 80, top_per_day: int = 3, amount: int = 
 @_cached_answer(max_keys=2)
 def get_focus():
     """v27 "today's focus": the latest day's picks (pipeline_a_scanner.save_focus_picks — RS >= 90, Stage 2 uptrend,
-    ATR >= 3%, no report within 7 days, up to 5) and the public track record of every earlier pick: 10 / 20 trading
+    ATR >= 3%, a chart pattern that is not in FOCUS_WEAK_PATTERNS, no report within 7 days, up to 5) and the public track record of every earlier pick: 10 / 20 trading
     days later vs the S&P 500 over the same days."""
     with db_cursor(dict_cursor=True) as (conn, cur):
         if not _table_exists(cur, "focus_picks"):
             return {"day": None, "picks": [], "record": None, "history": []}
         cur.execute("SELECT MAX(day) AS d FROM focus_picks")
         day = cur.fetchone()["d"]
+        if _table_exists(cur, "econ_snapshots"):           # v105b: a newer scan with no pick = an empty list, not the older picks
+            cur.execute("SELECT payload FROM econ_snapshots WHERE skey = 'focus-scan'")
+            row = cur.fetchone()
+            scanned = date.fromisoformat(json.loads(row["payload"])["day"]) if row else None
+            if scanned and (day is None or scanned > day):
+                day = scanned
         picks = []
         if day:
             cur.execute("""SELECT ticker, rank, rs_rating, trend_stage, atr_pct, pattern_type, trigger_text_he,

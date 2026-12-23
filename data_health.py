@@ -804,6 +804,45 @@ def check_deal_stocks(cur) -> List[dict]:
     return [deal_stocks_line(json.loads(row["payload"]) if row else None)]
 
 
+EXTRAS_FEW = 150          # ~400 stocks outside the indexes are scanned normally (v105)
+EXTRAS_STALE_DAYS = 5     # the scan runs every trading day; a long weekend is 4
+
+
+def extras_line(stored: Optional[dict], age_days: Optional[float]) -> dict:
+    """v105: from 17.12.2026 the scan ran for a week without any stock outside the indexes (Nasdaq's list did not answer),
+    and nothing showed it."""
+    if not stored:
+        return _line("scan.extras", "info", "no record yet (pipeline_a_scanner.py: from its first scan after v105)")
+    n, source = stored.get("scanned") or 0, stored.get("source")
+    text = f"{n} stocks outside the indexes scanned, {stored.get('kept')} passed the quality gate; the list came from {source or 'nowhere'}"
+    if stored.get("errors"):
+        text += f" (before it: {'; '.join(stored['errors'])})" if source else f" ({'; '.join(stored['errors'])})"
+    old = age_days is not None and age_days > EXTRAS_STALE_DAYS
+    if old:
+        text += f"; the record is {int(age_days)} days old"
+    return _line("scan.extras", "warn" if old or n < EXTRAS_FEW or source == "saved list" else "ok", text[:600], n)
+
+
+def nasdaq_earnings_line(stored: Optional[dict]) -> dict:
+    """v105: the reports of companies outside the scan's core list come only from Nasdaq's calendar."""
+    if not stored:
+        return _line("earnings.nasdaq", "info", "no record yet (from the first earnings run after v105)")
+    days, failed = stored.get("days") or 0, stored.get("failed") or 0
+    text = f"Nasdaq's report calendar: {days - failed} of {days} days answered, {stored.get('reports')} reports"
+    return _line("earnings.nasdaq", "warn" if failed * 2 >= max(days, 1) else "ok",
+                 text + (f"; {stored['error']}" if stored.get("error") else ""), failed)
+
+
+def check_extras(cur) -> List[dict]:
+    cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return [extras_line(None, None), nasdaq_earnings_line(None)]
+    cur.execute("""SELECT skey, payload, EXTRACT(EPOCH FROM (NOW() - updated_at)) / 86400 AS days
+                   FROM econ_snapshots WHERE skey IN ('extra-scan', 'nasdaq-earnings')""")
+    got = {r["skey"]: (json.loads(r["payload"]), float(r["days"])) for r in cur.fetchall()}
+    return [extras_line(*got.get("extra-scan", (None, None))), nasdaq_earnings_line(got.get("nasdaq-earnings", (None, None))[0])]
+
+
 def check_db_size(cur) -> List[dict]:
     """v34: nothing watched the database's size, and news and scan rows are never deleted."""
     cur.execute("SELECT pg_database_size(current_database()) / 1048576 AS mb")
@@ -866,6 +905,7 @@ def main() -> int:
                           ("ai models", lambda: check_llm_probe(cur)),
                           ("claims", lambda: check_claims(cur)),
                           ("deal_stocks", lambda: check_deal_stocks(cur)),
+                          ("extras", lambda: check_extras(cur)),
                           ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:

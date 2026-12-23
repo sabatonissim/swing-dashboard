@@ -999,6 +999,8 @@ Keep the meaning exactly: who did what must not change, and add nothing. Never l
 Glossary: stocks = מניות; session = יום מסחר (never "מפגש"); sell-off or rout = גל מכירות (never "מסלול"); safe haven = נכס מפלט; crypto = קריפטו; 10-year Treasury yield = תשואת אג"ח ממשלתי ל-10 שנים; index = מדד; chip stocks = מניות השבבים; interest rate = ריבית; rate hike = העלאת ריבית; yield = תשואה; Treasury bond = אג"ח ממשלתי; inflation = אינפלציה; results / earnings = דוחות או רווחים; forecast / outlook = תחזית; oil = נפט; tariffs = מכסים; sanctions = סנקציות; midterm elections = בחירות אמצע הקדנציה; the news is dominated by = הכותרות עוסקות בעיקר ב (never "מודגמות"); has not opened yet = עוד לא נפתח; the Fed = הפד; Wall Street = וול סטריט; AI = בינה מלאכותית.
 More (v67, words that came out as a word-for-word translation on 20-21.11.2026): correction territory / in correction = בתיקון (ירידה של יותר מ-10% מהשיא), never "טריטוריה"; names (meaning stocks) = מניות, never "שמות"; turned negative for the year / wiped out its gains for the year = מחק את כל העליות מתחילת השנה; will be watched closely = יעמדו במוקד, never "יעקבו"; this past week = השבוע שהסתיים, never "השבוע שעבר"; the sell-off accelerated = הירידות התגברו; a rebound / bounce / recovery after a fall = התאוששות (never "תיקון", which in Hebrew means a fall); a weekly rout = ירידה שבועית חדה; military strikes = תקיפות (never "שביתות"); safe-haven flows = מעבר לנכסי מפלט; IPO debut = ההנפקה / היום הראשון למסחר; a sentence that starts with "Why:" starts with "הסיבה:".
 More (v79): opened lower = נפתח בירידה; fell as much as X% = ירד עד X% במהלך המסחר; recovered / pared its losses = התאושש / צמצם את הירידה; above its open = מעל מחיר הפתיחה; gave back its gains = מחק את העליות; a turnaround = תפנית; a push for controls / a tougher law = מהלך ל..., never "דחייה" (which means the opposite); a YouTuber-turned-boxer = יוטיובר שהפך למתאגרף; fell broadly = ירדו באופן רוחבי; Iran war tensions = המתיחות סביב המלחמה עם איראן; futures = החוזים העתידיים; before the open = לפני הפתיחה; results above the forecast = תוצאות טובות מהצפי.
+More (v105): Monday = יום שני; Tuesday = יום שלישי; Wednesday = יום רביעי; Thursday = יום חמישי; Friday = יום שישי; Congress = הקונגרס; consumer confidence / sentiment = אמון הצרכנים; extends a streak = מאריך את הרצף (it goes on); ends / snaps a streak = קוטע את הרצף; weigh on = להכביד על; steadied = התייצב; downside risk = סיכון לירידה; export controls = הגבלות יצוא; trade war = מלחמת סחר; rare earths = מתכות נדירות; index fund = קרן מחקה; Core PCE = מדד ה-Core PCE; month over month = בחישוב חודשי; positioned for = נערכים ל.
+Examples: "Stocks pared early losses as falling yields lifted growth shares." -> "המניות צמצמו את הירידות מתחילת המסחר, אחרי שהתשואות ירדו ותמכו במניות הצמיחה."; "Weak retail sales could weigh on the sector." -> "מכירות קמעונאיות חלשות עלולות להכביד על הענף."
 Write the way an Israeli financial reporter would: short, clear sentences, the verb early, not English word order.
 Names of companies, indices and people stay in English letters (Nvidia, S&P 500, Nasdaq, VIX). A company is feminine in Hebrew. Keep every number exactly as written.
 Write Hebrew abbreviations with the mark ״ (ארה״ב, נאסד״ק), never with a plain double quote.
@@ -1804,8 +1806,14 @@ _LOST_MINUS = re.compile(r"(?<=[\d%])-(?=[\s.,]|$)")          # "ל-5.35%- מי�
 _FINAL_INSIDE = re.compile(r"[א-ת]*[ךםןףץ][א-ת]+")
 _TWICE = re.compile(r"(?<![א-ת])([ובהלמשכ]{0,3}?)([א-ת]{4,})\s+\2(?![א-ת])")
 
+# v105: a word that changes alphabet in the middle, "האסיyatיות" (the trial of 23.12.2026). A prefix (ה-ETF, בNvidia) is fine.
+_MIXED = re.compile(r"[א-ת]*[A-Za-z]+[א-ת]+[A-Za-zא-ת]*|[א-ת]{4,}[A-Za-z]+")
+
 
 def broken_hebrew(he):
+    m = _MIXED.search(he or "")
+    if m:
+        return f"'{m.group(0)}' mixes Hebrew and Latin letters in one word"
     m = _FINAL_INSIDE.search(he or "")
     if m:
         return f"'{m.group(0)}' is not a word (a final letter in the middle)"

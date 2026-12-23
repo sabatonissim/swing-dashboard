@@ -58,7 +58,7 @@ import psycopg2.extras
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone, timedelta, date, time as dtime
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -234,37 +234,103 @@ _NAME_SUFFIX_RE = re.compile(r"\s+(Common Stock|Class [A-Z] Common Stock|Ordinar
                              r"Common Shares|Class [A-Z] Ordinary Shares|Subordinate Voting Shares)$", re.I)
 
 
-def fetch_extra_universe(core: set) -> Dict[str, dict]:
-    """{ticker: info-like dict (marketCap, exchange, sector, shortName)} for US-listed common stocks of
-    EXTRA_MIN_MARKET_CAP+ and $MIN_PRICE+ that are not in the core universe. {} if Nasdaq does not answer."""
+# v105 (23.12.2026): from 17.12 Nasdaq's site stopped answering and the scan silently went on without any of these stocks. Now
+# three sources in this order: Nasdaq, Yahoo's own screener, the last good list we saved. data_health.py (scan.extras) tells
+# which one was used, and warns when the extras are missing.
+EXTRA_LIST_MIN = 300                       # ~900 normally; a shorter answer is a broken one, the next source is tried
+EXTRA_LIST_KEEP_DAYS = 30                  # an older saved list is not used (market caps and names go stale)
+EXTRA_LOOSE_DOLLAR_VOLUME = 50_000_000     # the first cut for $2B-10B companies; the 20-day average decides in the scan
+YAHOO_US_EXCHANGES = ("NMS", "NGM", "NCM", "NYQ")
+
+
+def _extra_wanted(sym: str, price: float, mcap: float, dollar_volume: float) -> bool:
+    return bool(re.fullmatch(r"[A-Z]{1,5}", sym)               # preferreds / warrants / units carry ^, / or - in the symbol
+                and price >= MIN_PRICE and mcap >= POPULAR_MIN_MARKET_CAP
+                and (mcap >= EXTRA_MIN_MARKET_CAP or dollar_volume >= EXTRA_LOOSE_DOLLAR_VOLUME))
+
+
+def _extras_from_nasdaq() -> Dict[str, dict]:
     import requests
     out = {}
-    for ex, code in EXTRA_EXCHANGES.items():
-        try:
-            r = requests.get(NASDAQ_SCREENER_URL.format(ex=ex), timeout=40,
-                             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept": "application/json"})
-            r.raise_for_status()
-            rows = ((r.json() or {}).get("data") or {}).get("rows") or []
-        except Exception as e:
-            print(f"[warn] extra universe ({ex}): {type(e).__name__}: {e}")
-            continue
-        for row in rows:
+    for ex, code in EXTRA_EXCHANGES.items():       # an exchange that fails raises: half a list is not a list
+        r = requests.get(NASDAQ_SCREENER_URL.format(ex=ex), timeout=25,
+                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept": "application/json"})
+        r.raise_for_status()
+        for row in ((r.json() or {}).get("data") or {}).get("rows") or []:
             sym = str(row.get("symbol") or "").strip().upper()
-            if not re.fullmatch(r"[A-Z]{1,5}", sym) or sym in core or sym in out:
-                continue                      # preferreds / warrants / units carry ^ or / in the symbol
-            mcap = _nasdaq_num(row.get("marketCap")) or 0
-            price = _nasdaq_num(row.get("lastsale")) or 0
-            dv_today = price * (_nasdaq_num(row.get("volume")) or 0)
-            # a loose first cut on TODAY's volume (keeps the download small); the 20-day average decides in the scan
-            if price < MIN_PRICE or mcap < POPULAR_MIN_MARKET_CAP or (mcap < EXTRA_MIN_MARKET_CAP and dv_today < 50_000_000):
+            mcap, price = _nasdaq_num(row.get("marketCap")) or 0, _nasdaq_num(row.get("lastsale")) or 0
+            if sym in out or not _extra_wanted(sym, price, mcap, price * (_nasdaq_num(row.get("volume")) or 0)):
                 continue
-            name = _NAME_SUFFIX_RE.sub("", str(row.get("name") or "").strip()) or None
-            out[sym] = {"marketCap": mcap, "exchange": code, "shortName": name,
+            out[sym] = {"marketCap": mcap, "exchange": code,
+                        "shortName": _NAME_SUFFIX_RE.sub("", str(row.get("name") or "").strip()) or None,
                         "sector": _NASDAQ_SECTOR_TO_YAHOO.get(str(row.get("sector") or "").strip())}
-    print(f"[info] extra universe: {len(out)} candidate(s) beyond the core list (${EXTRA_MIN_MARKET_CAP / 1e9:.0f}B+, "
-          f"or ${POPULAR_MIN_MARKET_CAP / 1e9:.0f}B+ and heavily traded — the 20-day average decides)")
     return out
 
+
+def _extras_from_yahoo() -> Dict[str, dict]:
+    """The same list from Yahoo's screener, one sector at a time (its answer has no sector field): ~14 requests."""
+    out = {}
+    for sector in _NASDAQ_SECTOR_TO_YAHOO.values():
+        query = yf.EquityQuery("and", [yf.EquityQuery("eq", ["sector", sector]),
+                                       yf.EquityQuery("is-in", ["exchange", *YAHOO_US_EXCHANGES]),
+                                       yf.EquityQuery("gte", ["intradaymarketcap", POPULAR_MIN_MARKET_CAP]),
+                                       yf.EquityQuery("gte", ["intradayprice", MIN_PRICE])])
+        for offset in range(0, 1000, 250):
+            res = yf.screen(query, offset=offset, size=250, sortField="intradaymarketcap", sortAsc=False) or {}
+            quotes = res.get("quotes") or []
+            for q in quotes:
+                sym, price = str(q.get("symbol") or "").upper(), q.get("regularMarketPrice") or 0
+                mcap = q.get("marketCap") or 0
+                volume = max(q.get("regularMarketVolume") or 0, q.get("averageDailyVolume3Month") or 0)
+                if q.get("quoteType", "EQUITY") == "EQUITY" and _extra_wanted(sym, price, mcap, price * volume):
+                    out[sym] = {"marketCap": float(mcap), "exchange": q.get("exchange") or "NMS",
+                                "shortName": q.get("shortName") or q.get("longName"), "sector": sector}
+            if not quotes or offset + len(quotes) >= (res.get("total") or 0):
+                break
+            time.sleep(INTER_TICKER_DELAY_SEC)
+    return out
+
+
+def _extras_saved() -> Dict[str, dict]:
+    import econ_calendar as ec
+    got = ec.snap_load(get_conn, "extra-universe", max_age=EXTRA_LIST_KEEP_DAYS * 86400)
+    return (got[0] or {}).get("stocks") or {} if got else {}
+
+
+def fetch_extra_universe(core: set) -> Tuple[Dict[str, dict], dict]:
+    """({ticker: info-like dict (marketCap, exchange, sector, shortName)}, status) for US-listed common stocks of
+    EXTRA_MIN_MARKET_CAP+ (or smaller and heavily traded) and $MIN_PRICE+ that are not in the core universe. status = which
+    source gave the list and why the ones before it did not."""
+    errors = []
+    for name, read in (("nasdaq", _extras_from_nasdaq), ("yahoo", _extras_from_yahoo), ("saved list", _extras_saved)):
+        try:
+            stocks = read()
+            if len(stocks) < EXTRA_LIST_MIN:
+                raise ValueError(f"only {len(stocks)} stocks")
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{name}: {type(e).__name__}: {str(e)[:80]}")
+            print(f"[warn] extra universe, {errors[-1]}")
+            continue
+        if name != "saved list":
+            try:
+                import econ_calendar as ec
+                ec.snap_save(get_conn, "extra-universe", {"source": name, "stocks": stocks})
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] saving the extra universe failed: {type(e).__name__}: {e}")
+        out = {t: i for t, i in stocks.items() if t not in core}
+        print(f"[info] extra universe: {len(out)} candidate(s) beyond the core list, from {name} (${EXTRA_MIN_MARKET_CAP / 1e9:.0f}B+, "
+              f"or ${POPULAR_MIN_MARKET_CAP / 1e9:.0f}B+ and heavily traded — the 20-day average decides)")
+        return out, {"source": name, "candidates": len(out), "errors": errors}
+    return {}, {"source": None, "candidates": 0, "errors": errors}
+
+
+def save_extras_status(status: dict):
+    """econ_snapshots 'extra-scan', read by data_health.py (scan.extras)."""
+    try:
+        import econ_calendar as ec
+        ec.snap_save(get_conn, "extra-scan", status)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] saving the state of the extra stocks failed: {type(e).__name__}: {e}")
 
 YF_RETRY_MAX = 20     # more lost than this in one request = Yahoo is refusing (rate limit), a slow retry would not help
 
@@ -1837,13 +1903,16 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     extra_info: Dict[str, dict] = {}
     extra_hist: Dict[str, pd.DataFrame] = {}
     extra_report_days: Dict[str, int] = {}
+    extras_status: dict = {}
+    extras_scanned = 0
     if with_extras:
         try:
-            extra_info = fetch_extra_universe(set(universe))
+            extra_info, extras_status = fetch_extra_universe(set(universe))
             extra_report_days = upcoming_report_days()
         except Exception as e:
             print(f"[warn] extra universe failed — scanning the core list only: {type(e).__name__}: {e}")
             extra_info = {}
+            extras_status = {"source": None, "candidates": 0, "errors": [f"{type(e).__name__}: {str(e)[:80]}"]}
     extras_downloaded = False
     reports = recent_reports()          # v69: one query for the whole scan
     surges_aside: List[str] = []
@@ -1882,6 +1951,7 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
             big = (info.get("marketCap") or 0) >= EXTRA_MIN_MARKET_CAP and dollar_vol >= EXTRA_MIN_DOLLAR_VOLUME
             if not (big or dollar_vol >= POPULAR_MIN_DOLLAR_VOLUME):
                 continue                       # neither large nor heavily traded — not for this scan
+            extras_scanned += 1
         elif core_aborted:
             continue
         try:
@@ -2224,6 +2294,8 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     save_deal_stocks(deal_stocks, deal_checked)
     before = len(results)
     results = [r for r in results if passes_quality_gate(r)]
+    if with_extras:
+        save_extras_status({**extras_status, "scanned": extras_scanned, "kept": sum(r.ticker in extra_info for r in results)})
     mega = [r.ticker for r in results if not passes_quality_gate(r, mega=False)]
     print(f"[info] quality gate: {len(results)} of {before} scan result(s) kept"
           + (f"; through the giant-company exception: {', '.join(mega)}" if mega else ""))
@@ -2275,7 +2347,10 @@ QUALITY_MIN_ATR_PCT = 3.0
 QUALITY_STRONG_RS = 90         # alone is enough
 FOCUS_MIN_RS = 90              # "today's focus": RS >= 90 + Stage 2 + ATR >= 3% + no report within 7 days
 FOCUS_MAX = 5
-
+# v105b (owner, 23.12.2026: "really good stocks, not many"): an indicator or a price move alone is not enough for today's focus.
+# 25 scan days of 3.11-8.12, 10 trading days against the S&P 500: strong stocks with these patterns -0.88% (152 results), with
+# the others +2.15% (223). They stay ordinary scan results. The same list as weakB in tests/local_check/scan_compare_tpl.html.
+FOCUS_WEAK_PATTERNS = ("momentum_surge", "macd_cross", "52w_high", "rsi_bounce", "golden_cross", "descending_trendline_breakout")
 
 MA150_BOUNCE_MIN_ATR_PCT = 2.5
 
@@ -2310,7 +2385,7 @@ def pick_focus(results: List["ScanResult"]) -> List["ScanResult"]:
     64% of cases 20 trading days later, average +6.2% (220 results, ~4 a day). Strongest RS first."""
     def ok(r):
         return ((r.rs_rating or 0) >= FOCUS_MIN_RS and r.trend_stage == "Stage 2 - Uptrend"
-                and (r.atr_pct or 0) >= QUALITY_MIN_ATR_PCT
+                and (r.atr_pct or 0) >= QUALITY_MIN_ATR_PCT and r.pattern_type not in FOCUS_WEAK_PATTERNS
                 and not (r.days_to_earnings is not None and 0 <= r.days_to_earnings <= EARNINGS_WARNING_WINDOW_DAYS))
     return sorted((r for r in results if ok(r)), key=lambda r: (-(r.rs_rating or 0), -r.swing_score))[:FOCUS_MAX]
 
@@ -2337,6 +2412,8 @@ def save_focus_picks(results: List["ScanResult"]):
     conn.commit()
     cur.close()
     conn.close()
+    import econ_calendar as ec
+    ec.snap_save(get_conn, "focus-scan", {"day": day.isoformat()})      # a day with no pick leaves no row: the site must say "none", not show the day before
     print(f"[info] focus {day}: {', '.join(r.ticker for r in picks) or 'none passed'}")
 
 
@@ -3478,15 +3555,20 @@ def fetch_nasdaq_earnings(start, end) -> List[tuple]:
     import requests
     et = ZoneInfo("America/New_York")
     out, d = [], start
+    asked, failed, error = 0, 0, None
     while d <= end:
         if d.weekday() < 5:
+            asked += 1
             try:
+                if failed >= 2 and failed == asked - 1:       # v105: Nasdaq is not answering at all, do not wait 20 s for every day
+                    raise RuntimeError("not asked, Nasdaq does not answer")
                 r = requests.get(NASDAQ_EARNINGS_URL.format(d=d.isoformat()), timeout=20,
                                  headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept": "application/json"})
                 r.raise_for_status()
                 rows = ((r.json() or {}).get("data") or {}).get("rows") or []
             except Exception as e:
                 print(f"[warn] nasdaq earnings {d}: {type(e).__name__}: {e}")
+                failed, error = failed + 1, error or f"{type(e).__name__}: {str(e)[:80]}"
                 rows = []
             for row in rows:
                 sym = str(row.get("symbol") or "").strip().upper().replace(".", "-")   # BRK.B -> Yahoo's BRK-B
@@ -3502,6 +3584,11 @@ def fetch_nasdaq_earnings(start, end) -> List[tuple]:
                 out.append((sym, mcap, dt_utc, name, _nasdaq_num(row.get("epsForecast"))))
             time.sleep(0.5)
         d += timedelta(days=1)
+    try:                                            # read by data_health.py (earnings.nasdaq)
+        import econ_calendar as ec
+        ec.snap_save(get_conn, "nasdaq-earnings", {"days": asked, "failed": failed, "reports": len(out), "error": error})
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] saving the state of Nasdaq's calendar failed: {type(e).__name__}: {e}")
     print(f"[info] nasdaq earnings: {len(out)} report(s) of $2B+ companies {start}..{end}")
     return out
 

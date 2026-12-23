@@ -6495,6 +6495,116 @@ def test_v103_the_scan_sets_the_deal_stock_aside(scanner, monkeypatch):
     assert "PTC" not in {r.ticker for r in out}
     assert seen == {"leaders": {"NVDA"}, "rs": {"NVDA"}, "found": ["PTC"], "checked": {"PTC", "NVDA"}}
 
+def test_v105_the_extra_stocks_have_a_second_source(scanner, monkeypatch):
+    """From 17.12.2026 Nasdaq's stock list did not answer and the scan went on without ~400 stocks, in silence."""
+    import econ_calendar as ec
+    import data_health as dh
+    import requests
+    w = scanner._extra_wanted
+    assert w("OKLO", 90, 14e9, 1) and w("HIMS", 40, 8e9, 3e8)                   # $10B+, or smaller and heavily traded
+    assert not w("SLOW", 40, 8e9, 1e7) and not w("TINY", 40, 1.9e9, 9e9) and not w("CHEAP", 9, 5e10, 1e9)
+    assert not w("JPM-PC", 25, 9e11, 1e9) and not w("BF-B", 30, 2e10, 1e9)
+
+    saved, asked = {}, []
+    monkeypatch.setattr(ec, "snap_save", lambda conn, key, obj: saved.update({key: obj}))
+    monkeypatch.setattr(ec, "snap_load", lambda conn, key, max_age=None: (saved[key], 10) if key in saved else None)
+    monkeypatch.setattr(scanner, "INTER_TICKER_DELAY_SEC", 0)
+
+    def dead(url, **k):
+        asked.append(url)
+        raise requests.exceptions.ReadTimeout("no answer")
+    monkeypatch.setattr(requests, "get", dead)
+    code = lambda n: "Z" + chr(65 + n // 26 // 26 % 26) + chr(65 + n // 26 % 26) + chr(65 + n % 26)
+
+    class Query:
+        def __init__(self, op, operands): self.op, self.operands = op, operands
+    sectors = []
+
+    def screen(query, offset=0, size=250, **k):
+        sector = query.operands[0].operands[1]
+        sectors.append(sector)
+        at = len(set(sectors)) * 300 + offset                                 # 260 companies in a sector = two pages
+        return {"total": 260, "quotes": [{"symbol": code(at + i), "regularMarketPrice": 50, "marketCap": 2e10, "exchange": "NYQ",
+                                          "averageDailyVolume3Month": 3e6, "shortName": "x", "quoteType": "EQUITY"}
+                                         for i in range(250 if offset == 0 else 10)]}
+    monkeypatch.setattr(scanner.yf, "EquityQuery", Query, raising=False)
+    monkeypatch.setattr(scanner.yf, "screen", screen, raising=False)
+    first = code(300)
+    stocks, status = scanner.fetch_extra_universe({first})
+    assert len(asked) == 1 and len(sectors) == 22                             # the second exchange is not waited for
+    assert len(stocks) == 11 * 260 - 1 and first not in stocks and status["source"] == "yahoo" and "ReadTimeout" in status["errors"][0]
+    assert stocks[code(301)] == {"marketCap": 2e10, "exchange": "NYQ", "shortName": "x", "sector": "Technology"}
+    assert first in saved["extra-universe"]["stocks"]                         # the core list can change: the whole list is saved
+
+    monkeypatch.setattr(scanner.yf, "screen", lambda *a, **k: None, raising=False)
+    again, status = scanner.fetch_extra_universe({first})
+    assert again == stocks and status["source"] == "saved list" and len(status["errors"]) == 2
+    saved.clear()
+    assert scanner.fetch_extra_universe(set())[0] == {} and not saved         # nothing is saved from an empty answer
+
+    ok = dict(source="yahoo", candidates=420, scanned=390, kept=9, errors=["nasdaq: ReadTimeout: x"])
+    assert dh.extras_line(ok, 0.5)["status"] == "ok" and "nasdaq" in dh.extras_line(ok, 0.5)["detail"]
+    assert dh.extras_line(dict(ok, scanned=0), 0.5)["status"] == "warn" and dh.extras_line(ok, 6)["status"] == "warn"
+    assert dh.extras_line(dict(ok, source="saved list"), 0.5)["status"] == "warn" and dh.extras_line(None, None)["status"] == "info"
+    assert dh.extras_line(dict(source=None, candidates=0, scanned=0, kept=0, errors=["a"]), 0.1)["status"] == "warn"
+
+
+def test_v105b_focus_takes_only_real_chart_patterns(scanner, api, monkeypatch):
+    """23.12.2026: 3 of the 5 picks of 21.12 were MACD crosses. And a scan with no pick shows none, not the picks of the day before."""
+    import contextlib
+    import datetime as _dt
+    from types import SimpleNamespace as R
+    strong = dict(rs_rating=95, trend_stage="Stage 2 - Uptrend", atr_pct=4.0, days_to_earnings=None, swing_score=80)
+    rows = [R(ticker=p, pattern_type=p, **strong) for p in (*scanner.FOCUS_WEAK_PATTERNS, "cup_handle", "horizontal_level_bounce")]
+    assert {r.ticker for r in scanner.pick_focus(rows)} == {"cup_handle", "horizontal_level_bounce"}
+    assert set(scanner.FOCUS_WEAK_PATTERNS) < set(scanner.SCORE_PATTERN_BASE)          # no misspelled name
+    assert all(scanner.passes_quality_gate(R(market_cap=1e10, **vars(r))) for r in rows)      # still ordinary scan results
+
+    class Cur:
+        def __init__(self, scan): self.scan, self.sql = scan, ""
+        def execute(self, sql, params=None): self.sql, self.params = sql, params
+        def fetchone(self):
+            if "MAX(day)" in self.sql:
+                return {"d": _dt.date(2026, 12, 21)}
+            return {"payload": '{"day": "%s"}' % self.scan} if self.scan else None
+        def fetchall(self):
+            return [{"ticker": "HUM"}] if "WHERE day = %s" in self.sql and self.params == (_dt.date(2026, 12, 21),) else []
+    monkeypatch.setattr(api, "_table_exists", lambda cur, name: True)
+    for scan, day, n in (("2026-12-22", "2026-12-22", 0), ("2026-12-21", "2026-12-21", 1), (None, "2026-12-21", 1)):
+        monkeypatch.setattr(api, "db_cursor", lambda dict_cursor=True, s=scan: contextlib.nullcontext((None, Cur(s))))
+        got = api.get_focus.__wrapped__()
+        assert (got["day"], len(got["picks"])) == (day, n)
+
+
+def test_v105_nasdaqs_calendar_failure_is_seen(scanner, monkeypatch):
+    import datetime as _dt
+    import econ_calendar as ec
+    import data_health as dh
+    import requests
+    saved, asked = {}, []
+    monkeypatch.setattr(ec, "snap_save", lambda conn, key, obj: saved.update({key: obj}))
+    monkeypatch.setattr(scanner.time, "sleep", lambda s: None)
+
+    def dead(url, **k):
+        asked.append(url)
+        raise requests.exceptions.ReadTimeout("no answer")
+    monkeypatch.setattr(requests, "get", dead)
+    assert scanner.fetch_nasdaq_earnings(_dt.date(2026, 12, 21), _dt.date(2026, 12, 31)) == [] and len(asked) == 2
+    assert saved["nasdaq-earnings"] == {"days": 9, "failed": 9, "reports": 0, "error": "ReadTimeout: no answer"}
+    assert dh.nasdaq_earnings_line(saved["nasdaq-earnings"])["status"] == "warn"
+    assert dh.nasdaq_earnings_line({"days": 9, "failed": 0, "reports": 3, "error": None})["status"] == "ok"
+    assert dh.nasdaq_earnings_line(None)["status"] == "info"
+
+
+def test_v105_a_word_in_two_alphabets_is_rejected():
+    import ai_digest as d
+    for bad in ("המניות האסיyatיות ירדו", "הסיכום של Nvidiaה", "התחזיתforecast"):
+        assert d.broken_hebrew(bad), bad
+    for fine in ("קרן ה-ETF ומדד ה-Core PCE", "המניות של Nvidia ושל S&P 500", "בNvidia עלו", "יו״ר הפד Kevin Warsh"):
+        assert d.broken_hebrew(fine) is None, fine
+    assert "מאריך את הרצף" in d.SYSTEM_HE and "Tuesday = יום שלישי" in d.SYSTEM_HE
+
+
 def _digest_market(changes, up=None, down=None, status="traded", **more):
     names = ("^GSPC", "^IXIC", "^DJI", "^SOX", "CL=F", "GC=F")
     return dict({"same_day": status != "pre_open", "status": status, "intraday": status == "open",
