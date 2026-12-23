@@ -95,6 +95,27 @@ def _bar_fits(quote, i, price):
     return bool(low and high and low * (1 - CLOSE_RANGE_SLACK) <= price <= high * (1 + CLOSE_RANGE_SLACK))
 
 
+# v106, 23.12.2026: the bar of Tuesday 22.12 came with nothing at all (open, high, low, close, volume = null), for every stock
+# and index. The day was dropped and Wednesday's change was counted from Monday: the site showed the S&P 500 -0.16% (really
+# +0.27%), chip stocks -4.3% (+0.1%), and the breadth 0 of 503. The close of such a day is known from the same answer (the
+# price now and the day's change); its open, high and low are not, so the bar is flat at the close - never an invented range.
+SAME_AS_BEFORE = 2e-5         # a "close" equal to the one before it: an empty row of a holiday, not a session
+
+
+def _is_empty_bar(quote, i):
+    return all(len(quote.get(k) or []) > i and quote[k][i] is None for k in ("open", "high", "low"))
+
+
+def _own_day_known(quote, closes, stamps, meta, i, k, value, local_day):
+    """Can bar i, which has no prices of its own, be filled with `value`? k = the bar of the market price."""
+    if i == k:                          # the last session itself: its low and high are in the answer
+        low, high = _first_valid([meta.get("regularMarketDayLow")]), _first_valid([meta.get("regularMarketDayHigh")])
+        return bool(low and high and low <= value * (1 + CLOSE_RANGE_SLACK) and value <= high * (1 + CLOSE_RANGE_SLACK))
+    before = _first_valid(reversed(closes[:i]))
+    return bool(before and abs(value / before - 1) > SAME_AS_BEFORE and local_day(stamps[i]).weekday() < 5
+                and _bar_fits(quote, k, _first_valid([meta.get("regularMarketPrice")])))
+
+
 def fill_missing_close(result):
     """Fills, in place, the missing close of the bar of the last market day (= the market price) and of the bar before it
     (= that price without the day's change). `result` = chart.result[0] of Yahoo's chart answer. Returns how many closes
@@ -119,6 +140,10 @@ def fill_missing_close(result):
         adj = ((result["indicators"].get("adjclose") or [{}])[0] or {}).get("adjclose")
         filled = 0
         for i, value in values.items():
+            if closes[i] is None and _is_empty_bar(quote, i) and _own_day_known(quote, closes, stamps, meta, i, k, value, local_day):
+                low, high = (meta.get("regularMarketDayLow"), meta.get("regularMarketDayHigh")) if i == k else (value, value)
+                for name, v in (("open", value), ("low", low), ("high", high)):
+                    quote[name][i] = v
             if closes[i] is None and _bar_fits(quote, i, value):
                 closes[i] = value
                 if adj and len(adj) == len(closes) and adj[i] is None:

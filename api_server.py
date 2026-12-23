@@ -2425,7 +2425,9 @@ def stock_news(ticker: str, limit: int = 6, lang: str = Query(default="en", patt
     the same headline gets requested repeatedly while it's current."""
     ticker = _canon_ticker(ticker)
     limit = max(1, min(limit, 12))
+    t0 = time.time()
     raw = _stock_news_raw(ticker)[:limit]
+    t1 = time.time()
     titles = [it["title"] for it in raw]
     if lang == "he":
         # v87: the headlines were translated one after another — 8 web calls in a row, ~10 s for a stock nobody opened
@@ -2437,6 +2439,7 @@ def stock_news(ticker: str, limit: int = 6, lang: str = Query(default="en", patt
         else:
             got = {t: _translate_headline_free(t) for t in unique}
         titles = [got[t] for t in titles]
+    _news_slowest(ticker, t1 - t0, time.time() - t1)
     return [{**it, "title": shown, "title_en": it["title"]}      # v59: the site searches the English one
             for it, shown in zip(raw, titles)]
 
@@ -2473,6 +2476,13 @@ def _news_stat(ok: bool, error: Optional[str] = None) -> None:
         s["failed"] += 1
         s["last_error"] = (error or "")[:120]
         s["last_error_at"] = dt.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _news_slowest(ticker: str, find: float, translate: float) -> None:
+    """v106: 23.12.2026, one answer took 18.5 s and nothing said where: the slowest answer of the day, split into finding the
+    headlines and translating them (`live.stock_news.slowest` in /api/data-health)."""
+    if _stock_news_stats and find + translate > sum((_stock_news_stats.get("slowest") or {}).get(k, 0) for k in ("find_sec", "translate_sec")):
+        _stock_news_stats["slowest"] = {"ticker": ticker, "find_sec": round(find, 1), "translate_sec": round(translate, 1)}
 
 
 def stock_news_health(stats: Optional[dict] = None) -> dict:

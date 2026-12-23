@@ -6711,3 +6711,105 @@ def test_v103b_a_silent_model_waits_at_the_end_of_the_line(monkeypatch):
     lp._resting["slow"] = 0                                                               # its rest is over
     lp.chat([])
     assert asked[3:] == ["slow", "good"]
+
+
+# ---- v106 (23.12.2026): Yahoo sent the bar of Tuesday 22.12 with no prices at all, and Wednesday was counted from Monday ----
+def _gspc_23_12():
+    """^GSPC as Yahoo answered on 23.12.2026 at 10:12 New York time."""
+    return {"meta": {"symbol": "^GSPC", "dataGranularity": "1d", "gmtoffset": -18000, "regularMarketTime": 1798038758, "regularMarketPrice": 7338.01,
+                     "regularMarketChangePercent": 0.272, "regularMarketDayHigh": 7347.93, "regularMarketDayLow": 7301.82},
+            "timestamp": [1797517800, 1797604200, 1797863400, 1797949800, 1798036200],
+            "indicators": {"quote": [{"open": [7055.47, 7199.26, 7345.25, None, 7316.93], "low": [7055.47, 7181.06, 7316.62, None, 7301.82],
+                                      "high": [7198.5, 7317.13, 7366.67, None, 7347.93], "close": [7196.6, 7301.33, 7349.16, None, 7338.01],
+                                      "volume": [1, 1, 1, None, 1]}],
+                           "adjclose": [{"adjclose": [7196.6, 7301.33, 7349.16, None, 7338.01]}]}}
+
+
+def test_v106_a_day_without_any_price_is_not_skipped():
+    from price_splits import fill_missing_close
+    r = _gspc_23_12()
+    q = r["indicators"]["quote"][0]
+    assert fill_missing_close(r) == 1 and abs(q["close"][3] - 7318.1) < 0.1                       # +0.27% today, not -0.15% from Monday
+    assert q["open"][3] == q["low"][3] == q["high"][3] == q["close"][3]                           # flat: no invented range
+    assert round((q["close"][4] / q["close"][3] - 1) * 100, 2) == 0.27
+    # an empty row of a holiday: the price without the day's change is the close that is already there
+    holiday = _gspc_23_12()
+    holiday["meta"]["regularMarketChangePercent"] = round((7338.01 / 7349.16 - 1) * 100, 3)
+    assert fill_missing_close(holiday) == 0 and holiday["indicators"]["quote"][0]["close"][3] is None
+    # an empty row on a weekend
+    weekend = _gspc_23_12()
+    weekend["timestamp"][3] = 1797863400 - 86400
+    assert fill_missing_close(weekend) == 0
+    # the last session itself is empty: filled with the day's real low and high, and only when they are known
+    for known in (True, False):
+        last = _gspc_23_12()
+        for name in ("open", "low", "high", "close"):
+            last["indicators"]["quote"][0][name][4] = None
+            last["indicators"]["quote"][0][name][3] = 7318.1
+        if not known:
+            last["meta"].pop("regularMarketDayLow")
+        assert fill_missing_close(last) == int(known)
+        lq = last["indicators"]["quote"][0]
+        assert (lq["close"][4], lq["low"][4], lq["high"][4]) == ((7338.01, 7301.82, 7347.93) if known else (None, None, None))
+    # both days empty: nothing says that the price now belongs to a real session's range, so Tuesday uses the filled one
+    both = _gspc_23_12()
+    for name in ("open", "low", "high", "close"):
+        both["indicators"]["quote"][0][name][4] = None
+    assert fill_missing_close(both) == 2
+
+
+def test_v106_breadth_leaves_out_a_day_without_prices():
+    import numpy as np
+    import market_breadth as mb
+    days = pd.bdate_range("2025-10-01", periods=300)
+    rng = np.random.default_rng(1)
+    close = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0.0005, 0.01, (300, mb.MIN_STOCKS + 5)), axis=0)), index=days)
+    gap = close.copy()
+    gap.iloc[-2, 1:] = np.nan                                       # one stock has the day, as on 23.12.2026
+    ok, out = mb.compute(close, close, close), mb.compute(gap, gap, gap)
+    assert days[-2] in ok.index and ok["n200"].iloc[-1] == mb.MIN_STOCKS + 5
+    assert days[-2] not in out.index and days[-1] not in out.index  # the day after has nothing to be compared with: not written
+    assert out.index[-1] == days[-3] and out.loc[days[-3]].equals(ok.loc[days[-3]])
+    later = close.copy()
+    later.iloc[-5, 1:] = np.nan                                     # days later the averages are whole again
+    row = mb.compute(later, later, later).iloc[-1]
+    assert row["n50"] == row["n200"] == mb.MIN_STOCKS + 5 and row["advancers"] + row["decliners"] + row["unchanged"] == mb.MIN_STOCKS + 5
+
+
+def test_v106_the_summary_of_23_12():
+    import json as _json
+    import ai_digest as d
+    from translation_fixes import prep_en
+    # data that came out at 08:30 is not ahead at 10:06, when trading is open
+    out_now = {"events": [{"type": "pce", "name_en": "PCE Price Index (m/m)", "time_et": "08:30", "actual": None, "released": True}]}
+    for s in ("The PCE data release looms.", "Stocks slipped ahead of US inflation data."):
+        assert d.told_as_ahead(s, out_now), s
+    assert d.told_as_ahead("Inflation data came in as expected.", out_now) is None
+    assert d.told_as_ahead("Investors await UK inflation data.", out_now) is None
+    assert d.told_as_ahead("The PCE data release looms.", {"events": [dict(out_now["events"][0], released=False)]}) is None
+    # Hebrew that turned the story around
+    en = lambda s: {"overview": s, "topics": []}
+    he = lambda s: _json.dumps({"overview": s, "topics": []}, ensure_ascii=False)
+    for bad, src in (("הגבלות ייצוא שבבים לארה״ב הכבידו.", "US chip export restrictions weighed."),
+                     ("סין מדווחת שהיא שוקלת צעדי תגובה.", "China is reportedly weighing a response."),
+                     ("הגבלות השבבים החיות ספקות לגבי הבינה המלאכותית.", "The chip restrictions revived doubts about AI.")):
+        with pytest.raises(ValueError):
+            d.clean_hebrew(he(bad), en(src))
+    for good, src in (("הגבלות של ארה״ב על יצוא שבבים הכבידו.", "US chip export restrictions weighed."),
+                      ("היצוא של סין לארה״ב ירד.", "China's exports to the US fell."),
+                      ("לפי דיווחים, סין שוקלת צעדי תגובה.", "China is reportedly weighing a response.")):
+        assert d.clean_hebrew(he(good), en(src))["overview"] == good
+    assert prep_en("Sweeping US chip curbs revive AI doubts") == "Sweeping US chip restrictions revive AI doubts"
+    assert prep_en("He curbs spending") == "He curbs spending"
+
+    class Conn:                                                       # "1 stock rose, 0 fell" is missing prices, not a market
+        def __init__(self, row): self.row = row
+        def cursor(self): return self
+        def execute(self, sql, params=None): self.sql = sql
+        def fetchone(self): return self.row if "market_breadth WHERE" in self.sql else (None,)
+        def fetchall(self): return []
+        def rollback(self): pass
+        def close(self): pass
+    import datetime as _dt
+    assert "breadth" not in d._market_from_db(Conn((1, 0, 0, 0)), _dt.date(2026, 12, 23))
+    assert d._market_from_db(Conn((300, 190, 5, 5)), _dt.date(2026, 12, 23))["breadth"]["advancers"] == 300

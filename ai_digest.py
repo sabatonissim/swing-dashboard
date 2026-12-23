@@ -445,6 +445,9 @@ def move_size(indices, same_day):
     return "notable" if sp >= NOTABLE_SP500 or nq >= NOTABLE_NASDAQ else "normal"
 
 
+BREADTH_MIN_MOVED = 250       # of the S&P 500's ~503 stocks: fewer that rose or fell = the prices are missing, not a quiet day
+
+
 def _market_from_db(conn, session_day):
     """How many stocks rose and fell, and the big movers. Under 1 KB. universe_movers holds only the latest session, so an
     earlier day written again has no movers, never another day's. v37f: not by the row's date. A refresh on Saturday stamps the
@@ -454,7 +457,7 @@ def _market_from_db(conn, session_day):
     try:
         cur.execute("SELECT advancers, decliners, new_highs, new_lows FROM market_breadth WHERE day = %s", (session_day,))
         r = cur.fetchone()
-        if r:
+        if r and (r[0] or 0) + (r[1] or 0) >= BREADTH_MIN_MOVED:       # v106: 23.12.2026, "1 stock rose, 0 fell" (Yahoo lost a day's prices)
             out["breadth"] = {"advancers": r[0], "decliners": r[1], "new_highs": r[2], "new_lows": r[3]}
         cur.execute("SELECT MAX(day) FROM market_breadth")
         if cur.fetchone()[0] == session_day:
@@ -656,6 +659,8 @@ def market_facts(conn, day, now=None):
                 market["shape"] = shape
     if market["status"] == "pre_open":    # v79: what is ahead for the session that is about to open
         market["before_open"] = {"futures": futures_now(day), "events": events_of_day(conn, day, now)}
+    elif market["status"] == "open":      # v106: 23.12.2026, 10:06: "as the PCE data release looms", an hour and a half after it came out
+        market["events"] = events_of_day(conn, day, now)
     if week:
         market["week"] = week
     if today:
@@ -735,18 +740,33 @@ def _is_out(e):
 
 
 _STILL_AHEAD = re.compile(r"\b(?:(?:will|to) be (?:released|published|reported|announced|out)|(?:is|are) (?:due|scheduled|set|expected at|coming)|"
-                          r"due (?:at|out|today|later|this)|scheduled|upcoming|await\w*|waiting for|ahead of|comes? out|later today)\b", re.I)
+                          r"due (?:at|out|today|later|this)|scheduled|upcoming|await\w*|waiting for|ahead of|comes? out|later today|looms?|looming)\b", re.I)
+# v106: how the news calls a release (the calendar's name is "PCE Price Index")
+_INFLATION_DATA = r"inflation (?:data|figures?|numbers?|report|reading|gauge|print)"
+_EVENT_WORDS = {"pce": rf"\bPCE\b|\b{_INFLATION_DATA}\b", "core_pce": rf"\bPCE\b|\b{_INFLATION_DATA}\b",
+                "cpi": rf"\bCPI\b|\bconsumer prices?\b|\b{_INFLATION_DATA}\b", "core_cpi": rf"\bCPI\b|\b{_INFLATION_DATA}\b",
+                "ppi": r"\bPPI\b|\bproducer prices?\b", "nfp": r"\b(?:payrolls?|jobs report|jobs data)\b", "unemployment": r"\b(?:jobs report|unemployment rate)\b",
+                "claims": r"\bjobless claims\b", "retail": r"\bretail sales\b", "gdp": r"\bGDP\b"}
+
+_NOT_US_DATA = re.compile(r"\b(?:UK|U\.K\.|Brit\w+|euro\w*|German\w*|French|Japan\w*|Tokyo|Chin(?:a|ese)|Canad\w+|Australian?|India\w*)\b", re.I)
 
 
 def _event_named(e, text):
     name = re.sub(r"\s*\(.*?\)|,.*$", "", e.get("name_en") or "").strip()
-    return bool(name) and bool(re.search(rf"\b{re.escape(name)}\b", text, re.I))
+    words = None if _NOT_US_DATA.search(text) else _EVENT_WORDS.get(e.get("type") or "")
+    return bool(name) and bool(re.search(rf"\b{re.escape(name)}\b" + (f"|{words}" if words else ""), text, re.I))
+
+
+def _day_events(market):
+    """The day's US data the model was told about: before the open, or (v106) while the market trades."""
+    market = market or {}
+    return (market.get("before_open") or {}).get("events") or market.get("events") or []
 
 
 def told_as_ahead(text, market):
     """v95: the first sentence that says data already published is still to come. A sentence that also names data which really is
     still to come is left alone."""
-    evs = ((market or {}).get("before_open") or {}).get("events") or []
+    evs = _day_events(market)
     for s in re.split(r"(?<=[.!?])\s+", text or ""):
         if _STILL_AHEAD.search(s) and not any(_event_named(e, s) for e in evs if not _is_out(e)):
             hit = next((e for e in evs if _is_out(e) and _event_named(e, s)), None)
@@ -794,6 +814,18 @@ def report_line(r):
     return f"{r['name']} ({r['ticker']}): " + ", ".join(bits)
 
 
+def _event_lines(evs):
+    out, ahead, lines = [e for e in evs if _is_out(e)], [e for e in evs if not _is_out(e)], []
+    if out:          # v95
+        lines.append("US economic data ALREADY PUBLISHED this morning (New York time). Tell it as published, never as something that will "
+                     "be published: " + "; ".join(_event_line(e) + ("" if e.get("actual") else " [published, but its result is not in "
+                     "our data: give a result only if an item tells it]") for e in out)
+                     + ". An item saved before it came out may still say that investors wait for it: do not repeat that.")
+    if ahead:
+        lines.append("US economic data still to come today (New York time): " + "; ".join(_event_line(e) for e in ahead))
+    return lines
+
+
 def _before_open_lines(market, day):
     """v79, the owner: 'before the open there can be interesting news, and the summary only told yesterday's moves'."""
     bo = market.get("before_open") or {}
@@ -801,16 +833,7 @@ def _before_open_lines(market, day):
     fut = bo.get("futures") or []
     if fut:
         lines.append("Futures now, against their last settlement: " + ", ".join(f"{f['name_en']} {_signed(f['change_pct'])}%" for f in fut))
-    evs = bo.get("events") or []
-    if evs:
-        out = [e for e in evs if _is_out(e)]
-        ahead = [e for e in evs if not _is_out(e)]
-        if out:          # v95
-            lines.append("US economic data ALREADY PUBLISHED this morning (New York time). Tell it as published, never as something that will "
-                         "be published: " + "; ".join(_event_line(e) + ("" if e.get("actual") else " [published, but its result is not in "
-                         "our data: give a result only if an item tells it]") for e in out))
-        if ahead:
-            lines.append("US economic data still to come today (New York time): " + "; ".join(_event_line(e) for e in ahead))
+    lines += _event_lines(bo.get("events") or [])
     reps = bo.get("reports") or []
     if reps:
         lines.append("Results of large companies since the last close: " + "; ".join(report_line(r) for r in reps))
@@ -865,6 +888,7 @@ def _market_text(market, day):
         lines.append("SHAPE OF THE DAY: A TURNAROUND DOWN. The index rose strongly during the session and then gave it back (see 'during "
                      "the session'). This is the main story of the day, more than where it ended: the overview opens with both parts, the "
                      "rise and the fade, with their numbers. Never tell it simply as an up day. 'why' gives the reasons the items give.")
+    lines += _event_lines(market.get("events") or [])
     for i in big_asset_moves(market):           # v96: oil +3.58% on 16.12.2026 and no word of it
         lines.append(f"{i['name_en']} moved {_signed(i['change_pct'])}% today, a large move: if an item tells why, one topic tells that story.")
     for a in market.get("alerts") or []:        # v96: the site's own market-moving alert of that day was not in its summary
@@ -1000,6 +1024,7 @@ Glossary: stocks = מניות; session = יום מסחר (never "מפגש"); sel
 More (v67, words that came out as a word-for-word translation on 20-21.11.2026): correction territory / in correction = בתיקון (ירידה של יותר מ-10% מהשיא), never "טריטוריה"; names (meaning stocks) = מניות, never "שמות"; turned negative for the year / wiped out its gains for the year = מחק את כל העליות מתחילת השנה; will be watched closely = יעמדו במוקד, never "יעקבו"; this past week = השבוע שהסתיים, never "השבוע שעבר"; the sell-off accelerated = הירידות התגברו; a rebound / bounce / recovery after a fall = התאוששות (never "תיקון", which in Hebrew means a fall); a weekly rout = ירידה שבועית חדה; military strikes = תקיפות (never "שביתות"); safe-haven flows = מעבר לנכסי מפלט; IPO debut = ההנפקה / היום הראשון למסחר; a sentence that starts with "Why:" starts with "הסיבה:".
 More (v79): opened lower = נפתח בירידה; fell as much as X% = ירד עד X% במהלך המסחר; recovered / pared its losses = התאושש / צמצם את הירידה; above its open = מעל מחיר הפתיחה; gave back its gains = מחק את העליות; a turnaround = תפנית; a push for controls / a tougher law = מהלך ל..., never "דחייה" (which means the opposite); a YouTuber-turned-boxer = יוטיובר שהפך למתאגרף; fell broadly = ירדו באופן רוחבי; Iran war tensions = המתיחות סביב המלחמה עם איראן; futures = החוזים העתידיים; before the open = לפני הפתיחה; results above the forecast = תוצאות טובות מהצפי.
 More (v105): Monday = יום שני; Tuesday = יום שלישי; Wednesday = יום רביעי; Thursday = יום חמישי; Friday = יום שישי; Congress = הקונגרס; consumer confidence / sentiment = אמון הצרכנים; extends a streak = מאריך את הרצף (it goes on); ends / snaps a streak = קוטע את הרצף; weigh on = להכביד על; steadied = התייצב; downside risk = סיכון לירידה; export controls = הגבלות יצוא; trade war = מלחמת סחר; rare earths = מתכות נדירות; index fund = קרן מחקה; Core PCE = מדד ה-Core PCE; month over month = בחישוב חודשי; positioned for = נערכים ל.
+More (v106): reportedly = לפי דיווחים (never "מדווחת שהיא"); US export curbs / restrictions on chips = הגבלות של ארה״ב על יצוא שבבים (never "יצוא לארה״ב"); revived doubts / fears = עוררו מחדש ספקות / חששות (never "החיות"); a Fed governor = חבר מועצת הנגידים של הפד (never "נציג"); Congress passed a law = הקונגרס אישר חוק; among the biggest losers = בין המניות שירדו הכי הרבה; kept pressure on the Fed = המשיך להפעיל לחץ על הפד.
 Examples: "Stocks pared early losses as falling yields lifted growth shares." -> "המניות צמצמו את הירידות מתחילת המסחר, אחרי שהתשואות ירדו ותמכו במניות הצמיחה."; "Weak retail sales could weigh on the sector." -> "מכירות קמעונאיות חלשות עלולות להכביד על הענף."
 Write the way an Israeli financial reporter would: short, clear sentences, the verb early, not English word order.
 Names of companies, indices and people stay in English letters (Nvidia, S&P 500, Nasdaq, VIX). A company is feminine in Hebrew. Keep every number exactly as written.
@@ -1884,6 +1909,15 @@ def _check_hebrew(field, he, en_text, allowed):
     # v76, 24.11.2026: "jumped on a Q3 beat" -> "קפצה על הכאה ברבעון השלישי"
     if re.search(r"\bbeat", en_text or "", re.I) and re.search(r"(?<![א-ת])[בל]?הכאה(?![א-ת])", he):
         raise ValueError(f"the field '{field}' says 'הכאה' for results above the forecast. Write 'תוצאות טובות מהצפוי'")
+    # v106, 23.12.2026: "US chip export restrictions" -> "הגבלות ייצוא שבבים לארה״ב" (the opposite country); "China is reportedly
+    # weighing" -> "סין מדווחת שהיא שוקלת" (nobody reported but the press)
+    if re.search(r"י?יצוא(?: ה?[א-ת]+){0,2} לארה|י?יצוא(?: ה?[א-ת]+){0,2} לארצות", he) and re.search(r"\bexport", en_text or "", re.I) \
+            and not re.search(r"\b(?:to|into) (?:the )?(?:US\b|U\.S\.|United States|America)", en_text or "", re.I):
+        raise ValueError(f"the field '{field}' says exports TO the US, and in the English the US limits its own exports. Write 'הגבלות של ארה״ב על יצוא'")
+    if re.search(r"\breportedly\b", en_text or "", re.I) and re.search(r"מדווח(?:ת|ים|ות)? (?:ש|כי )(?:היא|הוא|הם|הן)", he):
+        raise ValueError(f"the field '{field}' says that the company or country itself reports. 'reportedly' = 'לפי דיווחים'")
+    if re.search(r"(?<![א-ת])ש?החיות (?:ספק|חשש|תקוו)", he):
+        raise ValueError(f"the field '{field}' says 'החיות' for revived. Write 'עוררו מחדש'")
     broken = broken_hebrew(_GLUED_HE.sub(r"\1 ", he))
     if broken:
         raise ValueError(f"in the field '{field}', {broken}. Write that sentence again in simple Hebrew")
@@ -2060,7 +2094,6 @@ def _add_hebrew(payload, translate_fn, cache_from, deadline):
     en["overview"], numbers_he, first = split_overview(payload["overview_en"], payload.get("market"))
     texts = [x for x in [en["overview"]] + [t[k] for t in en["topics"] for k in ("title", "summary", "impact")] if x]
     he, edited, filled, wrote, read = None, 0, 0, None, None
-    llm_provider.FAILURES.clear()
     payload.pop("he_error", None)
     same = bool(texts) and all(x in known for x in texts)
     if texts and not same:
@@ -2180,6 +2213,7 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
           f"{market['move'] if market else 'no numbers'}; first: {sel[0]['title'][:80]}")
 
     deadline = time.time() + UPDATE_BUDGET_SEC
+    llm_provider.FAILURES.clear()        # v106: before the English too: on 23.12.2026 the first model was silent there, and nothing said it
     with _digest_models():
         payload, model = _ask(SYSTEM, _prompt(sel, day, market), lambda t: clean_answer(t, sel, market), 3000, deadline,
                               fallback=lambda t: clean_answer(t, sel, market, strict=False))
@@ -2190,6 +2224,7 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
         payload = _add_hebrew(payload, translate_fn, row["payload"] if row else None, deadline + 120)
     if market:
         market.pop("alerts", None)
+        market.pop("events", None)
     payload["market"] = market
     if earn:
         payload["earnings"] = earn
@@ -2238,6 +2273,7 @@ def repair_hebrew(get_conn, translate_fn, days):
             if has_hebrew(payload) or not payload.get("overview_en"):
                 continue
             print(f"[ai_digest] {day}: the saved summary has no Hebrew — translating it again")
+            llm_provider.FAILURES.clear()
             with _digest_models():
                 payload = _add_hebrew(payload, translate_fn, None, time.time() + UPDATE_BUDGET_SEC)
             if not has_hebrew(payload):

@@ -270,6 +270,8 @@ EN_REWRITES = [
     # השירות"; "climbs on hawkish Fed bets" -> "בהימורים של הפד הניצי"
     (r"\battacks on shipping\b", "attacks on ships"),
     (r"\brenew(s?) supply (?:concerns|fears|worries)\b", r"revive\1 fears about supply"),
+    # v106 (23.12.2026): "sweeping US chip curbs revive AI doubts" -> "שוליים גורפים בשבבים" (a curb of a pavement)
+    (r"\b(chips?|export|trade|tech|technology|AI|travel|immigration|import|semiconductor) curbs\b", r"\1 restrictions"),
     (r"\b(?:supply )?glut (?:fears|worries|concerns)\b", "fears of a supply surplus"),
     (r"\bsupply glut\b", "supply surplus"),
     (r"\b(risks?|concerns?|worries|fears) weigh\s*$", r"\1 weigh on the stock"),

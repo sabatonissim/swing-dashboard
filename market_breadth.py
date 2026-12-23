@@ -110,6 +110,13 @@ def download(tickers: List[str]):
 
 
 def compute(close: pd.DataFrame, high: pd.DataFrame, low: pd.DataFrame) -> pd.DataFrame:
+    # v106, 23.12.2026: Yahoo sent 22.12 with no prices. One such day empties every average for 50 / 200 days (the site showed
+    # "0% above the 50-day average"), and the next day has nothing to be compared with ("1 stock rose, 0 fell"). The day is left
+    # out of the averages, and the day after it is not written: what an earlier run saved for it stays.
+    short = close.notna().sum(axis=1) < MIN_STOCKS
+    after_gap = close.index[short.shift(1, fill_value=False) & ~short]
+    if short.any() and not short.all():
+        close = close[~short]
     sma50 = close.rolling(50, min_periods=50).mean()
     sma200 = close.rolling(200, min_periods=200).mean()
     # v37b: new highs and lows are by the CLOSE, as the guide on the site always said. By the day's high and low, 5.11.2026 (S&P 500
@@ -134,7 +141,7 @@ def compute(close: pd.DataFrame, high: pd.DataFrame, low: pd.DataFrame) -> pd.Da
         "decliners": ((close < prev) & has_chg).sum(axis=1),
         "unchanged": ((close == prev) & has_chg).sum(axis=1),      # v31: so up + down + unchanged = all counted
     })
-    out = out[out["n"] >= MIN_STOCKS]
+    out = out[(out["n"] >= MIN_STOCKS) & ~out.index.isin(after_gap)]
     return out.tail(HISTORY_DAYS)
 
 
