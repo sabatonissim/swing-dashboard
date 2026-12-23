@@ -1,0 +1,77 @@
+name: Hebrew trial (Dicta)
+
+# v104, 23.12.2026: a one-time trial, not part of the site. Dicta's open Hebrew model runs on GitHub's own computer and
+# translates three of our daily summaries; the answers are on the run's page next to the English and Qwen's Hebrew.
+# No secrets, no database, nothing is saved. Starts by itself when this file (or its script) is uploaded, or by hand.
+# To undo: delete this file, tests/hebrew_trial.py and tests/fixtures/hebrew_trial.json.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/hebrew-trial.yml'
+      - 'tests/hebrew_trial.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hebrew-trial
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        day: ['2026-12-21', '2026-12-22', '2026-12-23']
+    env:
+      LLAMA: https://github.com/ggml-org/llama.cpp/releases/download/b13654/llama-b13654-bin-ubuntu-x64.tar.gz
+      LLAMA_SHA: 6a41e5a64b0566e5bcaae30dcb4d6578c2a8444a0bb5e553573530fc2b547805
+      MODEL: https://huggingface.co/dicta-il/DictaLM-3.0-Nemotron-12B-Instruct-GGUF/resolve/aa611a04a6eecb3dcd2653e63ebe58d3050f5b03/DictaLM-3.0-Nemotron-12B-Instruct-Q4_K_M.gguf
+      MODEL_SHA: ca0af13ef66768ca835fbbdb122959a06fc9d42b23a7b2b2bc38bf75b09ab0e6
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Are the trial's files here
+        id: files
+        run: |
+          if [ -f tests/hebrew_trial.py ] && [ -f tests/fixtures/hebrew_trial.json ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Waiting::tests/hebrew_trial.py is not uploaded yet; the trial starts when it is"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.files.outputs.ok
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install
+        if: steps.files.outputs.ok
+        run: |
+          pip install -q -r requirements.txt
+          mkdir -p "$RUNNER_TEMP/llama"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tar.gz" "$LLAMA"
+          echo "$LLAMA_SHA  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
+
+      - name: Download the model (7.5 GB)
+        if: steps.files.outputs.ok
+        run: |
+          df -h "$RUNNER_TEMP" | tail -1
+          start=$SECONDS
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/model.gguf" "$MODEL"
+          echo "$MODEL_SHA  $RUNNER_TEMP/model.gguf" | sha256sum -c -
+          echo "::notice title=${{ matrix.day }} download::$((SECONDS - start)) seconds"
+
+      - name: Translate and compare
+        if: steps.files.outputs.ok
+        run: |
+          server=$(find "$RUNNER_TEMP/llama" -name llama-server -type f | head -1)
+          export LD_LIBRARY_PATH="$(dirname "$server")"
+          python tests/hebrew_trial.py --server "$server" --model "$RUNNER_TEMP/model.gguf" --day "${{ matrix.day }}"
