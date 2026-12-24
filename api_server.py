@@ -78,6 +78,7 @@ import fundamentals as fundlib   # v21: SEC fundamentals build + stored copies (
 import scheduler      # starts the GitHub Actions workflows at exact ET times (see scheduler.py): providers -> processing -> uniform events (see econ_calendar.py)
 import db_meter       # v38: counts what each endpoint reads from the database (data_health.py reports it)
 import visits         # v70: the visitor log (a table in the database)
+from price_splits import price_pinned_by_deal     # v107: a stock bought for cash gets a message, not patterns
 from price_splits import fix_unadjusted_splits, install_close_fix   # v65: splits Yahoo has not applied yet (also the scanner)
 from price_splits import FUTURES_ROOTS, futures_contract   # v102: a futures change inside one contract
 install_close_fix()   # v93: a daily bar Yahoo sends without its close (every yfinance call of the server)
@@ -5545,6 +5546,13 @@ def get_technical_setup(ticker: str):
     if hist.empty or len(hist) < 65:
         raise HTTPException(status_code=404, detail=f"אין מספיק היסטוריה עבור {ticker}")
 
+    # v107: the price of a stock that is being bought for cash sits under the offer until the deal closes, so "support" and
+    # "breakout" say nothing about it. The same rule the scan uses to leave it out (v103).
+    if price_pinned_by_deal(hist):
+        return {"ticker": ticker, "has_setup": False, "price_pinned": True, "scan_match": False, "scan_signal": None,
+                "current_price": round(float(hist["Close"].iloc[-1]), 2), "candidates": [], "price_series": [],
+                "context_lines": [], "zones": [], "chart_marks": [], "ma150": None}
+
     candidates = _compute_setup_candidates(hist, ticker)
     scan_signal = _latest_scan_signal(ticker)
 
@@ -5707,7 +5715,7 @@ def _fetch_one_watchlist_setup(ticker: str) -> Optional[dict]:
     except Exception as e:
         print(f"[warn] watchlist-setups: history fetch failed for {ticker}: {e}")
         return None
-    if hist is None or hist.empty or len(hist) < 65:
+    if hist is None or hist.empty or len(hist) < 65 or price_pinned_by_deal(hist):
         return None
     candidates = _compute_setup_candidates(hist, ticker)
     if not candidates:

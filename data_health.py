@@ -829,18 +829,42 @@ def nasdaq_earnings_line(stored: Optional[dict]) -> dict:
         return _line("earnings.nasdaq", "info", "no record yet (from the first earnings run after v105)")
     days, failed = stored.get("days") or 0, stored.get("failed") or 0
     text = f"Nasdaq's report calendar: {days - failed} of {days} days answered, {stored.get('reports')} reports"
-    return _line("earnings.nasdaq", "warn" if failed * 2 >= max(days, 1) else "ok",
-                 text + (f"; {stored['error']}" if stored.get("error") else ""), failed)
+    text += f"; {stored['error']}" if stored.get("error") else ""
+    second = stored.get("yahoo")              # v107: Yahoo filled the days Nasdaq did not answer for
+    if second:
+        text += (f"; Yahoo's calendar failed too: {second['error']}" if second.get("error")
+                 else f"; those days came from Yahoo, {second.get('reports')} more reports")
+    covered = second and not second.get("error")
+    return _line("earnings.nasdaq", "warn" if failed * 2 >= max(days, 1) and not covered else "ok", text, failed)
+
+
+IPO_STALE_DAYS = 5        # market_breadth.py runs every trading day; a long weekend is 4
+
+
+def ipo_line(stored: Optional[dict], age_days: Optional[float]) -> dict:
+    """v107: the IPO list stopped growing on 17.12.2026 (Nasdaq's calendar did not answer) and nothing showed it."""
+    if not stored:
+        return _line("ipo.source", "info", "no record yet (market_breadth.py: from its first run after v107)")
+    source, old = stored.get("source"), age_days is not None and age_days > IPO_STALE_DAYS
+    text = f"{stored.get('deals')} IPOs, from {source or 'nowhere'}"
+    if stored.get("errors"):
+        text += f" ({'; '.join(stored['errors'])})"
+    if source == "SEC":
+        text += "; only priced deals, no expected dates"
+    if old:
+        text += f"; the record is {int(age_days)} days old"
+    return _line("ipo.source", "warn" if old or not source else "ok", text[:600], stored.get("deals"))
 
 
 def check_extras(cur) -> List[dict]:
     cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
     if not cur.fetchone()["ok"]:
-        return [extras_line(None, None), nasdaq_earnings_line(None)]
+        return [extras_line(None, None), nasdaq_earnings_line(None), ipo_line(None, None)]
     cur.execute("""SELECT skey, payload, EXTRACT(EPOCH FROM (NOW() - updated_at)) / 86400 AS days
-                   FROM econ_snapshots WHERE skey IN ('extra-scan', 'nasdaq-earnings')""")
+                   FROM econ_snapshots WHERE skey IN ('extra-scan', 'nasdaq-earnings', 'ipo-source')""")
     got = {r["skey"]: (json.loads(r["payload"]), float(r["days"])) for r in cur.fetchall()}
-    return [extras_line(*got.get("extra-scan", (None, None))), nasdaq_earnings_line(got.get("nasdaq-earnings", (None, None))[0])]
+    return [extras_line(*got.get("extra-scan", (None, None))), nasdaq_earnings_line(got.get("nasdaq-earnings", (None, None))[0]),
+            ipo_line(*got.get("ipo-source", (None, None)))]
 
 
 def check_db_size(cur) -> List[dict]:

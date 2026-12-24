@@ -21,14 +21,15 @@ v23 — market state in one line, same run (each part fails on its own, breadth 
 """
 
 import csv
+import html
 import io
 import json
 import os
 import re
 import sys
 import time
-from datetime import date, datetime
-from typing import Dict, List
+from datetime import date, datetime, timedelta
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 import psycopg2
@@ -286,10 +287,117 @@ IPO_URL = "https://api.nasdaq.com/api/ipo/calendar?date={ym}"
 _SPAC_RE = re.compile(r"acquisition|spac\b|blank check", re.I)
 
 
+# v107: Nasdaq's calendar stopped answering on 17.12.2026. The second source is the SEC: the final prospectus of an IPO (form
+# 424B4) is filed within a day or two of the pricing, and its first page has the price, the exchange and the symbol. Yahoo's
+# "IPO" calendar was checked and is not one: 100 lines in three weeks, no prices, nearly all of them new ETFs and old
+# companies that changed their listing. The SEC gives only deals already priced; expected dates come from Nasdaq alone.
+SEC_HEADERS = {"User-Agent": "SwingDesk-Dashboard admin@swingdesk.app", "Accept-Encoding": "gzip, deflate"}
+SEC_SEARCH_URL = "https://efts.sec.gov/LATEST/search-index"
+SEC_IPO_DAYS = 30
+SEC_IPO_MAX = 40                   # prospectuses opened in one run; ~10 a month are normal
+SEC_COVER_BYTES = 400_000          # the file is 3-10 MB, the first page is at its start
+BLANK_CHECK_SIC = "6770"
+_COVER_CHARS = 9000
+_IPO_PRICE = re.compile(r"initial public offering price[^$]{0,60}\$\s?(\d{1,4}(?:\.\d{1,2})?)(?![\d,])", re.I)
+_ALREADY_TRADED = re.compile(r"last reported (?:sales?|closing) price|closing sales? price|\b(?:is|are) (?:currently |already )?"
+                             r"(?:listed|traded|quoted) on|began trading", re.I)
+_BLANK_CHECK = re.compile(r"blank check|initial business combination", re.I)
+_COVER_EXCHANGE = re.compile(r"Nasdaq (?:Global Select|Global|Capital) Market|New York Stock Exchange|NYSE American|NYSE|Nasdaq")
+_COVER_SYMBOL = re.compile(r"symbols?,?\s+[“\"]([A-Z]{1,5})\b")
+_COVER_DATE = re.compile(r"(?:prospectus dated|date of this prospectus is)\s+([A-Z][a-z]+ \d{1,2}, \d{4})", re.I)
+
+
+def ipo_from_prospectus(page: str) -> Optional[dict]:
+    """{price, exchange, ticker, day} from the first page of a 424B4, or None when it is not a company's IPO (a later sale
+    of shares, a merger, a SPAC)."""
+    text = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(style|script)\b.*?</\1>", " ", page)))
+    text = re.sub(r"[\s\u200b\ufeff]+", " ", text)
+    cover = text[:_COVER_CHARS]
+    price = _IPO_PRICE.search(cover)
+    if not price or _ALREADY_TRADED.search(cover) or _BLANK_CHECK.search(cover):
+        return None
+    exchange, symbol, dated = _COVER_EXCHANGE.search(cover), _COVER_SYMBOL.search(cover), _COVER_DATE.search(text[:20000])
+    try:
+        day = datetime.strptime(dated.group(1), "%B %d, %Y").date() if dated else None
+    except ValueError:
+        day = None
+    return {"price": f"{float(price.group(1)):.2f}", "exchange": exchange.group(0) if exchange else "",
+            "ticker": symbol.group(1) if symbol else None, "day": day}
+
+
+def _sec_search(start: date, end: date) -> List[dict]:
+    params = {"q": '"initial public offering price"', "forms": "424B4", "dateRange": "custom",
+              "startdt": start.isoformat(), "enddt": end.isoformat()}
+    for attempt in range(4):            # the search answers 500 now and then, and the next try is fine
+        r = requests.get(SEC_SEARCH_URL, params=params, headers=SEC_HEADERS, timeout=20)
+        if r.status_code < 500 or attempt == 3:
+            break
+        time.sleep(1 + attempt)
+    r.raise_for_status()
+    return ((r.json() or {}).get("hits") or {}).get("hits") or []
+
+
+def _sec_first_page(url: str) -> str:
+    with requests.get(url, headers=SEC_HEADERS, timeout=20, stream=True) as r:
+        r.raise_for_status()
+        got = b""
+        for part in r.iter_content(65536):
+            got += part
+            if len(got) >= SEC_COVER_BYTES:
+                break
+    return got.decode("utf-8", errors="ignore")
+
+
+def ipos_from_sec(today: date) -> List[dict]:
+    """IPOs priced in the last SEC_IPO_DAYS days, as the rows of fetch_ipos. A search that fails raises."""
+    out, failed = [], 0
+    for hit in _sec_search(today - timedelta(days=SEC_IPO_DAYS), today)[:SEC_IPO_MAX]:
+        src = hit.get("_source") or {}
+        label, (filing, _, file) = (src.get("display_names") or [""])[0], str(hit.get("_id") or "").partition(":")
+        name = re.split(r"\s+\(", label)[0].strip()
+        if not name or not file or not src.get("ciks") or BLANK_CHECK_SIC in (src.get("sics") or []) or _SPAC_RE.search(name):
+            continue
+        try:
+            page = _sec_first_page(f"https://www.sec.gov/Archives/edgar/data/{int(src['ciks'][0])}/{filing.replace('-', '')}/{file}")
+        except Exception as e:  # noqa: BLE001 - one prospectus; the others are still read
+            print(f"[warn] ipo prospectus of {name}: {type(e).__name__}: {e}")
+            failed += 1
+            continue
+        deal = ipo_from_prospectus(page)
+        time.sleep(0.2)
+        if deal:
+            out.append({"deal_id": f"sec-{filing}", "ticker": deal["ticker"], "name": name[:120], "exchange": deal["exchange"],
+                        "price": deal["price"], "shares": "", "value": "", "status": "priced",
+                        "day": deal["day"] or date.fromisoformat(src["file_date"])})
+    if failed and not out:
+        raise RuntimeError(f"none of {failed} prospectus(es) could be read")
+    return out
+
+
 def fetch_ipos() -> List[dict]:
+    return fetch_ipos_with_status()[0]
+
+
+def fetch_ipos_with_status() -> Tuple[List[dict], dict]:
+    """(deals, {"source", "deals", "errors"}): Nasdaq's calendar, and the SEC when Nasdaq does not answer for a month."""
+    out, errors = _ipos_from_nasdaq()
+    source = "nasdaq" if len(errors) < 2 else None
+    if errors:
+        try:
+            sec = ipos_from_sec(date.today())
+            known = {x["ticker"] for x in out if x["ticker"]}
+            out += [x for x in sec if x["ticker"] not in known]
+            source = "nasdaq + SEC" if source else "SEC"
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] ipos from the SEC: {type(e).__name__}: {e}")
+            errors.append(f"SEC: {type(e).__name__}: {str(e)[:80]}")
+    return out, {"source": source, "deals": len(out), "errors": errors}
+
+
+def _ipos_from_nasdaq() -> Tuple[List[dict], List[str]]:
     """v25: Nasdaq's public IPO calendar (no key) for this month and next — upcoming (expected pricing date) and
     recently priced deals. SPACs / blank-check units are left out (they are not operating companies)."""
-    out, seen = [], set()
+    out, seen, errors = [], set(), []
     today = date.today()
     nxt_y, nxt_m = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
     months = [today.strftime("%Y-%m"), f"{nxt_y}-{nxt_m:02d}"]
@@ -301,6 +409,7 @@ def fetch_ipos() -> List[dict]:
             data = (r.json() or {}).get("data") or {}
         except Exception as e:
             print(f"[warn] ipo calendar {ym}: {type(e).__name__}: {e}")
+            errors.append(f"nasdaq {ym}: {type(e).__name__}: {str(e)[:80]}")
             continue
         groups = [("upcoming", ((data.get("upcoming") or {}).get("upcomingTable") or {}).get("rows") or [], "expectedPriceDate"),
                   ("priced", (data.get("priced") or {}).get("rows") or [], "pricedDate")]
@@ -321,7 +430,7 @@ def fetch_ipos() -> List[dict]:
                             "exchange": (row.get("proposedExchange") or "")[:40], "price": (row.get("proposedSharePrice") or "")[:20],
                             "shares": (row.get("sharesOffered") or "")[:20], "value": (row.get("dollarValueOfSharesOffered") or "")[:24],
                             "status": status, "day": d})
-    return out
+    return out, errors
 
 
 def save_ipos(ipos: List[dict]) -> None:
@@ -342,6 +451,13 @@ def save_ipos(ipos: List[dict]) -> None:
                                updated_at=NOW()""",
                         (x["deal_id"], x["ticker"], x["name"], x["exchange"], x["price"], x["shares"], x["value"],
                          x["status"], x["day"]))
+        # v107: the same deal from both sources. Priced by Nasdaq too: its row stays. Only "expected" there: it was priced since.
+        cur.execute("""DELETE FROM ipo_calendar s USING ipo_calendar n
+                       WHERE LEFT(s.deal_id, 4) = 'sec-' AND LEFT(n.deal_id, 4) <> 'sec-' AND n.status = 'priced'
+                         AND n.ticker = s.ticker AND ABS(n.day - s.day) <= 10""")
+        cur.execute("""DELETE FROM ipo_calendar n USING ipo_calendar s
+                       WHERE LEFT(s.deal_id, 4) = 'sec-' AND LEFT(n.deal_id, 4) <> 'sec-' AND n.status = 'upcoming'
+                         AND n.ticker = s.ticker AND ABS(n.day - s.day) <= 45""")
         conn.commit()
         cur.close()
     finally:
@@ -377,10 +493,12 @@ def main() -> int:
               f"{int(time.time() - started)}s)")
     # v25: IPO calendar (Nasdaq) — on its own, a failure only prints a warning
     try:
-        ipos = fetch_ipos()
+        ipos, ipo_status = fetch_ipos_with_status()
         if ipos:
             save_ipos(ipos)
-        print(f"ipo calendar: saved {len(ipos)} deal(s)")
+        print(f"ipo calendar: saved {len(ipos)} deal(s) from {ipo_status['source'] or 'nowhere'}")
+        import econ_calendar as ec            # read by data_health.py (ipo.source)
+        ec.snap_save(lambda: psycopg2.connect(os.environ.get("DATABASE_URL")), "ipo-source", ipo_status)
     except Exception as e:
         print(f"[warn] ipo calendar failed: {type(e).__name__}: {e}")
     # v23: market state (SPY trend, VIX) + Treasury yield curve — a failure here never loses the breadth above

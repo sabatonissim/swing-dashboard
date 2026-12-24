@@ -7374,6 +7374,21 @@ function renderTechnicalSetup(data, elId){
   const el = document.getElementById(elId);
   if(!el) return;
   const t = lang==='en';
+  // v107: bought for cash (price_splits.price_pinned_by_deal on the server): the price follows the offer, not patterns
+  if(data && data.price_pinned){
+    el.innerHTML = `
+      <div class="dd-section-title">${t?'Current Technical Setup':'מבנה טכני נוכחי'}</div>
+      <div style="font-size:13px;line-height:1.6;color:var(--text);">
+        <div style="font-weight:700;font-size:14px;margin-bottom:4px;">${t ? 'The price appears pinned to a buyout offer' : 'נראה שהמחיר צמוד להצעת רכישה'}</div>
+        <div>${t
+          ? 'The stock has almost stopped moving compared with its own past. That is how a stock usually trades once a cash buyout is agreed: the price stays close to the offer until the deal closes. Patterns and support levels say little in that state, so none are shown.'
+          : 'המניה כמעט הפסיקה לזוז לעומת העבר שלה. כך נסחרת בדרך כלל מניה שהוסכם לרכוש אותה במזומן: המחיר נשאר קרוב להצעה עד שהעסקה נסגרת. במצב כזה תבניות ורמות תמיכה כמעט לא אומרות דבר, ולכן הן לא מוצגות.'}</div>
+        <div style="color:var(--text-dim);margin-top:6px;">${t
+          ? 'Detected from the daily prices. The terms of a deal, if there is one, are in the company’s SEC filings.'
+          : 'הזיהוי נעשה לפי המחירים היומיים. פרטי העסקה, אם יש כזו, מופיעים בדיווחי החברה ל-SEC.'}</div>
+      </div>`;
+    return;
+  }
   // v27 (owner, LEN): where the price stands against the 150-day MA — on every stock, whatever pattern is found
   const ma = data && data.ma150;
   const maHtml = ma ? `<div style="font-size:12.5px;line-height:1.55;color:var(--text-dim);margin-bottom:10px;display:flex;gap:8px;align-items:baseline;">
@@ -10953,8 +10968,8 @@ function renderCorpCalendar(){
       ${ipoRows || `<div class="movers-empty">${en ? 'The IPO calendar is not available right now.' : 'לוח ההנפקות לא זמין כרגע.'}</div>`}
       ${more('ipo', ipoList)}
       <div class="hx-note">${en
-        ? 'Amber = expected pricing date and price range; the rest were priced at that price. SPACs are left out. Source: Nasdaq.'
-        : 'בענבר = תאריך התמחור הצפוי וטווח המחיר; השאר כבר תומחרו במחיר הזה. בלי חברות SPAC. מקור: Nasdaq.'}</div>
+        ? 'Amber = expected pricing date and price range; the rest were priced at that price. SPACs are left out. Sources: Nasdaq, SEC prospectuses.'
+        : 'בענבר = תאריך התמחור הצפוי וטווח המחיר; השאר כבר תומחרו במחיר הזה. בלי חברות SPAC. מקורות: Nasdaq ותשקיפים ב-SEC.'}</div>
     </div>`;
 }
 

@@ -3547,6 +3547,53 @@ def _nasdaq_num(s) -> Optional[float]:
     return -v if neg else v
 
 
+# v107: Nasdaq's calendar stopped answering on 17.12.2026, and with it every report of a company outside the scan's core list.
+# The days it does not answer for now come from Yahoo's own calendar, one or two requests for the whole window.
+YAHOO_EARNINGS_PAGES = 5                      # of 100 reports; a peak fortnight has ~400 of $2B+
+_OTC_TICKER = re.compile(r"[A-Z]{4}[FYQ]")    # FRCOF, SVNDY: foreign companies traded over the counter, not on an exchange
+
+
+def yahoo_earnings_rows(df, days: set) -> List[tuple]:
+    """Yahoo's calendar as the rows of fetch_nasdaq_earnings, only for these days (New York dates)."""
+    et = ZoneInfo("America/New_York")
+    out = []
+    for sym, row in df.iterrows():
+        sym, mcap, when = str(sym or "").strip().upper(), row.get("Marketcap"), row.get("Event Start Date")
+        if not re.fullmatch(r"[A-Z][A-Z0-9\-]{0,9}", sym) or _OTC_TICKER.fullmatch(sym) or pd.isna(when) or pd.isna(mcap):
+            continue
+        if mcap < EARNINGS_MIN_MARKET_CAP:
+            continue
+        when = pd.Timestamp(when)
+        when = (when.tz_localize("UTC") if when.tzinfo is None else when.tz_convert("UTC")).to_pydatetime()
+        kind = str(row.get("Timing") or "")
+        if kind == "TAS":                     # a real time; the others carry a placeholder hour, only the day counts
+            dt_utc = when
+        else:
+            hh, mm = {"BMO": (8, 0), "AMC": (16, 30)}.get(kind, (12, 0))
+            dt_utc = datetime(when.year, when.month, when.day, hh, mm, tzinfo=et).astimezone(timezone.utc)
+        if dt_utc.astimezone(et).date() not in days:
+            continue
+        eps = row.get("EPS Estimate")
+        out.append((sym, float(mcap), dt_utc, str(row.get("Company") or "").strip()[:120] or None,
+                    None if pd.isna(eps) else float(eps)))
+    return out
+
+
+def fetch_yahoo_earnings(days: set) -> List[tuple]:
+    cal = yf.Calendars()
+    first, last = min(days).isoformat(), (max(days) + timedelta(days=1)).isoformat()
+    out = {}
+    for page in range(YAHOO_EARNINGS_PAGES):
+        df = cal.get_earnings_calendar(market_cap=EARNINGS_MIN_MARKET_CAP, filter_most_active=False, start=first, end=last,
+                                       limit=100, offset=100 * page)
+        for r in yahoo_earnings_rows(df, days):
+            out.setdefault((r[0], r[2]), r)
+        if len(df) < 100:
+            break
+        time.sleep(INTER_TICKER_DELAY_SEC)
+    return list(out.values())
+
+
 def fetch_nasdaq_earnings(start, end) -> List[tuple]:
     """v27: [(ticker, market cap, report moment UTC, company name, EPS forecast)] for every weekday from start to end
     — Nasdaq's public earnings calendar (the JSON its own website uses, no key; the IPO calendar in market_breadth.py
@@ -3555,7 +3602,7 @@ def fetch_nasdaq_earnings(start, end) -> List[tuple]:
     import requests
     et = ZoneInfo("America/New_York")
     out, d = [], start
-    asked, failed, error = 0, 0, None
+    asked, failed, error, missing = 0, 0, None, set()
     while d <= end:
         if d.weekday() < 5:
             asked += 1
@@ -3569,6 +3616,7 @@ def fetch_nasdaq_earnings(start, end) -> List[tuple]:
             except Exception as e:
                 print(f"[warn] nasdaq earnings {d}: {type(e).__name__}: {e}")
                 failed, error = failed + 1, error or f"{type(e).__name__}: {str(e)[:80]}"
+                missing.add(d)
                 rows = []
             for row in rows:
                 sym = str(row.get("symbol") or "").strip().upper().replace(".", "-")   # BRK.B -> Yahoo's BRK-B
@@ -3584,12 +3632,22 @@ def fetch_nasdaq_earnings(start, end) -> List[tuple]:
                 out.append((sym, mcap, dt_utc, name, _nasdaq_num(row.get("epsForecast"))))
             time.sleep(0.5)
         d += timedelta(days=1)
+    status = {"days": asked, "failed": failed, "reports": len(out), "error": error}
+    if missing:                                     # v107
+        try:
+            extra = fetch_yahoo_earnings(missing)
+            out += extra
+            status["yahoo"] = {"reports": len(extra), "error": None}
+            print(f"[info] earnings calendar: {len(extra)} report(s) from Yahoo for the {failed} day(s) Nasdaq did not answer")
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] yahoo earnings calendar: {type(e).__name__}: {e}")
+            status["yahoo"] = {"reports": 0, "error": f"{type(e).__name__}: {str(e)[:80]}"}
     try:                                            # read by data_health.py (earnings.nasdaq)
         import econ_calendar as ec
-        ec.snap_save(get_conn, "nasdaq-earnings", {"days": asked, "failed": failed, "reports": len(out), "error": error})
+        ec.snap_save(get_conn, "nasdaq-earnings", status)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] saving the state of Nasdaq's calendar failed: {type(e).__name__}: {e}")
-    print(f"[info] nasdaq earnings: {len(out)} report(s) of $2B+ companies {start}..{end}")
+    print(f"[info] earnings calendars: {len(out)} report(s) of $2B+ companies {start}..{end}")
     return out
 
 

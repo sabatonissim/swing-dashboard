@@ -6589,8 +6589,10 @@ def test_v105_nasdaqs_calendar_failure_is_seen(scanner, monkeypatch):
         asked.append(url)
         raise requests.exceptions.ReadTimeout("no answer")
     monkeypatch.setattr(requests, "get", dead)
+    monkeypatch.setattr(scanner, "fetch_yahoo_earnings", lambda days: (_ for _ in ()).throw(RuntimeError("closed")))      # v107: the second source
     assert scanner.fetch_nasdaq_earnings(_dt.date(2026, 12, 21), _dt.date(2026, 12, 31)) == [] and len(asked) == 2
-    assert saved["nasdaq-earnings"] == {"days": 9, "failed": 9, "reports": 0, "error": "ReadTimeout: no answer"}
+    assert saved["nasdaq-earnings"] == {"days": 9, "failed": 9, "reports": 0, "error": "ReadTimeout: no answer",
+                                        "yahoo": {"reports": 0, "error": "RuntimeError: closed"}}
     assert dh.nasdaq_earnings_line(saved["nasdaq-earnings"])["status"] == "warn"
     assert dh.nasdaq_earnings_line({"days": 9, "failed": 0, "reports": 3, "error": None})["status"] == "ok"
     assert dh.nasdaq_earnings_line(None)["status"] == "info"
@@ -6813,3 +6815,148 @@ def test_v106_the_summary_of_23_12():
     import datetime as _dt
     assert "breadth" not in d._market_from_db(Conn((1, 0, 0, 0)), _dt.date(2026, 12, 23))
     assert d._market_from_db(Conn((300, 190, 5, 5)), _dt.date(2026, 12, 23))["breadth"]["advancers"] == 300
+
+
+def _yahoo_calendar(rows):
+    """What yfinance's Calendars.get_earnings_calendar returns (labels as Yahoo sent them on 23.12.2026)."""
+    df = pd.DataFrame(rows, columns=["Symbol", "Company", "Marketcap", "Event Name", "Event Start Date", "Timing", "EPS Estimate"])
+    df["Event Start Date"] = pd.to_datetime(df["Event Start Date"])
+    return df.set_index("Symbol")
+
+
+_YAHOO_ROWS = [("JPM", "JPMorgan Chase & Co.", 817.1e9, "", "2027-01-14T13:30:00.000Z", "BMO", 5.81),
+               ("STZ", "Constellation Brands, Inc.", 22.7e9, "", "2027-01-06T21:00:00.000Z", "AMC", 2.72),
+               ("IBN", "ICICI Bank Limited", 132.8e9, "", "2027-01-14T10:00:00.000Z", "TNS", None),
+               ("KBH", "KB Home", 2.4e9, "", "2026-12-22T21:15:29.000Z", "TAS", 1.2),
+               ("FRCOF", "Fast Retailing Co., Ltd.", 152.7e9, "", "2027-01-14T10:00:00.000Z", "TNS", 542.57),
+               ("SVNDY", "Seven & i Holdings Co., Ltd.", 30.8e9, "", "2027-01-07T10:00:00.000Z", "TNS", None),
+               ("TINY", "Too small", 1.5e9, "", "2027-01-14T13:30:00.000Z", "BMO", 1.0)]
+
+
+def test_v107_yahoo_fills_the_earnings_calendar(scanner, monkeypatch):
+    """Nasdaq does not answer: the reports come from Yahoo, for the missing days only, and the health line says so."""
+    import datetime as _dt
+    import econ_calendar as ec
+    import data_health as dh
+    import requests
+    saved, asked = {}, []
+
+    class Cal:
+        def get_earnings_calendar(self, **k):
+            asked.append(k)
+            return _yahoo_calendar(_YAHOO_ROWS)
+    monkeypatch.setattr(ec, "snap_save", lambda conn, key, obj: saved.update({key: obj}))
+    monkeypatch.setattr(scanner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(scanner.yf, "Calendars", Cal, raising=False)
+
+    def dead(url, **k):
+        raise requests.exceptions.ReadTimeout("no answer")
+    monkeypatch.setattr(requests, "get", dead)
+    rows = scanner.fetch_nasdaq_earnings(_dt.date(2026, 12, 21), _dt.date(2027, 1, 15))
+    got = {r[0]: r for r in rows}
+    assert set(got) == {"JPM", "STZ", "IBN", "KBH"}                    # no over-the-counter tickers, no small companies
+    assert [scanner._earnings_session(got[t][2]) for t in ("JPM", "STZ", "IBN", "KBH")] == ["bmo", "amc", "unknown", "amc"]
+    assert got["IBN"][2].date() == _dt.date(2027, 1, 14) and got["IBN"][4] is None and got["JPM"][4] == 5.81
+    assert len(asked) == 1 and asked[0]["start"] == "2026-12-21" and asked[0]["end"] == "2027-01-16"
+    assert saved["nasdaq-earnings"]["yahoo"] == {"reports": 4, "error": None}
+    line = dh.nasdaq_earnings_line(saved["nasdaq-earnings"])
+    assert line["status"] == "ok" and "from Yahoo, 4 more" in line["detail"]
+
+    # one day missing: only that day is taken from Yahoo
+    class Ok:
+        def raise_for_status(self): pass
+        def json(self): return {"data": {"rows": []}}
+
+    def one_dead(url, **k):
+        if "2027-01-14" in url:
+            raise requests.exceptions.ReadTimeout("no answer")
+        return Ok()
+    monkeypatch.setattr(requests, "get", one_dead)
+    assert {r[0] for r in scanner.fetch_nasdaq_earnings(_dt.date(2027, 1, 4), _dt.date(2027, 1, 15))} == {"JPM", "IBN"}
+
+    class Dead:
+        def get_earnings_calendar(self, **k): raise RuntimeError("blocked")
+    monkeypatch.setattr(scanner.yf, "Calendars", Dead, raising=False)
+    monkeypatch.setattr(requests, "get", dead)
+    assert scanner.fetch_nasdaq_earnings(_dt.date(2027, 1, 4), _dt.date(2027, 1, 15)) == []
+    line = dh.nasdaq_earnings_line(saved["nasdaq-earnings"])
+    assert line["status"] == "warn" and "blocked" in line["detail"]
+
+
+_COVERS = {     # the first pages of real 424B4 prospectuses, shortened
+    "LIS": """<html><style>p{}</style><p>3,100,000 Shares of Common Stock</p> This is the initial public offering of 3,100,000 shares of common
+        stock of LIS Technologies Inc. Prior to this offering, there has been no public market for our common stock. The initial public
+        offering price of our common stock is $6.00 per share. Our common stock has been approved for listing on the Nasdaq Capital
+        Market, or Nasdaq, under the symbol &#8220;LIS.&#8221; Per Share Total Initial public offering price $ 6.00 $ 18,600,000
+        The date of this prospectus is December 15, 2026""",
+    "VVVV": """9,722,223 Shares vVARDIS HOLDING AG Class A Ordinary Shares. The initial public offering price is $18.00 per Class A ordinary
+        share. We have been approved to list our shares on the Nasdaq Global Select Market under the symbol &ldquo;VVVV&rdquo;.
+        The date of this prospectus is November 12, 2026.""",
+    "JAN": """We are offering 26,250,000 shares of our Class A-1 common stock. Our Class A-1 common stock is listed on the New York Stock
+        Exchange under the symbol &#8220;JAN.&#8221; On November 4, 2026, the last reported sale price was $30.07 per share. Since our
+        initial public offering at the initial public offering price of $20.00. Prospectus dated November 4, 2026""",
+    "FFM": """7,500,000 Class A Ordinary Shares. Fairmount Biotech Opportunities Corp. is a newly formed company for the purpose of effecting
+        a merger, which we refer to as our initial business combination, at an initial public offering price of $10.00 per share.
+        The date of this prospectus is December 17, 2026.""",
+    "MERGER": "PROXY STATEMENT FOR EXTRAORDINARY GENERAL MEETING OF RESEARCH ALLIANCE CORPORATION III"}
+
+
+def test_v107_ipos_come_from_the_sec_when_nasdaq_is_silent(monkeypatch):
+    import datetime as _dt
+    import data_health as dh
+    import market_breadth as mb
+    read = lambda k: mb.ipo_from_prospectus(_COVERS[k])
+    assert read("LIS") == {"price": "6.00", "exchange": "Nasdaq Capital Market", "ticker": "LIS", "day": _dt.date(2026, 12, 15)}
+    assert read("VVVV") == {"price": "18.00", "exchange": "Nasdaq Global Select Market", "ticker": "VVVV", "day": _dt.date(2026, 11, 12)}
+    assert read("JAN") is None and read("FFM") is None and read("MERGER") is None     # a later sale, a SPAC, a merger
+
+    hit = lambda key, name, sic: {"_id": f"0001-26-{key}:{key}.htm", "_source": {
+        "ciks": ["0001973276"], "display_names": [f"{name}  ({key})  (CIK 0001973276)"], "sics": [sic], "file_date": "2026-12-17"}}
+    hits = [hit("LIS", "LIS Technologies Inc", "2810"), hit("JAN", "Janus Living, Inc.", "6798"), hit("FFM", "Fairmount Biotech", "6770")]
+    opened, nasdaq = [], {"up": False}
+
+    class Answer:
+        status_code = 200
+        def __init__(self, data=None, body=""): self.data, self.body = data, body
+        def raise_for_status(self): pass
+        def json(self): return self.data
+        def iter_content(self, n): return [self.body.encode()]
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def get(url, **k):
+        if "nasdaq" in url:
+            if not nasdaq["up"]:
+                raise mb.requests.exceptions.ReadTimeout("no answer")
+            return Answer({"data": {"priced": {"rows": []}, "upcoming": {"upcomingTable": {"rows": []}}}})
+        if "efts" in url:
+            return Answer({"hits": {"hits": hits}})
+        opened.append(url)
+        return Answer(body=_COVERS[url.rsplit("/", 1)[1][:-4]])
+    monkeypatch.setattr(mb.requests, "get", get)
+    monkeypatch.setattr(mb.time, "sleep", lambda s: None)
+    deals, status = mb.fetch_ipos_with_status()
+    assert [(d["ticker"], d["name"], d["price"], d["status"], d["day"]) for d in deals] == \
+        [("LIS", "LIS Technologies Inc", "6.00", "priced", _dt.date(2026, 12, 15))]
+    assert opened[0] == "https://www.sec.gov/Archives/edgar/data/1973276/000126LIS/LIS.htm" and len(opened) == 2     # the SPAC is not opened
+    assert status["source"] == "SEC" and len(status["errors"]) == 2 and mb.fetch_ipos() == deals
+    assert dh.ipo_line(status, 0.5)["status"] == "ok" and dh.ipo_line(status, 9)["status"] == "warn"
+    assert dh.ipo_line(None, None)["status"] == "info"
+
+    nasdaq["up"] = True                                              # Nasdaq is back: the SEC is not asked
+    opened.clear()
+    assert mb.fetch_ipos_with_status() == ([], {"source": "nasdaq", "deals": 0, "errors": []}) and not opened
+    nasdaq["up"] = False
+    monkeypatch.setattr(mb, "ipos_from_sec", lambda today: (_ for _ in ()).throw(RuntimeError("closed")))
+    status = mb.fetch_ipos_with_status()[1]
+    assert status["source"] is None and dh.ipo_line(status, 0)["status"] == "warn"
+
+
+def test_v107_a_stock_bought_for_cash_gets_a_message(api, monkeypatch):
+    """The stock page and the watch-list scan, on the real prices of PTC and VRNS; KO is answered as before."""
+    for t in ("PTC", "VRNS"):
+        r = _setup_answer(api, monkeypatch, t)
+        assert r["price_pinned"] and not r["has_setup"] and r["candidates"] == r["chart_marks"] == r["zones"] == [], t
+        assert r["scan_signal"] is None and r["current_price"] > 0, t
+        assert api._fetch_one_watchlist_setup(t) is None, t
+    assert "price_pinned" not in _setup_answer(api, monkeypatch, "KO")
