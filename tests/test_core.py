@@ -7001,3 +7001,15 @@ def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monk
     assert tr("Three") == "Three" and len(asked) == 1
     dead.clear()
     assert tr("Three") == "תרגום של Three"                # the English was not kept
+
+
+def test_v109_a_click_on_a_stock_opens_its_analysis():
+    """Owner, 27.12.2026: no side window for stocks. What only that window had is on the analysis page."""
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "showTickerDrawer" not in html and "openDrawer(" not in html
+    page = html[html.index("function renderDeepDive("):html.index("function ddNewsHtml(")]
+    for part in ('id="compare-section"', 'id="dd-scan-box"', 'onclick="ddRiskCalc()"', 'onclick="ddLogTrade()"', 'onclick="openCompare('):
+        assert page.count(part) == 1, part
+    assert html.count('id="compare-section"') == 1 and html.count('id="signal-context"') == 1 and html.count('id="dd-back"') == 1
+    assert "'★ הסר מעקב'" in html                      # a stock on the watchlist: the button says what a click does
+    assert {"ddRiskCalc", "ddLogTrade", "back"} <= set(visits.TAPS_HE)

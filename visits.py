@@ -309,7 +309,8 @@ TAPS_HE = {"setThemesPeriod": "נושאים חמים: תקופה", "toggleTheme"
            "setDemoParam": "הגדרת תיק הדמו", "setBacktestHorizon": "טווח בסטטיסטיקה", "setBacktestPattern": "תבנית בסטטיסטיקה",
            "setBacktestPeriodView": "תקופה בסטטיסטיקה", "setWatchSignals": "התראות סריקה", "setWatchInsider": "התראות בעלי עניין",
            "setWatchMacro": "התראות מאקרו", "setWatchMorning": "תדריך בוקר", "homeGo": "קיצור בדף הבית", "nudgeGo": "הצעה בדף הבית: כן",
-           "nudgeOff": "הצעה בדף הבית: לא עכשיו", "endTour": "סגירת הסיור", "openRiskCalc": "מחשבון סיכון"}
+           "nudgeOff": "הצעה בדף הבית: לא עכשיו", "endTour": "סגירת הסיור", "openRiskCalc": "מחשבון סיכון",
+            "ddRiskCalc": "מחשבון סיכון", "ddLogTrade": "טופס עסקה", "back": "חזרה מעמוד מניה"}
 # v72: steps that are only in the totals
 COUNT_HE = {"visit": "כניסה לאתר", "from": "הגיעו מ", "banner": "באנר ההסכמה", "country": "מדינה", "time": "זמן במסך"}
 BANNER_HE = {"shown": "הוצג", "yes": "אישרו", "no": "סירבו"}

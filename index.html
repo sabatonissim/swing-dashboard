@@ -1172,7 +1172,29 @@
   .dd-profile .src a{color:var(--amber);text-decoration:none;}
   .dd-action-btn{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 12px;font-size:12.5px;cursor:pointer;font-family:'Heebo',sans-serif;}
   .dd-action-btn:hover{border-color:var(--amber);}
-  /* alerts panel */
+  #dd-back:not(:empty){display:flex;margin-bottom:12px;}
+  #compare-section:not(:empty){background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px;}
+  /* v109: what the scanner said about this stock */
+  .dd-scan{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px;font-size:13px;line-height:1.55;}
+  .dd-scan .top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;}
+  html[lang="he"] .dd-scan .top{flex-direction:row-reverse;}
+  .dd-scan .why{min-width:0;}
+  .dd-scan .score{white-space:nowrap;}
+  .dd-scan .k{font-size:11px;color:var(--text-dim);}
+  .dd-scan .v{font-family:'JetBrains Mono','Heebo',monospace;font-size:14px;font-weight:700;}
+  .dd-scan .score .v{font-size:18px;}
+  .dd-scan .lv{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px;text-align:center;}
+  html[lang="he"] .dd-scan .lv{direction:rtl;}
+  .dd-scan details{margin-top:10px;}
+  .dd-scan summary{cursor:pointer;color:var(--text-dim);font-size:12.5px;}
+  .dd-scan summary:hover{color:var(--text);}
+  .dd-scan .sum{margin:8px 0;}
+  .dd-scan .trend-box{background:var(--panel-2);margin:10px 0 0;}
+  @media(max-width:600px){
+    .dd-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;}
+    .dd-actions .dd-action-btn{padding:10px 4px;text-align:center;}
+    #dd-back .dd-action-btn{padding:9px 12px;}
+  }  /* alerts panel */
   .al-sec{font-size:12px;font-weight:700;color:var(--text-dim);margin:14px 0 6px;}
   .al-tabs{display:flex;gap:6px;margin:4px 0 2px;flex-wrap:wrap;}
   .al-list{max-height:min(46vh,420px);overflow-y:auto;}
@@ -1589,6 +1611,7 @@
 
 <div id="page-deepdive" style="display:none;">
   <div class="pulse-page-wrap">
+    <div id="dd-back"></div>
     <div class="dd-search-row">
       <input type="text" id="dd-ticker-input" class="news-search-input" placeholder="הקלידו טיקר, למשל AAPL" aria-label="טיקר / Ticker" style="max-width:280px;" onkeydown="if(latinKey(event)) return; if(event.key==='Enter') loadDeepDive()">
       <button class="search-btn" id="dd-search-btn" onclick="loadDeepDive()">חפש</button>
@@ -1699,7 +1722,7 @@ html[lang="he"] .cal-pill{direction:rtl;text-align:right;}
 }</style>
 
 <div class="overlay" id="overlay">
-  <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="פרטי מניה / Stock details"></div>
+  <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="פרטי ידיעה / News item"></div>
 </div>
 <div class="risk-calc-overlay" id="risk-calc-overlay" onclick="if(event.target===this) closeRiskCalc();">
   <div class="risk-calc-modal" id="risk-calc-modal" role="dialog" aria-modal="true" aria-label="מחשבון סיכון / Risk calculator"></div>
@@ -1776,7 +1799,7 @@ function winRateBadgeHtml(patternType){
 
 function stockRowHtml(s,i){
   return `
-    <div class="stock-row" onclick="openDrawer(${i})">
+    <div class="stock-row" onclick="openScanStock(${i})">
       <div class="ticker">${s.ticker}${isNewScan(s) ? `<span class="new-dot" title="${lang==='en'?'New since your last visit':'חדש מאז הביקור האחרון שלך'}"></span>` : ''}</div>
       <div class="trend ${s.trend}">${s.trend==="up"?"▲":"▼"}</div>
       <div class="trigger">${lang==='en'?(s.trigger_en||s.trigger||''):(s.trigger||s.trigger_he||'')}${earningsSoonBadgeHtml(s)}${afterReportBadgeHtml(s)}${belowMa150BadgeHtml(s)}${insiderBadgeHtml(s)}${themeBadgesHtml(s.ticker, true)}</div>
@@ -2060,7 +2083,7 @@ function renderMovers(){
     const pctSign = m.change_pct>=0 ? '+' : '';
     const why = moverWhyHtml(m);
     return `
-      <div class="mover-row${why ? ' has-why' : ''}" onclick="showTickerDrawer('${jsq(m.ticker)}')">
+      <div class="mover-row${why ? ' has-why' : ''}" onclick="openTickerAnalysis('${jsq(m.ticker)}')">
         <div class="mover-ticker">${escH(m.ticker)}</div>
         <div class="mover-trigger">${escH(m.name||'')}</div>
         <div class="mover-pct ${pctClass}">${pctSign}${m.change_pct.toFixed(1)}%</div>
@@ -2097,7 +2120,7 @@ function moverWhyHtml(m){
     parts.push(`${en ? 'In the news' : 'בחדשות'}: ${escH(title)}${r.news.publisher ? ` <span style="opacity:.75">· ${escH(r.news.publisher)}</span>` : ''}`);
   }
   // tabindex -1: the row above is already the keyboard stop for this stock
-  return parts.length ? `<div class="mover-why" tabindex="-1" onclick="showTickerDrawer('${jsq(m.ticker)}')">${parts.join(' · ')}</div>` : '';
+  return parts.length ? `<div class="mover-why" tabindex="-1" onclick="openTickerAnalysis('${jsq(m.ticker)}')">${parts.join(' · ')}</div>` : '';
 }
 
 let newsSearchQuery = '';
@@ -2919,6 +2942,8 @@ async function loadDeepDive(){
 
   _ddState = null;
   _ddRenderedKey = null;
+  _cmpShown = null; compareTickerList = [];
+  const via = _ddVia;             // syncAddress still needs it, and clears it
   const loadId = ++_ddLoadId;
   const keepSeo = !!seo && seo.dataset.ticker === ticker && seo.dataset.lang === lang;
   if(!keepSeo) el.innerHTML = `<div class="bt-empty">${UI[lang].loading}</div>`;
@@ -2971,6 +2996,7 @@ async function loadDeepDive(){
     if(loadId !== _ddLoadId) return;   // another ticker was searched meanwhile
 
     if(lookupRes.status !== 'fulfilled'){
+      if(via === 'search') track(lookupRes.reason === 404 ? 'search_none' : 'error', (lookupRes.reason === 404 ? '' : 'lookup ' + (typeof lookupRes.reason === 'number' ? lookupRes.reason : 'failed') + ' ') + ticker);
       if(keepSeo){
         if(!window.__isBot) seo.insertAdjacentHTML('afterbegin', `<div class="bt-empty" style="padding:6px 0 10px;">${t
           ?'The live analysis could not be loaded right now, so this may be older data. Please try again in a few seconds.'
@@ -2986,6 +3012,7 @@ async function loadDeepDive(){
     }
 
     const quote = lookupRes.value;
+    if(via === 'search') track('search_stock', ticker);
     const signals = signalsRes.status === 'fulfilled' ? signalsRes.value : [];
 
     const st = _ddState = {quote, sector: null, signals, news: null, fundData: null, setupData: null};
@@ -3114,8 +3141,12 @@ function renderDeepDive(quote, sector, signals, news){
       <button class="dd-action-btn" onclick="openAlertsPanel('${jsq(quote.ticker)}', ${Number(quote.price)||0})">${t?'Price alert':'התראת מחיר'}</button>
       <button class="dd-action-btn" data-watch="${escH(quote.ticker)}" onclick="toggleWatchlist('${jsq(quote.ticker)}')">${watchBtnLabel(quote.ticker)}</button>
       <button class="dd-action-btn" onclick="shareStock('${jsq(quote.ticker)}')">${t?'Share':'שיתוף'}</button>
-      <button class="dd-action-btn" onclick="openTradeForm({ticker:'${jsq(quote.ticker)}', entry_price:${Number(quote.price)||'null'}})">${t?'Log a trade':'רישום עסקה'}</button>
+      <button class="dd-action-btn" onclick="ddLogTrade()">${t?'Log a trade':'רישום עסקה'}</button>
+      <button class="dd-action-btn" onclick="openCompare('${jsq(quote.ticker)}')">${t?'Compare':'השוואה'}</button>
+      <button class="dd-action-btn" onclick="ddRiskCalc()">${t?'Position size':'מחשבון פוזיציה'}</button>
     </div>
+    <div id="compare-section"></div>
+    <div id="dd-scan-box"></div>
 
     <div id="dd-profile">${companyProfileHtml(quote, _ddState && _ddState.quote === quote ? _ddState.profile : undefined)}</div>
 
@@ -3228,10 +3259,67 @@ function renderDeepDive(quote, sector, signals, news){
   renderDeepDivePeCard(); // fills in the NTM/LTM P/E stat card built above
   renderDeepDiveSectorSection(sector); // fills in dd-sector-compare-section built above
   fillIndexBadges();      // v59
+  renderDdScanBox();      // v109
+  if(_cmpShown) renderCompare(document.getElementById('compare-section'), ..._cmpShown);     // the page was drawn again (language, theme)
 
   _ddRenderedKey = lang + '|' + tvTheme();
   _ddChartTicker = quote.ticker;
   if(typeof TradingView !== 'undefined') _ddMountChart(); else loadTV(_ddMountChart);
+}
+
+// v109: today's scan result of the stock that is open (null = it is not on the scan list)
+function ddScanStock(){
+  const tk = _ddState && _ddState.quote && _ddState.quote.ticker;
+  return (tk && stocks.find(s => s.ticker === tk)) || null;
+}
+function _scanTarget(s){ return Array.isArray(s.resistance) && s.resistance.length ? s.resistance[0] : null; }
+function ddRiskCalc(){
+  const s = ddScanStock(), q = _ddState && _ddState.quote;
+  if(!q) return;
+  openRiskCalc(s ? {entry: s.entry, stop: s.support, target: _scanTarget(s)} : {entry: q.price, stop: q.week52_low, target: q.week52_high});
+}
+function ddLogTrade(){
+  const s = ddScanStock(), q = _ddState && _ddState.quote;
+  if(!q) return;
+  openTradeForm(s ? {ticker: s.ticker, entry_price: s.entry || null, stop: s.support || null, target: _scanTarget(s), setup: s.patternType ? patternLabel(s.patternType) : null}
+                  : {ticker: q.ticker, entry_price: Number(q.price) || null});
+}
+// Why the scanner listed this stock: reason, score, levels; the trend and the past results open with a click (and only then
+// is /api/signal-context asked). Drawn again only when something in it changed: applyLang calls this every few minutes.
+function renderDdScanBox(){
+  const box = document.getElementById('dd-scan-box');
+  if(!box) return;
+  const s = ddScanStock(), t = lang === 'en';
+  const key = s ? [s.ticker, s.timestamp, s.score, lang].join('|') : '';
+  if((box.dataset.key || '') === key) return;
+  const wasOpen = !!(box.querySelector('details') || {}).open;
+  box.dataset.key = key;
+  if(!s){ box.innerHTML = ''; return; }
+  const d = s.timestamp ? new Date(s.timestamp) : null;
+  const day = d && isFinite(d) ? d.toLocaleDateString(t ? 'en-US' : 'he-IL', {day:'numeric', month:'numeric'}) : '';
+  const reason = t ? (s.trigger_en || s.trigger || '') : (s.trigger_he || s.trigger || '');
+  const summary = (t ? s.summary_en : s.summary_he) || s.summary || '';
+  const cell = (k, v) => `<div><div class="k">${k}</div><div class="v"><bdi dir="ltr">${v != null && v !== '' ? '$' + escH(v) : '—'}</bdi></div></div>`;
+  const res = Array.isArray(s.resistance) ? s.resistance : [];
+  box.innerHTML = `<div class="dd-scan">
+      <div class="top">
+        <div class="why"><b>${t ? 'From the scan' : 'מהסריקה'}${day ? ` (<bdi dir="ltr">${day}</bdi>)` : ''}:</b> ${escH(reason)}</div>
+        <div class="score" title="${t ? 'Technical Strength Score (0–100)' : 'ציון עוצמה טכנית (0–100)'}"><span class="k">${t ? 'Score' : 'ציון'}</span> <span class="v" style="color:${s.score >= 60 ? 'var(--green)' : 'var(--amber)'}">${escH(s.score)}</span></div>
+      </div>
+      <div class="lv">${cell(t ? 'Entry' : 'כניסה', s.entry)}${cell(t ? 'Support' : 'תמיכה', s.support)}${cell(t ? 'Target 1' : 'יעד 1', res[0])}${cell(t ? 'Target 2' : 'יעד 2', res[1])}</div>
+      <details${wasOpen ? ' open' : ''}>
+        <summary>${t ? 'Trend, RS and what happened before' : 'מגמה, RS ומה קרה בעבר'}</summary>
+        ${summary ? `<div class="sum">${escH(summary)}</div>` : ''}
+        ${renderPatternStatsBlurb(s.patternType)}
+        ${renderTrendBlock(s)}
+        <div id="signal-context"></div>
+      </details>
+    </div>`;
+  const det = box.querySelector('details');
+  let asked = false;
+  const ask = () => { if(det.open && !asked){ asked = true; loadSignalContext(s); } };
+  det.addEventListener('toggle', ask);
+  ask();
 }
 
 // v34: the news list on its own — it arrives after the rest of the page (null = still loading)
@@ -3520,9 +3608,12 @@ function syncAddress(mode){
     const path = _addr(_routePath());
     if(mode !== 'none' && path !== location.pathname){
       // the analysis page with no stock -> its first stock: one step, not two
-      if(mode === 'replace' || _langPath(location.pathname, 'en') === '/stock') history.replaceState(null, '', path);
-      else history.pushState(null, '', path);
+      const from = _langPath(location.pathname, 'en');
+      if(mode === 'replace' || from === '/stock') history.replaceState(history.state && history.state.from ? history.state : null, '', path);
+      else history.pushState(currentPage === 'deepdive' && _ddAddrTicker ? {from, via: _ddVia} : null, '', path);
     }
+    _ddVia = null;
+    renderDdBack();
     document.title = _routeTitle();
     _setHeadLinks();
   } catch(e){ /* history API refused — the page itself still works */ }
@@ -3542,7 +3633,7 @@ function syncLangAddress(){
   if(!APP_PATH_RE.test(location.pathname)) return;
   try {
     const want = _langPath(location.pathname, lang);
-    if(want !== location.pathname) history.replaceState(null, '', want + location.search + location.hash);
+    if(want !== location.pathname) history.replaceState(history.state && history.state.from ? history.state : null, '', want + location.search + location.hash);
     _setHeadLinks();
   } catch(e){ /* history API refused — the page itself still works */ }
 }
@@ -3575,8 +3666,45 @@ window.addEventListener('popstate', () => {
   } finally { _navMode = 'push'; }
 });
 
+// v109: "Back" on a stock's page. The step in the browser's history remembers which screen the stock was opened from, so the
+// button is the browser's own Back with a name, and is there only when there is such a step.
+var _ddBackState = null;
+function renderDdBack(){
+  const el = document.getElementById('dd-back');
+  if(!el) return;
+  const st = history.state;
+  if(!(st && st.kbdWin)) _ddBackState = st && st.from ? st : null;       // an open window adds a step of its own: the same screen
+  if(!_ddBackState || !_ddAddrTicker){ el.innerHTML = ''; return; }
+  const en = lang === 'en', r = _parseRoute(_ddBackState.from);
+  const names = {home: _ddBackState.via === 'scan' ? ['the scan results', 'לתוצאות הסריקה'] : ['the home page', 'לדף הבית'],
+                 pulse: ['the market', 'לשוק'], backtest: ['the track record', 'לביצועים'], portfolio: ['my portfolio', 'לתיק שלי']};
+  const name = r.page === 'deepdive' ? (en ? escH(r.ticker) : `ל-<bdi dir="ltr">${escH(r.ticker)}</bdi>`) : (names[r.page] || names.home)[en ? 0 : 1];
+  el.innerHTML = `<button type="button" class="dd-action-btn" dir="${en ? 'ltr' : 'rtl'}" onclick="history.back()">${en ? '← Back to ' : '→ חזרה '}${name}</button>`;
+}
+// ... and Back returns to the same place in the list, not to the top of the screen
+const _pageScroll = {};
+function _keepScroll(page){
+  const root = document.getElementById('page-' + page);
+  if(!root) return;
+  _pageScroll[page] = {y: window.scrollY, focus: document.activeElement,
+    inner: Array.from(root.querySelectorAll('*')).filter(e => e.scrollTop || e.scrollLeft).map(e => [e, e.scrollTop, e.scrollLeft])};
+}
+function _returnToScroll(page){
+  const k = _pageScroll[page];
+  if(!k) return;
+  const put = () => {
+    if(currentPage !== page) return;
+    k.inner.forEach(([e, top, left]) => { e.scrollTop = top; e.scrollLeft = left; });
+    window.scrollTo(0, k.y);
+  };
+  put(); requestAnimationFrame(put); setTimeout(put, 60);        // the browser puts back a position of its own after this event
+  if(k.focus && k.focus !== document.body && k.focus.isConnected) k.focus.focus({preventScroll: true});
+}
+
 function setPage(page){
   if(currentPage === page) return;
+  const back = _navMode === 'none' && currentPage === 'deepdive';
+  if(page === 'deepdive') _keepScroll(currentPage);
   currentPage = page;
   _scheduleSync();
   document.getElementById('page-nav-home').classList.toggle('active', page==='home');
@@ -3594,6 +3722,7 @@ function setPage(page){
   if(page === 'portfolio') ensurePortfolioLoaded();       // v24
   if(page === 'pulse') ensurePulseViewLoaded();
   if(page === 'backtest') ensureBtViewLoaded();
+  if(back) _returnToScroll(page);
   if(page === 'deepdive' && _ddChartPending){ requestAnimationFrame(() => { if(typeof TradingView !== 'undefined') _ddMountChart(); else loadTV(_ddMountChart); }); }
 }
 
@@ -3997,7 +4126,7 @@ function renderHeatmap(stocks){
       const tickerSize = Math.max(9, Math.min(16, Math.sqrt(areaPx) / 6));
       const showPct = d.w > 40 && d.h > 28;
       const pctSize = Math.max(8, tickerSize - 3);
-      html += `<div class="heatmap-tile" style="left:${sr.x + d.x}px;top:${innerY + d.y}px;width:${d.w}px;height:${d.h}px;background:${heatmapColor(d.pct)}" onclick="showTickerDrawer('${tkClean(d.ticker)}')" title="${d.ticker} ${d.pct>=0?'+':''}${d.pct.toFixed(1)}%">
+      html += `<div class="heatmap-tile" style="left:${sr.x + d.x}px;top:${innerY + d.y}px;width:${d.w}px;height:${d.h}px;background:${heatmapColor(d.pct)}" onclick="openTickerAnalysis('${tkClean(d.ticker)}')" title="${d.ticker} ${d.pct>=0?'+':''}${d.pct.toFixed(1)}%">
         <div class="ticker" style="font-size:${tickerSize}px;">${d.ticker}</div>
         ${showPct ? `<div class="pct" style="font-size:${pctSize}px;">${d.pct>=0?'+':''}${d.pct.toFixed(1)}%</div>` : ''}
       </div>`;
@@ -4347,7 +4476,7 @@ function renderWatchlistSetups(results){
     const stageLabel = stageMap ? (t?stageMap.en:stageMap.he) : r.stage;
     const stageColor = stageMap ? stageMap.color : 'var(--text-dim)';
     return `
-      <div class="digest-item" style="cursor:pointer;" onclick="closeDailyDigest(); showTickerDrawer('${tkClean(r.ticker)}')">
+      <div class="digest-item" style="cursor:pointer;" onclick="closeDailyDigest(); openTickerAnalysis('${tkClean(r.ticker)}')">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
           <span style="font-weight:700;">${r.ticker}</span>
           <span style="font-size:11px;color:${stageColor};border:1px solid ${stageColor};border-radius:6px;padding:2px 8px;">${stageLabel}</span>
@@ -6063,7 +6192,7 @@ function renderMoversOrSectorList(){
       const perClass = r.period_change_pct>=0 ? 'pct-up':'pct-down';
       const perSign = r.period_change_pct>=0 ? '+':'';
       return `
-        <div class="mover-row ${sectorSelected.has(r.ticker)?'sector-picked':''}" onclick="showTickerDrawer('${tkClean(r.ticker)}')">
+        <div class="mover-row ${sectorSelected.has(r.ticker)?'sector-picked':''}" onclick="openTickerAnalysis('${tkClean(r.ticker)}')">
           <div class="mover-ticker">${r.ticker}</div>
           <div class="mover-trigger">${escH(r.name||'')}${sectorPeriod === '1D' ? '' : ` · ${escH(sectorPeriodLabel(sectorPeriod))}: <span class="${perClass}" dir="ltr">${perSign}${r.period_change_pct.toFixed(1)}%</span>`}</div>
           <div class="mover-pct ${dayClass}">${daySign}${r.change_pct.toFixed(1)}%</div>
@@ -6368,7 +6497,7 @@ function localWatchAdd(ticker){
 function localWatchRemove(ticker){ return _saveLocalWatchlist(localWatchlist().filter(x => x !== ticker)); }
 function watchBtnLabel(ticker){
   const on = watchlistTickers.has(ticker), en = lang==='en';
-  return on ? (en ? '★ Watching' : '★ במעקב') : (en ? '☆ Watch' : '☆ מעקב');
+  return on ? (en ? '★ Unwatch' : '★ הסר מעקב') : (en ? '☆ Watch' : '☆ מעקב');
 }
 function syncWatchButtons(ticker){
   const on = watchlistTickers.has(ticker);
@@ -6376,10 +6505,12 @@ function syncWatchButtons(ticker){
   if(star) star.classList.toggle('active', on);
   document.querySelectorAll(`[data-watch="${ticker}"]`).forEach(b => { b.textContent = watchBtnLabel(ticker); });
 }
+function syncAllWatchButtons(){ document.querySelectorAll('[data-watch]').forEach(b => { b.textContent = watchBtnLabel(b.dataset.watch); }); }     // v109: the list arrived after the page
 async function _loadLocalWatchlist(){
   const tks = localWatchlist();
   const old = Object.fromEntries(latestWatchlistData.map(r => [r.ticker, r]));
   watchlistTickers = new Set(tks);
+  syncAllWatchButtons();
   latestWatchlistData = tks.map(x => old[x] || {ticker: x, price: null, change_pct: null, pending: true});
   if(!tks.length) return true;
   try {
@@ -6420,6 +6551,7 @@ async function refreshWatchlistData(){
     const data = await res.json();
     latestWatchlistData = Array.isArray(data) ? data : [];
     watchlistTickers = new Set(latestWatchlistData.map(r=>r.ticker));
+    syncAllWatchButtons();
     return true;
   } catch(e) {
     console.error('[watchlist] load failed', e);
@@ -6448,7 +6580,7 @@ function renderWatchlistPanel(){
     ? 'This list is saved in this browser only. <button type="button" class="since-link" onclick="pfOpenSignIn(event)">Sign in</button> to get alerts on these stocks and see the list on every device.'
     : 'הרשימה שמורה בדפדפן הזה בלבד. <button type="button" class="since-link" onclick="pfOpenSignIn(event)">התחברות</button> מוסיפה התראות על המניות האלה ורשימה אחת בכל המכשירים.'}</div>`;
   if(!latestWatchlistData.length){
-    el.innerHTML = `<div class="movers-empty">${en?'No stocks yet. Tap + above, or the star next to a stock\'s name.':'עדיין אין מניות ברשימה. לחצו על + למעלה, או על הכוכב ליד שם של מניה.'}</div>${authToken ? '' : `<div class="wl-local-note">${en ? 'No sign-in needed: the list is saved in this browser.' : 'לא צריך להתחבר: הרשימה נשמרת בדפדפן הזה.'}</div>`}`;
+    el.innerHTML = `<div class="movers-empty">${en?'No stocks yet. Tap + above, or Watch on a stock\'s page.':'עדיין אין מניות ברשימה. לחצו על + למעלה, או על ״מעקב״ בעמוד של מניה.'}</div>${authToken ? '' : `<div class="wl-local-note">${en ? 'No sign-in needed: the list is saved in this browser.' : 'לא צריך להתחבר: הרשימה נשמרת בדפדפן הזה.'}</div>`}`;
     return;
   }
   el.innerHTML = latestWatchlistData.map(r=>{
@@ -6462,7 +6594,7 @@ function renderWatchlistPanel(){
     const scanText = sc && sc.patternType ? ` · <span class="new-tag">${en ? 'on the scanner' : 'בסריקה'}: ${escH(patternLabel(sc.patternType))}</span>` : '';
     const priceText = r.price!=null ? '$'+r.price : r.pending ? (en?'loading…':'טוען…') : (en?'price unavailable':'מחיר לא זמין');
     return `
-      <div class="mover-row" onclick="showTickerDrawer('${tkClean(r.ticker)}')">
+      <div class="mover-row" onclick="openTickerAnalysis('${tkClean(r.ticker)}')">
         <div class="mover-ticker">${r.ticker}</div>
         <div class="mover-trigger">${name?name+' · ':''}${priceText}${atrText}${scanText}</div>
         <div class="mover-pct ${cls}">${has ? sign+r.change_pct.toFixed(2)+'%' : '—'}</div>
@@ -6510,58 +6642,19 @@ async function toggleWatchlist(ticker){
   }
 }
 
-// ---- Drawers ----
-function openDrawer(i){
+// ---- Opening a stock ----
+// v109 (owner 27.12.2026, approved after a drawing): a click on a stock opens its analysis page straight away, from every list.
+// The side window that used to open first is gone; what only it had is on the page now: the scan box (renderDdScanBox),
+// the comparison and the position calculator. The side window itself stays for news items.
+var _ddVia = null;               // how the stock now being opened was reached: 'scan' | 'search' | null
+function openScanStock(i){
   const s = stocks[i];
-  if(s) tkRemember(s.ticker);      // v80f: a stock opened from the scans is a stock seen too
-  const drawer = document.getElementById("drawer");
-  const triggerText = lang==='en' ? (s.trigger_en||s.trigger||'') : (s.trigger||s.trigger_he||'');
-  drawer.innerHTML = `
-    <div class="drawer-head">
-      <h2>${s.ticker} <span class="watchlist-star ${watchlistTickers.has(s.ticker)?'active':''}" id="watchlist-star-${s.ticker}" onclick="toggleWatchlist('${tkClean(s.ticker)}')" title="${lang==='en'?'Add/remove from watchlist':'הוסף/הסר מרשימת המעקב'}">★</span>${idxSlot(s.ticker)}</h2>
-      <button class="close-btn" onclick="closeDrawer()">✕</button>
-    </div>
-    <div id="tv-chart" class="tv-chart-box"></div>
-    ${renderTrendBlock(s)}
-    <div class="ai-box">
-      <div class="label">${lang==='en'?'Match Reason':'סיבת ההתאמה'}</div>
-      <div style="font-weight:600;margin-bottom:6px;">${triggerText}</div>
-      ${escH(s.summary||s.ai_summary_he||'') || (lang==='en'?'A technical breakout was detected on above-average volume.':'זוהתה פריצה טכנית עם נפח גבוה מהממוצע.')}
-      ${renderPatternStatsBlurb(s.patternType)}
-      <div id="signal-context"></div>
-    </div>
-    <div id="fundamentals-section"></div>
-    <div class="gauge-wrap">
-      <div class="gauge-num" style="color:${s.score>=60?'var(--green)':'var(--amber)'}">${s.score}</div>
-      <div class="gauge-label">${lang==='en'?'Technical Strength Score (0–100)':'ציון עוצמה טכנית (0–100)'}</div>
-    </div>
-    <div class="stat-grid">
-      <div class="stat"><div class="k">${lang==='en'?'Entry Price':'מחיר כניסה'}</div><div class="v">$${s.entry||'—'}</div></div>
-      <div class="stat"><div class="k">${lang==='en'?'Support Level':'רמת תמיכה'}</div><div class="v">$${s.support||'—'}</div></div>
-      <div class="stat"><div class="k">${lang==='en'?'Target 1':'יעד 1'}</div><div class="v">$${s.resistance?.[0]||'—'}</div></div>
-      <div class="stat"><div class="k">${lang==='en'?'Target 2':'יעד 2'}</div><div class="v">$${s.resistance?.[1]||'—'}</div></div>
-    </div>
-    <div class="news-section">
-      <div class="ai-box" style="margin-bottom:0;">
-        <div class="label">${lang==='en'?'Recent News':'חדשות אחרונות'}</div>
-        <div id="stock-news-list">${lang==='en'?'Loading news...':'טוען חדשות...'}</div>
-      </div>
-    </div>
-    <button class="compare-btn" onclick="openCompare('${tkClean(s.ticker)}')">⇄ ${lang==='en'?'Compare with another stock':'השווה מול מניה אחרת'}</button>
-    <button class="compare-btn" onclick='openRiskCalc(${JSON.stringify({entry:s.entry, stop:s.support, target:(Array.isArray(s.resistance)&&s.resistance.length?s.resistance[0]:null)})})'>${lang==='en'?'Position Size Calculator':'מחשבון גודל פוזיציה'}</button>
-    <button class="compare-btn" onclick="closeDrawer(); setPage('deepdive'); document.getElementById('dd-ticker-input').value='${tkClean(s.ticker)}'; loadDeepDive();">${lang==='en'?'Full Stock Analysis':'ניתוח מלא למניה'}</button>
-    <button class="compare-btn" onclick='closeDrawer(); openTradeForm(${JSON.stringify({ticker:s.ticker, entry_price:s.entry||null, stop:s.support||null, target:(Array.isArray(s.resistance)&&s.resistance.length?s.resistance[0]:null), setup:s.patternType?patternLabel(s.patternType):null}).replace(/'/g,"&#39;")})'>${lang==='en'?'Log a trade':'רישום עסקה'}</button>
-    <div id="compare-section"></div>
-  `;
-  document.getElementById("overlay").classList.add("open");
-  fillIndexBadges();         // v59
-  loadSignalContext(s);      // v25
-  renderTradingViewChart(s.ticker);
-  loadStockNews(s.ticker);
-  loadFundamentals(s.ticker);
+  if(!s) return;
   track('view_stock', s.ticker);
+  openTickerAnalysis(s.ticker, 'scan');
 }
 
+// ---- News item window ----
 function openMacroDrawer(i, fromSearch){
   openMacroDrawerItem(fromSearch ? newsSearchResults[i] : macro[i]);
 }
@@ -6761,49 +6854,8 @@ async function ddTranslateAbout(quote){
   document.querySelectorAll('#deepdive-content [data-dd-about]').forEach(el => { el.textContent = he; });
 }
 
-function closeDrawer(){ const o = document.getElementById("overlay"); o.classList.remove("open"); o.style.zIndex = ''; articlePreviewToken++; _drawerChartToken++; destroyFundCharts('fundamentals-section'); }
+function closeDrawer(){ const o = document.getElementById("overlay"); o.classList.remove("open"); o.style.zIndex = ''; articlePreviewToken++; }
 document.getElementById("overlay").addEventListener("click", e=>{ if(e.target.id==="overlay") closeDrawer(); });
-
-// ---- TradingView chart in drawer ----
-// v35d (owner's screenshot, 5.11: toolbar and bottom cut off; 3 quick opens left an empty box). The chart was built while the
-// window was still sliding in from off screen, where the browser may hold a foreign frame back, so it could measure itself wrong
-// and stay that way, the same family as the stock page's chart (HISTORY §27.3כג). Now it is built after the slide, only for the
-// window still open, and its frame changes size by 1px twice, which makes the chart inside measure itself again.
-const DRAWER_SLIDE_MS = 320;
-let _drawerChartToken = 0;
-function renderTradingViewChart(ticker, isRetry){
-  const token = ++_drawerChartToken;
-  const container = document.getElementById("tv-chart");
-  if(!container) return;
-  if(typeof TradingView==="undefined"){ loadTV(() => { if(token === _drawerChartToken) renderTradingViewChart(ticker); }); return; }
-  container.innerHTML="";
-  const current = () => token === _drawerChartToken && container.isConnected && document.getElementById("overlay").classList.contains("open");
-  setTimeout(() => {
-    if(!current()) return;
-    new TradingView.widget({
-      autosize:true, symbol:tvSymbol(ticker), interval:"D",
-      timezone:"Asia/Jerusalem", theme:tvTheme(), style:"1", locale: lang==='en' ? 'en' : 'he_IL',
-      toolbar_bg:tvToolbarBg(), hide_top_toolbar:false, hide_legend:false,
-      hide_side_toolbar:false,          // v63: drawing tools (not saved after a reload)
-      save_image:false, container_id:"tv-chart",
-      studies: ["MASimple@tv-basicstudies"],
-      studies_overrides: {
-        "Moving Average.length": 150,
-        "Moving Average.plot.color": "#2962ff",
-        "Moving Average.plot.linewidth": 1,
-      },
-    });
-    [1500, 4000].forEach(ms => setTimeout(() => {
-      const f = current() && container.querySelector("iframe");
-      if(!f) return;
-      f.style.width = "calc(100% - 1px)";
-      setTimeout(() => { f.style.width = "100%"; }, 80);
-    }, ms));
-    setTimeout(() => {                // never appeared: one more try
-      if(current() && !isRetry && !container.querySelector("iframe")) renderTradingViewChart(ticker, true);
-    }, 8000);
-  }, DRAWER_SLIDE_MS);
-}
 
 // v28: "Yahoo Finance · 3 hours ago" under each stock headline. `published` comes as an ISO date (yfinance),
 // an RSS date ("Tue, 03 Nov 2026 02:12:41 +0000") or seconds since 1970 (older yfinance).
@@ -6828,24 +6880,6 @@ function macroMeta(m){
 }
 function newsMeta(n){
   return [n.publisher, newsAgo(n.published)].filter(Boolean).map(escH).join(' · ');
-}
-
-// ---- Stock news in drawer ----
-async function loadStockNews(ticker){
-  const el = document.getElementById("stock-news-list");
-  if(!el) return;
-  try {
-    const res = await fetch(`${API_BASE}/api/stock-news/${ticker}?lang=${lang}&limit=${STOCK_NEWS_LIMIT}`);
-    if(!res.ok) throw new Error();
-    const items = await res.json();
-    if(!items.length){ el.innerHTML=`<div class="macro-time">${lang==='en'?'No recent articles found':'לא נמצאו כתבות עדכניות'}</div>`; return; }
-    el.innerHTML = items.map(n=>`
-      <div class="news-item">
-        <a href="${escH(newsHref(n.link, n.title_en || n.title, n.publisher, n.site))}" target="_blank" rel="noopener noreferrer">${escH(n.title)}</a>
-        <div class="macro-time">${newsMeta(n)}</div>
-      </div>
-    `).join("");
-  } catch { el.innerHTML=`<div class="macro-time">${lang==='en'?'Could not load news right now':'לא ניתן לטעון חדשות כרגע'}</div>`; }
 }
 
 // ---- Fundamentals (quarterly financials, EPS surprises, P/E band) ----
@@ -8110,67 +8144,15 @@ function renderFundamentals(data, containerId){
 }
 
 // ---- Free search ----
-async function showTickerDrawer(ticker){
-  if(!TICKER_OK.test(String(ticker))){    // v34: it is written into the drawer's HTML below, so symbols only
-    alert(lang==='en' ? 'Please enter a stock symbol, for example AAPL.' : 'יש להקליד סימול של מניה, למשל AAPL.');
-    return;
-  }
-  tkRemember(ticker);              // v80f
-  const drawer = document.getElementById("drawer");
-  drawer.innerHTML = `
-    <div class="drawer-head"><h2>${ticker} <span class="watchlist-star ${watchlistTickers.has(ticker)?'active':''}" id="watchlist-star-${ticker}" onclick="toggleWatchlist('${ticker}')" title="${lang==='en'?'Add/remove from watchlist':'הוסף/הסר מרשימת המעקב'}">★</span>${idxSlot(ticker)}</h2><button class="close-btn" onclick="closeDrawer()">✕</button></div>
-    <div id="tv-chart" class="tv-chart-box"></div>
-    <div class="ai-box" id="loading-box">${lang==='en'?'Loading data...':'טוען נתונים...'}</div>
-  `;
-  document.getElementById("overlay").classList.add("open");
-  fillIndexBadges();         // v59
-  renderTradingViewChart(ticker);
-  try {
-    const res = await fetch(`${API_BASE}/api/lookup/${ticker}`);
-    if(!res.ok){
-      const temp = res.status !== 404;
-      document.getElementById("loading-box").textContent = temp
-        ? (lang==='en'?"Data source hiccup — showing chart only. Try again in a few seconds.":"תקלה זמנית במקור הנתונים — מציג גרף בלבד. נסה שוב בעוד כמה שניות.")
-        : (lang==='en'?"No further info found, showing chart only.":"לא נמצא מידע נוסף, מציג גרף בלבד.");
-      track(temp ? 'error' : 'search_none', (temp ? 'lookup ' + res.status + ' ' : '') + ticker);
-      return;
-    }
-    const d = await res.json();
-    const changeColor = d.change_pct>=0?'var(--green)':'var(--red)';
-    document.getElementById("loading-box").remove();
-    drawer.insertAdjacentHTML('beforeend',`
-      <div class="macro-time" style="margin-bottom:12px;">${escH(d.name)} · ${escH(d.exchange||'')}</div>
-      <div id="fundamentals-section"></div>
-      <div class="gauge-wrap">
-        <div class="gauge-num" style="color:${changeColor}">$${d.price}</div>
-        <div class="gauge-label">${lang==='en'?'Daily Change':'שינוי יומי'}: <span style="color:${changeColor}">${d.change_pct}%</span></div>
-      </div>
-      <div class="stat-grid">
-        <div class="stat"><div class="k">${lang==='en'?'Market Cap':'שווי שוק'}</div><div class="v">${d.market_cap?(d.market_cap/1e9).toFixed(1)+'B$':'—'}</div></div>
-        <div class="stat"><div class="k">${lang==='en'?'Avg Vol 20d':'נפח ממוצע 20י'}</div><div class="v">${d.avg_volume_20d?Math.round(d.avg_volume_20d/1e6)+'M':'—'}</div></div>
-        <div class="stat"><div class="k">${lang==='en'?'52w High':'שיא 52 שבועות'}</div><div class="v">$${d.week52_high??'—'}</div></div>
-        <div class="stat"><div class="k">${lang==='en'?'52w Low':'שפל 52 שבועות'}</div><div class="v">$${d.week52_low??'—'}</div></div>
-        <div class="stat"><div class="k">${lang==='en'?'Sector':'סקטור'}</div><div class="v" style="font-size:11px;">${escH(d.sector||'—')}</div></div>
-        <div class="stat"><div class="k">${lang==='en'?'P/E Ratio':'מכפיל P/E'}</div><div class="v">${d.pe_ratio?d.pe_ratio.toFixed(1):'—'}</div></div>
-      </div>
-      <div class="ai-box">
-        <div class="label">${lang==='en'?'Recent News':'חדשות אחרונות'}</div>
-        <div id="stock-news-list">${lang==='en'?'Loading news...':'טוען חדשות...'}</div>
-      </div>
-      <button class="compare-btn" onclick="openCompare('${ticker}')">⇄ ${lang==='en'?'Compare with another stock':'השווה מול מניה אחרת'}</button>
-      <button class="compare-btn" onclick='openRiskCalc(${JSON.stringify({entry:d.price, stop:d.week52_low, target:d.week52_high})})'>${lang==='en'?'Position Size Calculator':'מחשבון גודל פוזיציה'}</button>
-      <div id="compare-section"></div>
-    `);
-    loadStockNews(ticker);
-    loadFundamentals(ticker);
-    track('search_stock', ticker);
-  } catch { document.getElementById("loading-box").textContent=lang==='en'?"Could not connect to the server right now.":"לא ניתן להתחבר לשרת כרגע."; }
-}
-
 async function handleSearch(){
   const raw = document.getElementById("search-input").value.trim();
   if(!raw) return;
-  showTickerDrawer(canonTicker(raw));
+  const tk = canonTicker(raw);
+  if(!TICKER_OK.test(tk)){
+    alert(lang==='en' ? 'Please enter a stock symbol, for example AAPL.' : 'יש להקליד סימול של מניה, למשל AAPL.');
+    return;
+  }
+  openTickerAnalysis(tk, 'search');
 }
 document.getElementById("search-input").addEventListener("keydown", e=>{ if(e.key==="Enter") handleSearch(); });
 
@@ -8344,8 +8326,9 @@ function removeFromCompare(ticker){
 let comparePriceCache = {}; // "TICKERS_JOINED|period" -> API response, avoids refetching on period toggle re-visits
 let comparePeriod = '6M';
 
+var _cmpShown = null;            // the comparison on the page (renderCompare's arguments), so a redraw of the page keeps it
 async function runCompare(tickerList){
-  compareTickerList = tickerList;
+  compareTickerList = tickerList = tickerList.slice();
   const t = lang==='en';
   const compareEl = document.getElementById('compare-section');
   if(!compareEl) return;
@@ -8361,7 +8344,10 @@ async function runCompare(tickerList){
     const funds = await Promise.all(tickerList.map(tk => safeFetch(`${API_BASE}/api/fundamentals/${tk}`)));
     const histories = await Promise.all(tickerList.map(tk => safeFetch(`${API_BASE}/api/signal-history/${tk}?limit=1`)));
     const streets = await Promise.all(tickerList.map(tk => safeFetch(`${API_BASE}/api/street/${tk}`)));     // v24
-    renderCompare(compareEl, tickerList, looks, funds, histories, streets);
+    const box = document.getElementById('compare-section');      // the page may have been drawn again meanwhile
+    if(!box || compareTickerList !== tickerList) return;         // closed, changed, or another stock was opened
+    _cmpShown = [tickerList, looks, funds, histories, streets];
+    renderCompare(box, ..._cmpShown);
     track('compare_stock', tickerList.join('_vs_'));
   } catch(e) {
     console.error('[compare] failed', e);
@@ -8437,7 +8423,7 @@ function renderCompare(el, tickerList, looks, funds, histories, streets){
   const headCells = tickerList.map(tk => `
     <div class="cmp-ticker">
       ${n>2 ? `<span class="cmp-remove" onclick="removeFromCompare('${tk}')" title="${t?'Remove':'הסר'}">✕</span>` : ''}
-      ${tk}<span class="cmp-open-full" onclick="showTickerDrawer('${tk}')">${t?'open full ↗':'פתח מלא ↗'}</span>
+      ${tk}${tk === _ddAddrTicker ? '' : `<span class="cmp-open-full" onclick="openTickerAnalysis('${tk}')">${t?'open full ↗':'פתח מלא ↗'}</span>`}
     </div>
   `).join('');
 
@@ -8450,7 +8436,7 @@ function renderCompare(el, tickerList, looks, funds, histories, streets){
     ${rows.join('')}
     ${notes}
     ${n<3 ? `<button class="cmp-add-btn" onclick="openAddToCompare()">+ ${t?'Add a third stock':'הוסף מניה שלישית'}</button>` : ''}
-    <button class="close-compare-btn" onclick="document.getElementById('compare-section').innerHTML=''; compareTickerList=[];">${t?'Close comparison':'סגור השוואה'}</button>
+    <button class="close-compare-btn" onclick="document.getElementById('compare-section').innerHTML=''; compareTickerList=[]; _cmpShown=null;">${t?'Close comparison':'סגור השוואה'}</button>
   `;
 
   loadComparePriceChart(tickerList);
@@ -8916,8 +8902,8 @@ var visitLog = (function(){
   window.addEventListener('unhandledrejection', e => fail(String((e.reason && e.reason.message) || e.reason || 'promise').slice(0, 60)));
   // every button, link and choice, without a line of code for each of them: the name of the function it calls (visits.py says it
   // in Hebrew). Never what a person typed, and no details of trades and alerts. SKIP = has a step of its own above, or is a screen.
-  const SKIP = new Set(('openDrawer openMacroDrawer openMacroDrawerItem setDdTab openDailyDigest setPage setPulseView setBtView toggleWatchlist ' +
-    'promptAddToWatchlist showTickerDrawer handleSearch handleSearchMobile selectCompareTicker saveTrade addPriceAlert addLineAlert ' +
+  const SKIP = new Set(('openScanStock openMacroDrawer openMacroDrawerItem setDdTab openDailyDigest setPage setPulseView setBtView toggleWatchlist ' +
+    'promptAddToWatchlist handleSearch handleSearchMobile selectCompareTicker saveTrade addPriceAlert addLineAlert ' +
     'shareStock startTour tourGo toggleLang setConsent openConsent openTickerAnalysis openEarnAnalysis loadDeepDive tfCalc').split(' '));
   const NO_DETAIL = /trade|alert/i, PLUMBING = /^(if|stopPropagation|preventDefault|getElementById|Number|String|open|reg|skip|escH|stringify|renderLineAlert)$|^close/;
   function called(code){
@@ -9955,7 +9941,7 @@ let focusData = null;
 let focusOpen = false;
 function openFocusTicker(tk){
   const i = stocks.findIndex(s => s.ticker === tk);
-  if(i >= 0) openDrawer(i); else showTickerDrawer(tk);
+  if(i >= 0) openScanStock(i); else openTickerAnalysis(tk);
 }
 function _focusPct(v){
   if(v == null || !isFinite(v)) return '—';
@@ -11073,7 +11059,7 @@ async function loadSignalContext(s){
     if(r.ok) d = await r.json();
   } catch(e){}
   const box = document.getElementById('signal-context');
-  if(!box || !d || box.closest('#drawer') === null) return;
+  if(!box || box !== el || !d) return;             // another stock, or the box was drawn again
   const en = lang==='en';
   const cell = (label, x, isTicker) => {
     if(!x || !x.n) return `<div class="hx-stat"><div class="k">${label}</div><div class="v" style="font-size:13px">—</div><div class="s">${en ? 'no past cases' : 'אין מקרים קודמים'}</div></div>`;
@@ -11143,10 +11129,12 @@ function renderInsiderHome(){
   }).join('') + `<div class="hx-note">${en ? 'Source: Form 4 filings to the SEC. Facts only, not a recommendation.' : 'מקור: דיווחי Form 4 ל-SEC. מידע עובדתי, לא המלצה.'}</div>`;
 }
 
-function openTickerAnalysis(tk){
+function openTickerAnalysis(tk, via){
   const inp = document.getElementById('dd-ticker-input');
   if(!inp) return;
   inp.value = tk;
+  _ddVia = via || null;
+  if(currentPage === 'deepdive') window.scrollTo(0, 0);     // from one stock to another: the new one starts at its top
   setPage('deepdive');
   loadDeepDive();
 }
@@ -11511,6 +11499,7 @@ function applyLang(){
   document.getElementById('pf-view-btn-journal').textContent = lang==='en' ? 'Trade journal' : 'יומן עסקאות';
   renderPortfolio();
   document.getElementById('dd-ticker-input').placeholder = t.dd_placeholder;
+  renderDdBack(); renderDdScanBox();           // v109: the scan list may have arrived or changed
   document.getElementById('mode-btn-indices').textContent = t.mode_indices;
   document.getElementById('mode-btn-sectors').textContent = t.mode_sectors;
   // v79d: these two exist only while the chart shows the indices; in the sectors view the rest of applyLang stopped here
