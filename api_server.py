@@ -2325,7 +2325,7 @@ def get_data_health():
             "public_db_today_mb": round(_public_db_mb_today(), 2), "public_db_budget_mb": PUBLIC_DB_BUDGET_MB,
             "personal_db_today_mb": round(_personal_db_mb_today(), 2), "personal_db_budget_mb": PERSONAL_DB_BUDGET_MB,
             # v62: what this server saw today (memory, no database) — not part of `status`, which is the morning report's
-            "live": {"stock_news": stock_news_health(),
+            "live": {"stock_news": {**stock_news_health(), "translate": translate_health()},
                       "visits": visits.LOG.state(),
                       "speed": speed_health(),           # v87: slow requests today
                       "breaking": breaking_health()},    # v90: market-moving news — the loop, its feeds, what was sent
@@ -2344,69 +2344,92 @@ _headline_translation_cache: dict = {}
 _HEADLINE_CACHE_MAX = 500  # small personal-use cache; simple cap so it never grows unbounded
 
 
+# v108 (24.12.2026, SNOW: headlines found in 1.3 s, translated in 20.2 s): a service that did not answer was asked again for
+# every headline, 5 s each time. Now it is left alone for a while after TRANSLATE_FAILS_TO_PAUSE failures in a row.
+TRANSLATE_PAUSE_SEC = 10 * 60
+TRANSLATE_FAILS_TO_PAUSE = 2
+_translate_state: dict = {}     # {service: {"ok", "failed", "row" (failures in a row), "until", "last_error"}}, since the server started
+_translate_lock = threading.Lock()
+
+
+def _translate_gtx(src: str) -> Optional[str]:
+    resp = requests.get("https://translate.googleapis.com/translate_a/single",
+                        params={"client": "gtx", "sl": "en", "tl": "he", "dt": "t", "q": src},
+                        headers={"User-Agent": "Mozilla/5.0"}, timeout=3)
+    resp.raise_for_status()
+    return "".join(part[0] for part in resp.json()[0] if part[0]) or None
+
+
+def _translate_dict(src: str) -> Optional[str]:
+    """v19c: a second Google endpoint (the one the Chrome extension uses) — the article previews stayed in English because
+    the gtx endpoint AND MyMemory failed from Render's address."""
+    resp = requests.get("https://clients5.google.com/translate_a/t",
+                        params={"client": "dict-chrome-ex", "sl": "en", "tl": "he", "q": src},
+                        headers={"User-Agent": "Mozilla/5.0"}, timeout=3)
+    resp.raise_for_status()
+    data = resp.json()
+    first = data[0] if isinstance(data, list) and data else None
+    if isinstance(first, list):          # some answers are [["text", "lang"]]
+        first = first[0] if first else None
+    return first if isinstance(first, str) and first.strip() else None
+
+
+def _translate_mymemory(src: str) -> Optional[str]:
+    resp = requests.get("https://api.mymemory.translated.net/get", params={"q": src, "langpair": "en|he"},
+                        headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("responseStatus") not in (200, "200"):
+        raise ValueError(f"status {data.get('responseStatus')}")       # e.g. the daily quota is used up
+    return (data.get("responseData") or {}).get("translatedText") or None
+
+
+_TRANSLATORS = (("google gtx", _translate_gtx), ("google dict", _translate_dict), ("mymemory", _translate_mymemory))
+
+
+def _translate_note(name: str, error: Optional[str]) -> None:
+    with _translate_lock:
+        s = _translate_state.setdefault(name, {"ok": 0, "failed": 0, "row": 0, "until": 0.0, "last_error": None})
+        if error is None:
+            s.update(ok=s["ok"] + 1, row=0, until=0.0)
+        else:
+            s.update(failed=s["failed"] + 1, row=s["row"] + 1, last_error=error[:120])
+            if s["row"] >= TRANSLATE_FAILS_TO_PAUSE:
+                s["until"] = time.time() + TRANSLATE_PAUSE_SEC
+
+
+def translate_health() -> dict:
+    """`live.stock_news.translate` in /api/data-health: which translation service answers from this server."""
+    now = time.time()
+    with _translate_lock:
+        return {name: {"ok": s["ok"], "failed": s["failed"], "paused": s["until"] > now, "last_error": s["last_error"]}
+                for name, s in _translate_state.items()}
+
+
 def _translate_headline_free(text: str) -> str:
-    """Free (no OpenAI cost — matches the user's explicit preference)
-    on-demand translation for live per-stock news headlines, which
-    unlike the batch macro news pipeline aren't pre-translated at scan
-    time. Tries the same two free providers pipeline_b_news_aggregator.py
-    uses; on any failure, just returns the original English rather than
-    blocking the response — a live API request isn't the place for a
-    multi-second retry/backoff loop the way the batch pipeline can afford."""
+    """Free on-demand translation (no OpenAI cost, the owner's preference) for texts that are not translated ahead, like the
+    headlines of one stock. The services are tried in order; when none answers the English is returned, not cached."""
     if text in _headline_translation_cache:
         return _headline_translation_cache[text]
-
     translated = None
     src = prep_en(text)   # v18: idioms rewritten first, known bad renderings fixed after (translation_fixes.py)
-    try:
-        resp = requests.get(
-            "https://translate.googleapis.com/translate_a/single",
-            params={"client": "gtx", "sl": "en", "tl": "he", "dt": "t", "q": src},
-            headers={"User-Agent": "Mozilla/5.0"},
-            timeout=5,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        translated = "".join(part[0] for part in data[0] if part[0]) or None
-    except Exception as e:
-        print(f"[warn] stock-news translation (Google gtx) failed: {type(e).__name__}: {e}")
-
-    if not translated:
-        # v19c: a second Google endpoint (the one the Chrome extension uses) — the article previews stayed in English
-        # because the gtx endpoint AND MyMemory failed from Render's address, while both Google endpoints answered fine
-        # from a browser (checked 27.10.2026).
+    until = lambda name: (_translate_state.get(name) or {}).get("until", 0.0)      # noqa: E731
+    if all(until(name) > time.time() for name, _ask in _TRANSLATORS):      # all paused: one try, the one that is back first
+        services = [min(_TRANSLATORS, key=lambda s: until(s[0]))]
+    else:
+        services = _TRANSLATORS
+    for name, ask in services:
+        if len(services) > 1 and until(name) > time.time():     # read again here: another headline may have paused it just now
+            continue
         try:
-            resp = requests.get(
-                "https://clients5.google.com/translate_a/t",
-                params={"client": "dict-chrome-ex", "sl": "en", "tl": "he", "q": src},
-                headers={"User-Agent": "Mozilla/5.0"},
-                timeout=5,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            first = data[0] if isinstance(data, list) and data else None
-            if isinstance(first, list):          # some answers are [["text", "lang"]]
-                first = first[0] if first else None
-            if isinstance(first, str) and first.strip():
-                translated = first
-        except Exception as e:
-            print(f"[warn] stock-news translation (Google dict) failed: {type(e).__name__}: {e}")
-
-    if not translated:
-        try:
-            resp = requests.get(
-                "https://api.mymemory.translated.net/get",
-                params={"q": src, "langpair": "en|he"},
-                headers={"User-Agent": "Mozilla/5.0"},
-                timeout=5,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            candidate = (data.get("responseData") or {}).get("translatedText")
-            if candidate and data.get("responseStatus") in (200, "200"):
-                translated = candidate
-        except Exception as e:
-            print(f"[warn] stock-news translation (MyMemory) failed: {type(e).__name__}: {e}")
-
+            translated = ask(src)
+            _translate_note(name, None if translated else "empty answer")
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] headline translation ({name}) failed: {type(e).__name__}: {e}")
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            _translate_note(name, f"HTTP {code}" if code else type(e).__name__)     # not the message: it holds the whole address
+        if translated:
+            break
     if not translated:
         return text   # fall back to English rather than showing nothing — and NOT cached, so the next request retries
     result = fix_he(translated)
@@ -2414,7 +2437,6 @@ def _translate_headline_free(text: str) -> str:
         _headline_translation_cache.clear()  # simple reset instead of LRU bookkeeping for this scale
     _headline_translation_cache[text] = result
     return result
-
 
 @app.get("/api/stock-news/{ticker}")
 def stock_news(ticker: str, limit: int = 6, lang: str = Query(default="en", pattern="^(en|he)$")):
@@ -2445,7 +2467,7 @@ def stock_news(ticker: str, limit: int = 6, lang: str = Query(default="en", patt
             for it, shown in zip(raw, titles)]
 
 
-STOCK_NEWS_TRANSLATE_PARALLEL = 6
+STOCK_NEWS_TRANSLATE_PARALLEL = 8      # v108: the page asks for 8 headlines, 6 at a time meant waiting twice
 
 
 # v28 (owner 3.11.2026: "every company I open has no news"): yf.Ticker().news failed from Render for EVERY ticker

@@ -6960,3 +6960,44 @@ def test_v107_a_stock_bought_for_cash_gets_a_message(api, monkeypatch):
         assert r["scan_signal"] is None and r["current_price"] > 0, t
         assert api._fetch_one_watchlist_setup(t) is None, t
     assert "price_pinned" not in _setup_answer(api, monkeypatch, "KO")
+
+
+def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monkeypatch):
+    """SNOW, 24.12.2026: 20 s of translation, each headline waiting for the same silent services."""
+    asked, dead, clock = [], {"googleapis", "clients5"}, [1000.0]
+
+    class Answer:
+        def __init__(self, data): self.data = data
+        def raise_for_status(self): pass
+        def json(self): return self.data
+
+    def get(url, params=None, **k):
+        host = next(h for h in ("googleapis", "clients5", "mymemory") if h in url)
+        asked.append(host)
+        if host in dead:
+            raise api.requests.exceptions.ReadTimeout("no answer from https://secret-looking-address")
+        he = "תרגום של " + params["q"]
+        return Answer({"googleapis": [[[he]]], "clients5": [he], "mymemory": {"responseStatus": 200, "responseData": {"translatedText": he}}}[host])
+    monkeypatch.setattr(api.requests, "get", get)
+    monkeypatch.setattr(api, "_translate_state", {})
+    monkeypatch.setattr(api, "_headline_translation_cache", {})
+    monkeypatch.setattr(api.time, "time", lambda: clock[0])
+    tr = api._translate_headline_free
+    for i in range(6):
+        assert tr(f"Headline {i}") == f"תרגום של Headline {i}"
+    assert asked.count("googleapis") == 2 and asked.count("clients5") == 2 and asked.count("mymemory") == 6
+    state = api.translate_health()
+    assert state["google gtx"] == {"ok": 0, "failed": 2, "paused": True, "last_error": "ReadTimeout"} and not state["mymemory"]["paused"]
+
+    dead.clear()                                          # the pause ends: the first service is used again
+    clock[0] += api.TRANSLATE_PAUSE_SEC + 1
+    asked.clear()
+    assert tr("Back again") == "תרגום של Back again" and asked == ["googleapis"]
+    assert not api.translate_health()["google gtx"]["paused"]
+
+    dead.update({"googleapis", "clients5", "mymemory"})   # nobody answers: English, and then one try per headline, not three
+    assert tr("One") == "One" and tr("Two") == "Two"
+    asked.clear()
+    assert tr("Three") == "Three" and len(asked) == 1
+    dead.clear()
+    assert tr("Three") == "תרגום של Three"                # the English was not kept
