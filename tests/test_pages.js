@@ -476,6 +476,15 @@ async function run() {
   google = { gtx: 429, dict: 200, he: 'Stocks rise' };
   const noHe = await askT('/api/translate?q=Stocks');
   ok(noHe.statusCode === 502 && /429/.test(noHe.body) && noHe.headers['cache-control'] === 'no-store', 'translate: English back is a failure, told and not kept');
+  google = { gtx: 200, dict: 200, he: 'המניות עלו' };
+  const many = await askT('/api/translate?q=Stocks&q=Bonds%20fall');
+  ok(many.statusCode === 200 && JSON.parse(many.body).items.length === 2 && /s-maxage/.test(many.headers['cache-control']), 'translate: several headlines in one request');
+  const oneBad = global.fetch;
+  global.fetch = async (url) => (/Bonds/.test(url) ? { ok: false, status: 500 } : oneBad(url));
+  const partT = await askT('/api/translate?q=Stocks&q=Bonds%20fall');
+  ok(JSON.parse(partT.body).items[1] === null && JSON.parse(partT.body).items[0] && partT.headers['cache-control'] === 'no-store', 'translate: the one that failed is null, and the answer is not kept');
+  global.fetch = oneBad;
+  ok((await askT('/api/translate?q=' + Array(13).fill('Stocks').join('&q='))).statusCode === 400, 'translate: 12 headlines at most');
   let lastT = 0;
   for (let i = 0; i < 420 && lastT !== 429; i += 1) lastT = (await askT('/api/translate?q=Stocks')).statusCode;
   ok(lastT === 429, 'translate: a flood is stopped');

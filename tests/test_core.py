@@ -5713,6 +5713,7 @@ def test_v87_stock_news_translated_side_by_side(api, monkeypatch):
             live["now"] -= 1
         return "HE " + text
     monkeypatch.setattr(api, "_translate_headline_free", fake)
+    monkeypatch.setattr(api, "_translate_batch", lambda texts: {})        # v113b: the one request failed
     out = api.stock_news("ZZZ", limit=7, lang="he")
     assert [o["title"] for o in out] == ["HE " + r["title"] for r in raw]
     assert [o["title_en"] for o in out] == [r["title"] for r in raw]
@@ -7209,7 +7210,7 @@ def test_v107_a_stock_bought_for_cash_gets_a_message(api, monkeypatch):
 
 def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monkeypatch):
     """SNOW, 24.12.2026: 20 s of translation, each headline waiting for the same silent services."""
-    asked, dead, clock = [], {"googleapis", "clients5", "vercel"}, [1000.0]
+    asked, dead, clock = [], {"vercel", "googleapis"}, [1000.0]
 
     class Answer:
         def __init__(self, data): self.data = data
@@ -7231,14 +7232,14 @@ def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monk
     tr = api._translate_headline_free
     for i in range(6):
         assert tr(f"Headline {i}") == f"תרגום של Headline {i}"
-    assert asked.count("googleapis") == 2 and asked.count("clients5") == 2 and asked.count("mymemory") == 6
+    assert asked.count("vercel") == 2 and asked.count("googleapis") == 2 and asked.count("clients5") == 6 and "mymemory" not in asked
     state = api.translate_health()
-    assert state["google gtx"] == {"ok": 0, "failed": 2, "paused": True, "last_error": "ReadTimeout"} and not state["mymemory"]["paused"]
+    assert state["google gtx"] == {"ok": 0, "failed": 2, "paused": True, "last_error": "ReadTimeout"} and not state["google dict"]["paused"]
 
     dead.clear()                                          # the pause ends: the first service is used again
     clock[0] += api.TRANSLATE_PAUSE_SEC + 1
     asked.clear()
-    assert tr("Back again") == "תרגום של Back again" and asked == ["googleapis"]
+    assert tr("Back again") == "תרגום של Back again" and asked == ["vercel"]
     assert not api.translate_health()["google gtx"]["paused"]
 
     # v113: Google refuses the server's address (28.12.2026): our function on Vercel answers, MyMemory is not needed
@@ -7246,7 +7247,7 @@ def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monk
     asked.clear()
     for i in range(4):
         assert tr(f"Through Vercel {i}") == f"תרגום של Through Vercel {i}"
-    assert asked.count("vercel") == 4 and "mymemory" not in asked and api.translate_health()["status"] == "ok"
+    assert asked == ["vercel"] * 4 and api.translate_health()["status"] == "ok"
 
     dead.update({"vercel", "mymemory"})                   # nobody answers: English, and then one try per headline, not four
     assert tr("One") == "One" and tr("Two") == "Two"
@@ -7255,6 +7256,39 @@ def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monk
     assert api.translate_health()["status"] == "warn"
     dead.clear()
     assert tr("Three") == "תרגום של Three"                # the English was not kept
+
+
+def test_v113b_all_the_headlines_of_a_page_in_one_request(api, monkeypatch):
+    raw = [{"title": f"Headline {i}", "link": f"https://x/{i}"} for i in (0, 1, 2, 0)]
+    asked, answers = [], []
+
+    class Answer:
+        def raise_for_status(self): pass
+        def json(self): return answers[0]
+
+    def get(url, params=None, **k):
+        asked.append([v for _k, v in params] if isinstance(params, list) else params["q"])
+        return Answer()
+    monkeypatch.setattr(api.requests, "get", get)
+    monkeypatch.setattr(api, "_translate_state", {})
+    monkeypatch.setattr(api, "_headline_translation_cache", {})
+    monkeypatch.setattr(api, "_stock_news_raw", lambda t: raw)
+    answers[:] = [{"items": ["אפס", "אחת", "שתיים"]}]
+    assert [o["title"] for o in api.stock_news("ZZZ", limit=8, lang="he")] == ["אפס", "אחת", "שתיים", "אפס"]
+    assert asked == [["Headline 0", "Headline 1", "Headline 2"]]
+    api.stock_news("ZZZ", limit=8, lang="he")
+    assert len(asked) == 1                                                # the second visit: from memory
+    # one headline failed: only that one is asked again, and a list of another length is not trusted
+    monkeypatch.setattr(api, "_headline_translation_cache", {})
+    answers[:] = [{"items": ["אפס", None, "שתיים"], "he": "אחת"}]
+    assert [o["title"] for o in api.stock_news("ZZZ", limit=8, lang="he")] == ["אפס", "אחת", "שתיים", "אפס"]
+    assert asked[-1] == "Headline 1"
+    monkeypatch.setattr(api, "_headline_translation_cache", {})
+    answers[:] = [{"items": ["אפס"]}]
+    assert api._translate_batch(["A a", "B b"]) == {}
+    js = ROOT / "api" / "translate.js"
+    if js.exists():                                                       # the browser check has no api/ folder; GitHub Actions does
+        assert f"const MAX_TEXTS = {api.TRANSLATE_BATCH_MAX};" in js.read_text(encoding="utf-8")
 
 
 def test_v109_a_click_on_a_stock_opens_its_analysis():

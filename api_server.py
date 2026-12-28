@@ -2392,8 +2392,33 @@ def _translate_vercel(src: str) -> Optional[str]:
     return resp.json().get("he") or None
 
 
-_TRANSLATORS = (("google gtx", _translate_gtx), ("google dict", _translate_dict), ("vercel", _translate_vercel),
+# v113b: Vercel first. Google asked directly refused this server all day, and every 10 minutes a visitor waited for the retry.
+_TRANSLATORS = (("vercel", _translate_vercel), ("google gtx", _translate_gtx), ("google dict", _translate_dict),
                 ("mymemory", _translate_mymemory))
+TRANSLATE_BATCH_MAX = 12        # = MAX_TEXTS in api/translate.js
+
+
+def _translate_batch(texts: list) -> dict:
+    """v113b (28.12.2026: 8 headlines took 4-14 s, one alone 0.6 s): opening 8 secure connections at once is what this server's
+    0.1 CPU is slow at. All the headlines of a page in one request. {text: Hebrew}; what is missing is asked one by one."""
+    want = [t for t in texts if t not in _headline_translation_cache][:TRANSLATE_BATCH_MAX]
+    if len(want) < 2 or (_translate_state.get("vercel") or {}).get("until", 0.0) > time.time():
+        return {}
+    try:
+        resp = requests.get(f"{push_alerts.SITE}/api/translate", params=[("q", prep_en(t)[:700]) for t in want],
+                            headers={"User-Agent": "swing-desk-server"}, timeout=12)
+        resp.raise_for_status()
+        items = resp.json().get("items") or []
+        got = {t: fix_he(he) for t, he in zip(want, items) if he} if len(items) == len(want) else {}
+        _translate_note("vercel", None if got else "empty answer")
+    except Exception as e:  # noqa: BLE001
+        code = getattr(getattr(e, "response", None), "status_code", None)
+        _translate_note("vercel", f"HTTP {code}" if code else type(e).__name__)
+        return {}
+    if len(_headline_translation_cache) + len(got) >= _HEADLINE_CACHE_MAX:
+        _headline_translation_cache.clear()
+    _headline_translation_cache.update(got)
+    return got
 
 
 def _translate_note(name: str, error: Optional[str]) -> None:
@@ -2468,11 +2493,13 @@ def stock_news(ticker: str, limit: int = 6, lang: str = Query(default="en", patt
         # v87: the headlines were translated one after another — 8 web calls in a row, ~10 s for a stock nobody opened
         # lately (measured on CASY 9.12.2026). Now side by side; a headline already translated comes from memory.
         unique = list(dict.fromkeys(titles))
-        if len(unique) > 1:
-            with ThreadPoolExecutor(max_workers=min(len(unique), STOCK_NEWS_TRANSLATE_PARALLEL)) as ex:
-                got = dict(zip(unique, ex.map(_translate_headline_free, unique)))
+        got = _translate_batch(unique)                     # v113b: all of them in one request
+        rest = [t for t in unique if t not in got]
+        if len(rest) > 1 and any(t not in _headline_translation_cache for t in rest):
+            with ThreadPoolExecutor(max_workers=min(len(rest), STOCK_NEWS_TRANSLATE_PARALLEL)) as ex:
+                got.update(zip(rest, ex.map(_translate_headline_free, rest)))
         else:
-            got = {t: _translate_headline_free(t) for t in unique}
+            got.update({t: _translate_headline_free(t) for t in rest})
         titles = [got[t] for t in titles]
     _news_slowest(ticker, t1 - t0, time.time() - t1)
     return [{**it, "title": shown, "title_en": it["title"]}      # v59: the site searches the English one
