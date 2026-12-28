@@ -6019,6 +6019,105 @@ def test_v101_claims_release_reaches_the_job(monkeypatch):
     assert dh.claims_line(None, None, date(2026, 12, 21))["status"] == "warn"
 
 
+def test_v110_weekend_summary_gets_the_real_coming_week():
+    """27.12.2026, the owner liked that Sunday's summary told the week ahead; it depended on the headlines. On 26.12 the summary
+    told "Fed minutes show inflation still above target", and the minutes were due on 30.12."""
+    import datetime as _dt
+    import json as _json
+    import ai_digest as d
+    import econ_calendar as ec
+    sat, sun = _dt.date(2026, 12, 26), _dt.date(2026, 12, 27)
+    assert d.coming_week(sat) == d.coming_week(sun) and d.coming_week(sun)[0] == _dt.date(2026, 12, 28) and d.coming_week(sun)[-1] == _dt.date(2027, 1, 1)
+    assert d.fed_minutes_in(d.coming_week(sun), ec.FOMC_DECISIONS) == _dt.date(2026, 12, 30)
+    assert d.fed_minutes_in(d.coming_week(_dt.date(2026, 12, 19)), ec.FOMC_DECISIONS) is None
+
+    class Conn:
+        asked = []
+
+        def cursor(self):
+            return self
+
+        def execute(self, sql, args):
+            self.asked.append((sql, args))
+            self.rows = ([("2026-12-31", "08:30", "Initial Jobless Claims", "claims", "false"),
+                          ("2026-12-29", "10:00", "Consumer Confidence (Conference Board)", "consumer_conf", "true")] if "econ_snapshots" in sql
+                         else [("NKE", "Nike, Inc.", _dt.date(2026, 12, 29), "amc")])
+
+        def fetchall(self):
+            return self.rows
+
+        def rollback(self): pass
+        def close(self): pass
+    wa = d.week_ahead(Conn(), sun)
+    assert Conn.asked[0][1][0] == ["list-21-14", "month-2026-12", "month-2027-01"] and Conn.asked[0][1][1:] == ("2026-12-28", "2027-01-01")
+    assert [e["type"] for e in wa["events"]] == ["consumer_conf", "fed_minutes", "claims"] and wa["closed"] == ["2027-01-01"]
+    market = {"day": "2026-12-27", "session_day": "2026-12-24", "same_day": False, "status": "weekend", "move": "closed", "last_move": "normal",
+              "intraday": False, "indices": [], "week_ahead": wa}
+    text = d._market_text(market, sun)
+    assert "Thursday 08:30 Initial Jobless Claims" in text and "Wednesday 14:00 Minutes of the Fed's last meeting" in text
+    assert "do not name a day): Consumer Confidence" in text and "Nike (NKE) Tuesday after the close" in text and "holiday: Friday" in text
+    assert "COMING WEEK" not in d._market_text(dict(market, week_ahead=None), sun)
+
+    class Broken(Conn):
+        def execute(self, sql, args):
+            raise RuntimeError("no table")
+    left = d.week_ahead(Broken(), sun)               # the database fails: what is known without it stays, the summary is still written
+    assert [e["type"] for e in left["events"]] == ["fed_minutes"] and left["reports"] == []
+
+    early = "Fed minutes show inflation still above target."
+    assert d.minutes_told_early(early, market) == early and d.minutes_told_early(early, dict(market, week_ahead=None)) is None
+    assert d.minutes_told_early("The Fed minutes, due on Wednesday, may show how officials see rates.", market) is None
+    items = [dict(id=1, title="Federal Reserve minutes dominate a holiday-shortened week", tag="ריבית", url="https://x.example/1", title_he="", body=""),
+             dict(id=2, title="Intel has worst quarter since at least 1980", tag="שבבים", url="https://x.example/2", title_he="", body="")]
+    answer = lambda overview, fed: _json.dumps({"overview": overview, "topics": [
+        {"title": "Federal Reserve minutes", "summary": fed, "impact": "", "items": [1]},
+        {"title": "Intel has its worst quarter", "summary": "Intel had its worst quarter since at least 1980.", "impact": "", "items": [2]}]})
+    ahead = "The Federal Reserve minutes are due in the coming week."
+    good = d.clean_answer(answer("Intel had its worst quarter since at least 1980. In the coming week the Fed's minutes are due on Wednesday.", ahead), items, market)
+    assert len(good["topics"]) == 2 and "coming week" in good["overview_en"]
+    assert d.clean_answer(answer("Intel had its worst quarter since at least 1980.", ahead), items, market)      # nothing ahead: not rejected
+    told = "Federal Reserve minutes provided insight into inflation."
+    with pytest.raises(ValueError, match="come out only in the coming week"):
+        d.clean_answer(answer("Intel had its worst quarter since at least 1980.", told), items, market)
+    saved = d.clean_answer(answer(f"Intel had its worst quarter since at least 1980. {told}", told), items, market, strict=False)
+    assert [t["title_en"] for t in saved["topics"]] == ["Intel has its worst quarter"] and "insight" not in saved["overview_en"]
+
+
+def test_v110_claims_previous_is_never_the_insured_unemployment():
+    """27.12.2026: the calendar showed "previous 1,671K" beside 181K. The release of 23.12 (the text below is its own) said
+    "unrevised level of", and the search went on to the next paragraph, the insured unemployment."""
+    import econ_refresh as er
+    import econ_calendar as ec
+    import data_health as dh
+    from datetime import date
+    head = ("EMBARGOED UNTIL 8:30 A.M. (Eastern) Wednesday, December 23, 2026 UNEMPLOYMENT INSURANCE WEEKLY CLAIMS In the week ending "
+            "December 19, the advance figure for seasonally adjusted initial claims was 181,000, ")
+    tail = (" The 4 - week moving average was 184,500, a decrease of 2,500 from the previous week's unrevised average of 187,000. The "
+            "advance seasonally adjusted insured unemployment rate was 1.1 percent for the week ending December 12. The advance number for "
+            "seasonally adjusted insured unemployment during the week ending December 12 was 1,652,000, a decrease of 19,000 from the "
+            "previous week's revised level. The previous week's level was revised down by 12,000 from 1,683,000 to 1,671,000.")
+    today, w12, w19 = date(2026, 12, 23), date(2026, 12, 12), date(2026, 12, 19)
+    said = "unchanged from the previous week's unrevised level of 181,000."
+    assert er.claims_from_release(head + said + tail, today) == [(w12, 181000.0), (w19, 181000.0)]
+    assert er.claims_from_release(head + "in words we do not know." + tail, today) == [(w19, 181000.0)]     # none, not a wrong one
+
+    # the wrong week already saved goes away; the real jump of March 2020 stays
+    w5 = date(2026, 12, 5)
+    assert er.without_spikes([(w5, 195000.0), (w12, 1671000.0), (w19, 181000.0)]) == [(w5, 195000.0), (w19, 181000.0)]
+    covid = [(date(2020, 3, 14), 282000.0), (date(2020, 3, 21), 2914000.0), (date(2020, 3, 28), 5946000.0)]
+    assert er.without_spikes(covid) == covid
+
+    # the event already saved with it: corrected from the series, or empty until the series is right; a good one is left alone
+    assert ec.claims_previous("181K", "1,671K", w19, [(w12, 181000.0), (w19, 181000.0)]) == "181K"
+    assert ec.claims_previous("181K", "1,671K", w19, [(w5, 195000.0), (w19, 181000.0)]) is None
+    assert ec.claims_previous("181K", "1,671K", w19, [(w12, 1671000.0), (w19, 181000.0)]) is None
+    assert ec.claims_previous("181K", "195K", w12, []) == "195K"
+
+    spike = dh.claims_spike([["2026-12-19", 181000.0], ["2026-12-12", 1671000.0], ["2026-12-05", 195000.0], None])
+    assert "1,671,000" in spike and dh.claims_line(w19, None, date(2026, 12, 25), spike)["status"] == "warn"
+    assert dh.claims_spike([["2026-12-19", 181000.0], ["2026-12-12", 181000.0]]) is None
+
+
 def test_v102_futures_change_inside_one_contract(api, monkeypatch):
     """21.12.2026, the summary before the open: "S&P 500 futures rose 2.69% and Nasdaq 100 futures rose 3.18%". The December
     contracts expired on Friday 18.12, so Monday's March price was measured against December's. Really +0.49% and +0.30%."""

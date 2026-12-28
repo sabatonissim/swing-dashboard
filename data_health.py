@@ -754,7 +754,17 @@ def check_llm_probe(cur) -> List[dict]:
 CLAIMS_STALE_DAYS = 12     # Thursday's release covers the Saturday 5 days before: 12 days = the last one did not arrive
 
 
-def claims_line(newest_week: Optional[date], status: Optional[dict], today: date) -> dict:
+def claims_spike(weeks: Optional[list]) -> Optional[str]:
+    """v110: two neighbouring stored weeks more than 3 times apart = one is another figure (27.12.2026: 1,671K, the insured
+    unemployment, was saved as the claims of 12.12 and shown as "previous")."""
+    rows = sorted((str(d), float(v)) for d, v in (w for w in weeks or [] if w) if v)
+    for a, b in zip(rows, rows[1:]):
+        if max(a[1], b[1]) > 3 * min(a[1], b[1]):
+            return f"impossible jump: {a[0]} = {a[1]:,.0f}, {b[0]} = {b[1]:,.0f}"
+    return None
+
+
+def claims_line(newest_week: Optional[date], status: Optional[dict], today: date, spike: Optional[str] = None) -> dict:
     """v101: jobless claims. From 17.12.2026 the weekly release did not reach the job (dol.gov refuses GitHub), and the
     calendar showed the database's 21.11 figure (191K) as "previous" for days with nothing to notice it."""
     if newest_week is None:
@@ -766,20 +776,22 @@ def claims_line(newest_week: Optional[date], status: Optional[dict], today: date
                else f"; last try {str(status.get('at', ''))[:16]} failed: {'; '.join(status.get('errors') or [])}")
         if status.get("ok") and status.get("errors"):
             how += f" (before it: {'; '.join(status['errors'])})"
-    text = (f"newest week {newest_week} ({age} days ago)" + how)[:600]
-    return _line("econ.claims", "warn" if age > CLAIMS_STALE_DAYS else "ok", text, age)
+    text = ((f"{spike}; " if spike else "") + f"newest week {newest_week} ({age} days ago)" + how)[:600]
+    return _line("econ.claims", "warn" if spike or age > CLAIMS_STALE_DAYS else "ok", text, age)
 
 
 def check_claims(cur) -> List[dict]:
     cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
     if not cur.fetchone()["ok"]:
         return [claims_line(None, None, date.today())]
-    cur.execute("""SELECT skey, CASE WHEN skey = 'series-ICSA' THEN payload::jsonb -> -1 ->> 0 ELSE payload END AS v
+    cur.execute("""SELECT skey, CASE WHEN skey = 'series-ICSA' THEN jsonb_build_array(payload::jsonb -> -1, payload::jsonb -> -2,
+                          payload::jsonb -> -3, payload::jsonb -> -4, payload::jsonb -> -5)::text ELSE payload END AS v
                    FROM econ_snapshots WHERE skey IN ('series-ICSA', 'claims-release')""")
     got = {r["skey"]: r["v"] for r in cur.fetchall()}
-    week = date.fromisoformat(got["series-ICSA"]) if got.get("series-ICSA") else None
+    weeks = [w for w in json.loads(got.get("series-ICSA") or "[]") if w]
+    week = date.fromisoformat(weeks[0][0]) if weeks else None
     status = json.loads(got["claims-release"]) if got.get("claims-release") else None
-    return [claims_line(week, status, date.today())]
+    return [claims_line(week, status, date.today(), claims_spike(weeks))]
 
 
 DEAL_STOCKS_MANY = 40     # ~10 of the ~2,000 scanned at a time are normal; many more = the rule hides ordinary stocks

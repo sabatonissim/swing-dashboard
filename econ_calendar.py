@@ -342,6 +342,20 @@ def parse_num(s):
         return None
 
 
+def claims_far_apart(a, b):
+    """v110: two weeks of initial jobless claims that cannot be neighbours (more than 3 times apart)."""
+    return bool(a and b) and max(a, b) > 3 * min(a, b)
+
+
+def claims_previous(actual, previous, period, rows):
+    """v110: the saved "previous" of a claims release, or the right one from the series when it is impossible next to the
+    actual (24.12.2026: 1,671K beside 181K). None when the series does not have that week."""
+    if not claims_far_apart(parse_num(actual), parse_num(previous)):
+        return previous
+    v = dict(rows or []).get(period - timedelta(days=7)) if period else None
+    return format_value(v, "claims") if v and not claims_far_apart(v, parse_num(actual)) else None
+
+
 def compute_surprise(actual, forecast):
     a, f = parse_num(actual), parse_num(forecast)
     if a is None or f is None:
@@ -1408,6 +1422,9 @@ def _build_range(get_conn, start, end, lookback_days, limit=None):
                 if latest:
                     o["previous"] = latest
                     o["sources"]["previous"] = "fred"
+            if o["type"] == "claims" and claims_far_apart(parse_num(o.get("actual")), parse_num(o.get("previous"))):
+                bad, o["previous"] = o["previous"], None      # never shown, also when the series cannot be read
+                o["previous"] = claims_previous(o["actual"], bad, o.get("period"), fred_csv(c["fred"]["series"], FRED_PENDING_TTL))
             _set_status("actual", True)
         except Exception as e:  # noqa: BLE001
             _set_status("actual", False, e)

@@ -202,13 +202,24 @@ def claims_from_release(text: str, today: date):
             and 100_000 <= value <= 3_000_000):
         return []
     rows = [(week, value)]
-    prev = (re.search(r"previousweek.{0,3}slevelwasrevised(?:up|down)by[\d,]+from[\d,]+to([\d,]+)", t, re.I)
-            or re.search(r"previousweek.{0,3}slevelwasunrevisedat([\d,]+)", t, re.I))
+    # v110: only the sentences about initial claims. On 23.12.2026 they said "unchanged from the previous week's unrevised level
+    # of 181,000"; that wording was not known, so the search went on to the insured unemployment and saved its 1,671,000.
+    own = t[adv.end():]
+    own = own[:own.lower().find("insuredunemployment")] if "insuredunemployment" in own.lower() else own[:600]
+    prev = (re.search(r"previousweek.{0,3}slevelwasrevised(?:up|down)by[\d,]+from[\d,]+to([\d,]+)", own, re.I)
+            or re.search(r"previousweek.{0,3}s(?:unrevisedlevelof|levelwasunrevisedat)([\d,]+)", own, re.I))
     if prev:
         p = float(prev.group(1).replace(",", ""))
-        if 100_000 <= p <= 3_000_000:
+        if 100_000 <= p <= 3_000_000 and not ec.claims_far_apart(p, value):
             rows.insert(0, (week - timedelta(days=7), p))
     return rows
+
+
+def without_spikes(rows):
+    """v110: the stored weeks without one that is far from both its neighbours (1,671K between 195K and 181K): that is
+    another figure, not claims. The spring of 2020 stays: there the week after was as high."""
+    return [r for i, r in enumerate(rows)
+            if not (0 < i < len(rows) - 1 and ec.claims_far_apart(r[1], rows[i - 1][1]) and ec.claims_far_apart(r[1], rows[i + 1][1]))]
 
 
 # v101 (21.12.2026): dol.gov answers from home but not GitHub's computers: from 17.12 every run failed, and the calendar's
@@ -351,12 +362,17 @@ def main():
         except Exception as e:  # noqa: BLE001
             kept = []
             log(f"ICSA: stored copy not read — {type(e).__name__}: {str(e)[:120]}")
+        clean = without_spikes(kept)
+        spoiled = len(clean) < len(kept)       # v110: then the release is read again too, for the right number
+        if spoiled:
+            log(f"ICSA: dropped impossible weeks: {sorted(set(kept) - set(clean))}")
+        kept = clean
         if base is None:
             src, base = "stored", kept
         else:
             base = merge_rows(kept, base)      # the database's own rows win; the stored copy only adds newer weeks
         status = None
-        if claims_release_due(base, date.today()):
+        if spoiled or claims_release_due(base, date.today()):
             try:
                 fresh, via, errors = dol_weekly_release()
                 base = merge_rows(base, fresh)

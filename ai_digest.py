@@ -326,6 +326,106 @@ def _stored_result(conn, etype, day):
         cur.close()
 
 
+# ------------------------------------------------------------------ v110: the week ahead, on a weekend
+# The owner, 27.12.2026, liked that Sunday's summary closed the week and told the next one. That depended on the day's headlines:
+# on 19.12 nothing was ahead, and on 26.12 "Fed minutes show inflation..." told minutes due on 30.12 as published. Now the real
+# calendar is given. The model may use it; an answer without it is not rejected.
+WEEK_AHEAD_CAP = 50e9
+WEEK_AHEAD_REPORTS = 8
+FED_MINUTES_AFTER_DAYS = 21        # the Fed publishes the minutes three weeks after the decision, at 14:00
+
+
+def coming_week(day):
+    """Monday to Friday after a Saturday or a Sunday."""
+    monday = day + timedelta(days=7 - day.weekday())
+    return [monday + timedelta(days=i) for i in range(5)]
+
+
+def fed_minutes_in(days, decisions):
+    """The day of `days` on which the Fed's minutes come out, or None. decisions = econ_calendar.FOMC_DECISIONS."""
+    out = {date.fromisoformat(d) + timedelta(days=FED_MINUTES_AFTER_DAYS) for d, tentative in decisions if not tentative}
+    return next((d for d in days if d in out), None)
+
+
+def week_ahead(conn, day):
+    """{"from", "to", "closed", "events", "reports"} of the coming week: the stored calendar, the Fed's minutes, the reports of
+    the largest companies, and the days without trading. Two small reads (under ~3 KB). A part that fails is left out."""
+    days = coming_week(day)
+    first, last = days[0], days[-1]
+    events, reports = [], []
+    cur = conn.cursor()
+    try:
+        months = sorted({f"month-{d.year:04d}-{d.month:02d}" for d in days})
+        cur.execute("""SELECT DISTINCT ON (e->>'id') e->>'date_et', e->>'time_et', e->>'name_en', e->>'type', e->>'estimated'
+                       FROM econ_snapshots s, json_array_elements(s.payload::json->'events') e
+                       WHERE s.skey = ANY(%s) AND s.updated_at > NOW() - INTERVAL '3 days'
+                         AND e->>'date_et' BETWEEN %s AND %s AND e->>'impact' IN ('high', 'medium')
+                       ORDER BY e->>'id', s.updated_at DESC""",
+                    ([CALENDAR_SNAPSHOTS] + months, first.isoformat(), last.isoformat()))
+        events = [{"date": r[0], "time_et": r[1] or "", "name_en": r[2], "type": r[3], "estimated": r[4] == "true"}
+                  for r in cur.fetchall() if r[0] and r[2]]
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        print(f"[ai_digest] no calendar for the week ahead ({type(e).__name__}: {e})")
+    try:
+        cur.execute("""SELECT ticker, company_name, report_date, COALESCE(session, 'unknown') FROM earnings_calendar
+                       WHERE report_date BETWEEN %s AND %s AND market_cap >= %s ORDER BY market_cap DESC LIMIT %s""",
+                    (first, last, WEEK_AHEAD_CAP, WEEK_AHEAD_REPORTS))
+        reports = [{"ticker": r[0], "name": short_name(r[1], r[0]), "date": r[2].isoformat(), "session": r[3]} for r in cur.fetchall()]
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        print(f"[ai_digest] no reports for the week ahead ({type(e).__name__}: {e})")
+    finally:
+        cur.close()
+    try:
+        import econ_calendar as ec
+        minutes = fed_minutes_in(days, ec.FOMC_DECISIONS)
+        if minutes:
+            events.append({"date": minutes.isoformat(), "time_et": "14:00", "name_en": "Minutes of the Fed's last meeting", "type": "fed_minutes",
+                           "estimated": False})
+    except Exception as e:  # noqa: BLE001
+        print(f"[ai_digest] the Fed's minutes not checked ({type(e).__name__}: {e})")
+    return {"from": first.isoformat(), "to": last.isoformat(), "closed": [d.isoformat() for d in days if d in nyse_holidays(d.year)],
+            "events": sorted(events, key=lambda e: (e["date"], e["time_et"])), "reports": sorted(reports, key=lambda r: r["date"])}
+
+
+def _week_ahead_lines(market):
+    wa = market.get("week_ahead") or {}
+    events, reports, closed = wa.get("events") or [], wa.get("reports") or [], wa.get("closed") or []
+    if not (events or reports or closed):
+        return []
+    lines = [f"THE COMING WEEK ({_weekday(wa['from'])} {wa['from']} to {_weekday(wa['to'])} {wa['to']}), from the official calendars:"]
+    fixed = [e for e in events if not e["estimated"]]
+    if fixed:
+        lines.append("Scheduled (New York time): " + "; ".join(f"{_weekday(e['date'])} {e['time_et']} {e['name_en']}" for e in fixed))
+    loose = [e["name_en"] for e in events if e["estimated"]]
+    if loose:
+        lines.append("Expected in that week, the day is not confirmed (do not name a day): " + "; ".join(loose))
+    if reports:
+        when = {"bmo": " before the open", "amc": " after the close"}
+        lines.append("Large companies due to report: " + "; ".join(
+            f"{r['name']} ({r['ticker']}) {_weekday(r['date'])}{when.get(r['session'], '')}" for r in reports))
+    if closed:
+        lines.append("No US trading, market holiday: " + ", ".join(_weekday(d) for d in closed))
+    lines.append("NONE of these has happened yet: never tell them as published, also when a headline sounds like it. The last sentence of "
+                 "the overview may name the one or two that matter most for US stocks, as 'in the coming week'. Do not list them all, "
+                 "do not say what they will show, and leave them out if none matters. A topic about the coming week needs an item that tells it.")
+    return lines
+
+
+_MINUTES_TOLD = re.compile(r"\bminutes\b.{0,60}?\b(?:show(?:s|ed|ing)?|reveal(?:s|ed)?|provid(?:es?|ed|ing)|said|says|signal(?:s|ed|ing)?|"
+                           r"indicat(?:es?|ed)|confirm(?:s|ed)?|were (?:released|published)|gave)\b", re.I)
+_MINUTES_AHEAD = re.compile(r"\b(?:will|due|coming|ahead|upcoming|await\w*|expected|scheduled|may|could|next|to be|focus|watch\w*)\b", re.I)
+
+
+def minutes_told_early(text, market):
+    """The first sentence that tells the Fed's minutes as published, on a weekend before they come out (26.12.2026)."""
+    if not any(e["type"] == "fed_minutes" for e in ((market or {}).get("week_ahead") or {}).get("events") or []):
+        return None
+    return next((s for s in re.split(r"(?<=[.!?])\s+", text or "")
+                 if re.search(r"\b(?:Fed|FOMC|Federal Reserve)\b", s) and _MINUTES_TOLD.search(s) and not _MINUTES_AHEAD.search(s)), None)
+
+
 # ------------------------------------------------------------------ v79: the day's notable earnings (data, not the AI)
 EARN_MIN_CAP = 10e9
 EARN_SHOWN = 6
@@ -661,6 +761,8 @@ def market_facts(conn, day, now=None):
         market["before_open"] = {"futures": futures_now(day), "events": events_of_day(conn, day, now)}
     elif market["status"] == "open":      # v106: 23.12.2026, 10:06: "as the PCE data release looms", an hour and a half after it came out
         market["events"] = events_of_day(conn, day, now)
+    elif market["status"] == "weekend":   # v110
+        market["week_ahead"] = week_ahead(conn, day)
     if week:
         market["week"] = week
     if today:
@@ -726,6 +828,7 @@ def _no_session_text(market, day):
         lines.append(f"{a['name_en']}, which trades every day: {_signed(a['change_pct'])}% on this day so far")
     if pre:
         lines += _before_open_lines(market, day)
+    lines += _week_ahead_lines(market)          # v110: only a weekend has it
     return "\n".join(lines)
 
 
@@ -1025,6 +1128,7 @@ More (v67, words that came out as a word-for-word translation on 20-21.11.2026):
 More (v79): opened lower = נפתח בירידה; fell as much as X% = ירד עד X% במהלך המסחר; recovered / pared its losses = התאושש / צמצם את הירידה; above its open = מעל מחיר הפתיחה; gave back its gains = מחק את העליות; a turnaround = תפנית; a push for controls / a tougher law = מהלך ל..., never "דחייה" (which means the opposite); a YouTuber-turned-boxer = יוטיובר שהפך למתאגרף; fell broadly = ירדו באופן רוחבי; Iran war tensions = המתיחות סביב המלחמה עם איראן; futures = החוזים העתידיים; before the open = לפני הפתיחה; results above the forecast = תוצאות טובות מהצפי.
 More (v105): Monday = יום שני; Tuesday = יום שלישי; Wednesday = יום רביעי; Thursday = יום חמישי; Friday = יום שישי; Congress = הקונגרס; consumer confidence / sentiment = אמון הצרכנים; extends a streak = מאריך את הרצף (it goes on); ends / snaps a streak = קוטע את הרצף; weigh on = להכביד על; steadied = התייצב; downside risk = סיכון לירידה; export controls = הגבלות יצוא; trade war = מלחמת סחר; rare earths = מתכות נדירות; index fund = קרן מחקה; Core PCE = מדד ה-Core PCE; month over month = בחישוב חודשי; positioned for = נערכים ל.
 More (v106): reportedly = לפי דיווחים (never "מדווחת שהיא"); US export curbs / restrictions on chips = הגבלות של ארה״ב על יצוא שבבים (never "יצוא לארה״ב"); revived doubts / fears = עוררו מחדש ספקות / חששות (never "החיות"); a Fed governor = חבר מועצת הנגידים של הפד (never "נציג"); Congress passed a law = הקונגרס אישר חוק; among the biggest losers = בין המניות שירדו הכי הרבה; kept pressure on the Fed = המשיך להפעיל לחץ על הפד.
+More (v110): the coming week / this coming week = בשבוע הקרוב; the Fed's minutes = פרוטוקול הפד (singular: פרוטוקול הפד יפורסם); its second straight weekly gain = עלייה שבועית שנייה ברצף; the market is closed on Friday for a holiday = ביום שישי לא יתקיים מסחר בגלל חג.
 Examples: "Stocks pared early losses as falling yields lifted growth shares." -> "המניות צמצמו את הירידות מתחילת המסחר, אחרי שהתשואות ירדו ותמכו במניות הצמיחה."; "Weak retail sales could weigh on the sector." -> "מכירות קמעונאיות חלשות עלולות להכביד על הענף."
 Write the way an Israeli financial reporter would: short, clear sentences, the verb early, not English word order.
 Names of companies, indices and people stay in English letters (Nvidia, S&P 500, Nasdaq, VIX). A company is feminine in Hebrew. Keep every number exactly as written.
@@ -1621,6 +1725,15 @@ def clean_answer(text, items, market, strict=True):
             summary, impact = keep(summary), keep(impact)
             if not summary or told_as_ahead(title, market):
                 continue
+        early = minutes_told_early(f"{title}. {summary} {impact}", market)       # v110
+        if early:
+            if strict:
+                raise ValueError(f"the topic '{title}' says '{early}', and the Fed's minutes come out only in the coming week. "
+                                 "Tell them as still to come, or leave them out")
+            keep = lambda x: " ".join(s for s in re.split(r"(?<=[.!?])\s+", x) if not minutes_told_early(s, market)).strip()
+            summary, impact = keep(summary), keep(impact)
+            if not summary or minutes_told_early(title, market):
+                continue
         wrong = misattributed_move(f"{title}. {summary} {impact}", market, items)
         if wrong:
             if strict:
@@ -1686,6 +1799,13 @@ def clean_answer(text, items, market, strict=True):
         overview = " ".join(s for s in re.split(r"(?<=[.!?])\s+", overview) if not told_as_ahead(s, market)).strip()
         if not overview:
             raise ValueError("the overview only told data that was already published as if it were still to come")
+    early = minutes_told_early(overview, market)
+    if early:
+        if strict:
+            raise ValueError(f"the overview says '{early}', and the Fed's minutes come out only in the coming week. Tell them as still to come")
+        overview = " ".join(s for s in re.split(r"(?<=[.!?])\s+", overview) if not minutes_told_early(s, market)).strip()
+        if not overview:
+            raise ValueError("the overview only told the Fed's minutes, which are not out yet")
     wrong = misattributed_move(overview, market, items)
     if wrong:
         if strict:
