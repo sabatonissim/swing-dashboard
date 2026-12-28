@@ -35,6 +35,9 @@ EN_REWRITES = [
     (r"^(?=.*\b(?:iran\w*|israel\w*|houthis?|yemen|gaza|hezbollah|lebanon|syria\w*|russia\w*|ukrain\w*|kremlin|missiles?|drones?|airstrikes?|"
      r"military|pentagon)\b)(?!.*\b(?:workers?|unions?|strikers?|walkouts?|labor|labour|pay)\b)(.*?)\b((?:(?:new|more|fresh|further|us|"
      r"american|russian|israeli|iranian|drone|missile|air|retaliatory|military)\s+)+)strikes\b", r"\1\2attacks"),
+    # v112 (28.12.2026): "Stocks Fall After U.S. Strike Against Cuba" -> "השביתה של ארה"ב נגד קובה"
+    (r"^(?!.*\b(?:workers?|unions?|strikers?|walkouts?|labor|labour|pay|pilots?|crew|nurses?|teachers?|wages?)\b)(.*?\b(?:u\.s\.|(?:us|american|military|"
+     r"precision|trump(?:'s|’s)?)\b)['’]?\s+)strike(s?)(['’]?\s+(?:on|against)\b)", r"\1attack\2\3"),
     # "Gold bounces after 9% weekly rout" -> "מסלול שבועי"
     (r"\b(weekly|monthly|daily)\s+rout\b", r"\1 plunge"),
     (r"\b(stock|stocks|market|tech|ai|chip|bond|crypto)\s+rout\b", r"\1 sell-off"),

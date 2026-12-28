@@ -39,6 +39,9 @@ FEEDS = [
     ("", "https://news.google.com/rss/search?q=" + "(tariff OR tariffs OR \"Fed\" OR \"Federal Reserve\" OR \"Bank of Japan\" "
          "OR CEO OR \"steps down\" OR resigns OR \"export\" OR downgrade OR halt OR strikes OR attack OR war) when:1h"
          .replace(" ", "+").replace("\"", "%22") + "&hl=en-US&gl=US&ceid=US:en"),
+    # v112: military action alone — in the search above it shares 100 places with every tariff and CEO headline
+    ("", "https://news.google.com/rss/search?q=" + "(\"US strikes\" OR \"military strike\" OR \"strike on\" OR \"strike against\" "
+         "OR airstrikes OR invades OR \"declares war\") when:1h".replace(" ", "+").replace("\"", "%22") + "&hl=en-US&gl=US&ceid=US:en"),
 ]
 SEC_FEEDS = [
     "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&count=100&output=atom",
@@ -80,7 +83,7 @@ def is_major(outlet: str) -> bool:
 _NOT_EVENT = re.compile(
     r"\?\s*$|^\s*(why|how|what|where|when|who|is|are|will|could|should|can|does|do)\b|"
     r"\b(opinion|commentary|column|analysis|explainer|podcast|video|live updates?|live:|recap|week ahead|what to (know|watch|expect)|"
-    r"here'?s|stocks? to (buy|watch)|things to know|morning (brief|bid|rundown)|newsletter|cheat sheet|"
+    r"here'?s|stocks? to (buy|watch)|things to know|morning (brief|bid|rundown|call)|first thing:|newsletter|cheat sheet|"
     r"could|might|may (?:be|have|not|soon|face|need|see|hit|get|come|take|seek|raise|cut|end|impose)|would|weighs?|considers?|considering|mulls?|eyes|plans? to|expected to|set to|poised|odds|bets?|"
     r"talks? of|speculation|reportedly weighing|if trump|after .* (anniversary|year)|a year after|one year|since \w+ 20\d\d|"
     r"unlike|lessons|history shows|remember|anniversary|in 20\d\d|survey|polls?|polling|and more in|morning squawk|mapping|"
@@ -115,7 +118,8 @@ RULES: List[tuple] = [
     ("war", "B", r"\b(attacks?|attacked|strikes?|struck|missiles?|invades?|invasion|bomb(s|ed|ing)?|airstrikes?|blockade|"
                  r"declares? war|ceasefire|cease-fire|truce|peace (deal|agreement))\b",
      r"\b(iran|israel|russia|ukraine|china|taiwan|u\.?s\.? (forces|military|troops)|united states|nato|north korea|hormuz|"
-     r"saudi|oil (field|facilities|tanker)|refinery|pentagon)\b",
+     r"saudi|oil (field|facilities|tanker)|refinery|pentagon|cuba|havana|venezuela|yemen|houthis?|lebanon|syria|qatar|"
+     r"pakistan|south korea)\b",
      r"\b(trade war|price war|war of words|culture war|chip war|talent war|bidding war|war chest|strikes? (deal|back at critics)|"
      r"labor strike|workers strike|lucky strike|strike price)\b", False),
     ("ceo", "B", r"\b(ceo|chief executive|chairman|founder)\b",
@@ -150,6 +154,7 @@ LABEL_EN = {"fed_emergency": "Emergency Fed action", "fed_chair": "Fed chair", "
             "sec_402": "Past financials not reliable (SEC filing)", "sec_103": "Bankruptcy (SEC filing)",
             "sec_301": "Delisting (SEC filing)", "market_move": "Unusual market move"}
 LABEL_HE["market_move"] = "תנועה חריגה בשוק"
+LABEL_HE["us_strike"], LABEL_EN["us_strike"] = "תקיפה צבאית", "Military action"
 
 
 def clean_title(title: str) -> Tuple[str, str]:
@@ -172,12 +177,64 @@ _MARKET_WRAP = re.compile(
     re.I)
 
 
+# v112 (28.12.2026): the US struck Cuba at 07:16Z; CNBC, the FT and Politico had it by 07:35 and no alert went out: the "war"
+# rule names its countries, and Cuba was not one of them. And with it there, the rule waits for a 0.8% move, while the owner
+# wants to be told of such an attack anyway. So the START of a military action against a country is an event of its own, one
+# group per country ("us_strike:cuba"), tier "S": 3 major outlets are enough, once in REPEAT_DAYS; after that it is an ongoing
+# war and needs a move, like "war". The war with Iran is in the news every day (day 303): it stays with "war" only.
+ONGOING_WARS = ("iran",)
+_PLACES = {"cuba": r"cuban?|havana", "venezuela": r"venezuelan?|caracas", "china": r"china|chinese|beijing", "taiwan": r"taiwan",
+           "north_korea": r"north korean?|pyongyang", "south_korea": r"south korean?|seoul", "russia": r"russian?|moscow",
+           "iran": r"iranian?|iran|tehran", "mexico": r"mexican?|mexico", "colombia": r"colombian?", "panama": r"panama",
+           "greenland": r"greenland", "qatar": r"qatar", "saudi": r"saudi", "turkey": r"turkey|turkish", "pakistan": r"pakistani?",
+           "india": r"indian?", "japan": r"japan", "poland": r"poland", "nigeria": r"nigerian?"}
+_PLACE_RX = "(?P<place>" + "|".join(_PLACES.values()) + ")"
+_US = r"(?:u\.s\.|(?-i:US)|united states|american|pentagon)"
+_OTHER = r"(?:russia|china|north korea|india|pakistan|turkey|saudi arabia|israel)"
+_STRIKE_RX = [re.compile(p, re.I) for p in (
+    # "Trump says U.S. launched a 'precision strike' against Cuba", "US strikes Cuba", "Trump orders strikes on ... in Cuba"
+    rf"(?<!\w)(?:{_US}|trump)(?!\w).{{0,60}}?\b(?:air ?|air-)?(?:strikes?|struck|bombs|bombed|bombing|invades?|invaded)\b.{{0,45}}?\b{_PLACE_RX}\b",
+    # "attack" is also said of words ("Trump attacks Canada"): only with the US itself, or "military attack"
+    rf"(?<!\w)(?:{_US}|military)(?!\w).{{0,30}}?\battack(?:s|ed)?\b(?: on| against)?.{{0,25}}?\b{_PLACE_RX}\b",
+    rf"\b{_OTHER}\b.{{0,25}}?\b(?:invades|declares war on|(?:begins|launches|starts|imposes) (?:an? |its |the )?(?:full-scale |military |naval )?"
+    rf"(?:invasion|attack|blockade|strikes?)\b.{{0,15}}?(?:of|on|against|around))\b.{{0,20}}?\b{_PLACE_RX}\b")]
+_STRIKE_NOT = re.compile(
+    r"\b(warns?|warned|warning|threatens?|vows?|urges?|condemn\w*|denounc\w*|slams?|rebuke\w*|reacts?|reaction|responds?|celebrat\w*|"
+    r"fears?|averts?|not to|deals?|agreements?|pact|truce|cease-?fire|tariffs?|trade|sanctions?|boats?|vessels?|lawmakers|"
+    r"leaders|oppose[sd]?|if|rejects?|concern\w*|joint|exercises?|drills?|cyber\w*|visas?|workers?|unions?|"
+    # measured on 2,250 headlines of 10 months: strikes of others that Trump talks about, a killed gang leader, a hit base
+    r"ukrain\w*|ukraine[’']s|kyiv|zelensk\w*|iran\w*|iran[’']s|planning|plans?|possible|likely|brace|gang|cartel|leader|isil|isis|"
+    r"militants?|base|injured|wounded|briefing|calls on|halt|big blow|more strikes|new strikes|reportedly|options|potential|no|suspected|strike group)\b", re.I)
+
+
+def strike_place(title: str) -> Optional[str]:
+    """The country a headline says a military action was started against ("cuba"), or None."""
+    if _STRIKE_NOT.search(title or ""):
+        return None
+    for rx in _STRIKE_RX:
+        m = rx.search(title or "")
+        if m:
+            got = m.group("place")
+            place = next(k for k, p in _PLACES.items() if re.fullmatch(p, got, re.I))
+            return None if place in ONGOING_WARS else place
+    return None
+
+
+def label(key: str, lang: str) -> str:
+    """The event's name in an alert. "us_strike:cuba" -> "us_strike"."""
+    k = key.split(":", 1)[0]
+    return (LABEL_EN if lang == "en" else LABEL_HE).get(k, k)
+
+
 def match(title: str) -> List[Tuple[str, str, Optional[str]]]:
     """The events a headline names: [(rule key, tier, giant company ticker or None)]. A "ceo" / filing rule only for a
     headline that names one giant company (two = an article comparing them)."""
     t = title or ""
     if not t or _NOT_EVENT.search(t) or _MARKET_WRAP.search(t):
         return []
+    place = strike_place(t)
+    if place:
+        return [(f"us_strike:{place}", "S", None)]
     out = []
     for key, tier, a, b, x, mega in _RULES_RX:
         if not a.search(t) or (b and not b.search(t)) or (x and x.search(t)):
@@ -195,6 +252,7 @@ def match(title: str) -> List[Tuple[str, str, Optional[str]]]:
 
 # ---------------------------------------------------------------- confirmation
 MIN_MAJOR = 2              # different major outlets
+MIN_MAJOR_START = 3        # v112, tier S: the start of a military action goes out without waiting for the market
 WINDOW_H = 3               # headlines of one event count together this long
 REACT_MARKET_PCT = 0.8     # S&P 500 / Nasdaq-100 (or their futures) in the last 30 minutes, either way
 REACT_STOCK_PCT = 4.0      # a giant company's own stock in the last 30 minutes (pre-market / after-hours included)
@@ -219,6 +277,8 @@ def decide(tier: str, outlets: Dict[str, bool], reaction: Optional[float], ticke
         return False, f"{majors} major outlet(s)"
     if tier == "A":
         return True, f"{majors} major outlets"
+    if tier == "S" and not repeat and majors >= MIN_MAJOR_START:
+        return True, f"{majors} major outlets, a new military action"
     need = (REACT_STOCK_PCT if ticker else REACT_MARKET_PCT) * (REPEAT_FACTOR if repeat else 1)
     if reaction is not None and abs(reaction) >= need:
         return True, f"{majors} major outlets + a {reaction:+.1f}% move"

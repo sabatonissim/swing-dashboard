@@ -5762,6 +5762,105 @@ def test_v90_breaking_headlines_name_the_event():
         assert hit(t) == [], t
 
 
+# the first real headlines of the US strike on Cuba, 28.12.2026 (UTC)
+_CUBA = [("07:15", "What we know about the US strikes on Cuba", "CNN"),
+         ("07:16", "Trump says U.S. launched a ‘precision strike’ against Cuba", "CNBC"),
+         ("07:17", "U.S. military launches strikes against Cuba following weeks of anticipated action", "CBS News"),
+         ("07:19", "Donald Trump says US has launched ‘precision strike’ on Cuba", "Financial Times"),
+         ("07:27", "Trump Announces US Strike on Cuba, Third Nation Attacked This Year", "Newsweek"),
+         ("07:35", "Trump announces 'precision' strike on Cuba", "Politico"),
+         ("07:45", "US launches ‘precision strike’ against Cuba, Trump says", "The Guardian")]
+
+
+def test_v112_the_start_of_a_military_action_is_an_event():
+    """Owner 28.12.2026: no alert about the US strike on Cuba. The "war" rule names its countries, and Cuba was not there."""
+    import breaking_news as bn
+    from datetime import datetime, timedelta, timezone
+    d = bn.Detector()
+    sent_at = None
+    for hhmm, title, outlet in _CUBA:
+        now = datetime(2026, 12, 28, int(hhmm[:2]), int(hhmm[3:]), tzinfo=timezone.utc)
+        d.add([{"title": title, "outlet": outlet, "published": now}], now)
+        g = d.groups.get("us_strike:cuba:-")
+        if g and not sent_at and bn.decide(g["tier"], g["outlets"], -0.2, None)[0]:
+            sent_at = hhmm
+            assert bn.headline_of(g)["title"].startswith("Trump says U.S. launched")
+    assert sent_at == "07:35"                                                          # 3 major outlets, without a market move
+    outlets = {"CNBC": True, "Reuters": True, "Axios": True}
+    assert not bn.decide("S", outlets, -0.2, None, repeat=True)[0]                     # already told: now it needs a move
+    assert bn.decide("S", outlets, -1.8, None, repeat=True)[0]
+    assert not bn.decide("S", {"CNBC": True, "Reuters": True, "A blog": False}, None, None)[0]
+    for t in ("US strikes Cuba in a major escalation leading to a diplomatic rupture", "US launches long-threatened attack on Cuban military targets",
+              "U.S. launches airstrikes on Cuba", "Trump orders \"precision strikes\" on attack drone sites in Cuba", "Trump bombs Cuba"):
+        assert bn.strike_place(t) == "cuba", t
+    assert bn.strike_place("China launches invasion of Taiwan") == "taiwan" and bn.strike_place("China invades Taiwan") == "taiwan"
+    for t in ("Lawmakers warn Trump not to attack Cuba as US flexes its muscle", "China, Russia condemn U.S. strikes on Cuba, pledge support for Havana",
+              "Trump strikes trade deal with Japan", "U.S. strikes deal with China on chips", "Trump attacks Canada over trade",
+              "Trump attacks China in speech", "US strikes alleged drug boat off Venezuela", "Mexico port workers strike hits US trade",
+              "US Bombs Iran for Ninth Day as Standoff Over Hormuz Deepens", "Japan stocks strike new high as US rallies",
+              "India's Tata strikes partnership with US chipmaker", "Trump Backs Ukrainian Strikes Deep Inside Russia",
+              "Trump calls on Ukraine to halt strikes on Russian diesel fuel, citing a global shortage", "U.S. Ramps Up Planning for Possible Strikes on Cuba", "US military is reportedly drawing up attack options against Cuba",
+              "US military strike kills top Venezuelan cartel leader", "12 U.S. Troops Injured in Attack on Saudi Base, Officials Say", "Trump threatens further strikes if Cuba responds to US attacks"):
+        assert bn.strike_place(t) is None, t
+    assert bn.match("Morning Call Sheet: Cuba strike, chip export controls and Fed policy risks") == []
+    assert bn.label("us_strike:cuba", "he") == "תקיפה צבאית" and bn.label("war", "en") == "War / attack"
+    alert = {"key": "us_strike:cuba", "ticker": None, "titles": [_CUBA[1][1]]}
+    assert bn.alert_covers("US launches 'precision strike' against Cuba, Trump says", alert)
+    assert not bn.alert_covers("Fed minutes in focus as rate-hike bets grow", alert)
+
+
+def test_v112_alert_in_hebrew_and_not_twice_after_a_restart(api, monkeypatch):
+    """An alert is sent once: every translation service is asked again before it goes out in English. And what was already
+    sent is read from the database after a restart."""
+    from datetime import datetime, timedelta, timezone
+    calls = []
+
+    def flaky(src):
+        calls.append(src)
+        if len(calls) < 3:
+            raise ValueError("busy")
+        return "טראמפ הכריז על תקיפה בקובה"
+    monkeypatch.setattr(api.time, "sleep", lambda s: None)
+    monkeypatch.setattr(api, "_translate_headline_free", lambda t: t)                  # the site's one try: failed, English
+    monkeypatch.setattr(api, "_TRANSLATORS", (("a", flaky),))
+    assert api._brk_translate("Trump announces strike on Cuba") == "טראמפ הכריז על תקיפה בקובה" and len(calls) == 3
+    monkeypatch.setattr(api, "_TRANSLATORS", (("a", lambda s: "still English"),))
+    assert api._brk_translate("Trump announces strike on Cuba") == ""
+
+    now = datetime(2026, 12, 29, 9, 0, tzinfo=timezone.utc)
+
+    class Cur:
+        def execute(self, sql, args=None): self.sql = sql
+        def fetchall(self): return [("us_strike:cuba", None, now - timedelta(hours=20))]
+        def close(self): pass
+
+    class Conn:
+        def cursor(self): return Cur()
+        def commit(self): pass
+        def close(self): pass
+    monkeypatch.setitem(api._BRK, "sent_loaded", False)
+    monkeypatch.setitem(api._BRK, "last_sent", {})
+    monkeypatch.setattr(api.push_alerts, "ensure_tables", lambda cur: None)
+
+    def down():
+        raise RuntimeError("no database")
+    monkeypatch.setattr(api, "get_conn", down)
+    assert api._brk_load_sent(now) is False
+    monkeypatch.setattr(api, "get_conn", Conn)
+    assert api._brk_load_sent(now) is True
+    assert api._BRK["last_sent"] == {"us_strike:cuba:-": now - timedelta(hours=20)}
+    monkeypatch.setitem(api._BRK, "untranslated", {"at": "2026-12-28T07:36", "text": "x"})
+    assert "went out in English" in api.breaking_health()["detail"]
+
+
+def test_v112_a_military_strike_is_not_a_labor_strike():
+    from translation_fixes import prep_en
+    assert prep_en("Cruise, Airline Stocks Fall After U.S. Strike Against Cuba") == "Cruise, Airline Stocks Fall After U.S. attack Against Cuba"
+    assert "attack’ on Cuba" in prep_en("Donald Trump says US has launched ‘precision strike’ on Cuba")
+    assert prep_en("US dockworkers union strike against ports begins") == "US dockworkers union strike against ports begins"
+    assert prep_en("US strikes Cuba") == "US strikes Cuba"
+
+
 def test_v90_breaking_confirmation():
     import breaking_news as bn
     two = {"Reuters": True, "CNBC": True}

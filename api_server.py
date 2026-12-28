@@ -6694,6 +6694,22 @@ class PushEndpoint(BaseModel):
     endpoint: str = Field(max_length=1000)
 
 
+class PushLang(BaseModel):
+    endpoint: str = Field(max_length=1000)
+    lang: str = Field(pattern="^(en|he)$")
+
+
+@app.post("/api/push/lang")
+def push_lang(body: PushLang, user_id: int = Depends(current_user_id)):
+    """v112: the language of this device's notifications follows the site's. It was saved only when they were turned on, so
+    a phone that turned them on in English stayed in English."""
+    with db_cursor() as (conn, cur):
+        cur.execute("UPDATE push_subscriptions SET lang = %s WHERE endpoint = %s AND user_id = %s", (body.lang, body.endpoint, user_id))
+        n = cur.rowcount
+        conn.commit()
+    return {"updated": n}
+
+
 @app.post("/api/push/unsubscribe")
 def push_unsubscribe(body: PushEndpoint, user_id: int = Depends(current_user_id)):
     with db_cursor() as (conn, cur):
@@ -7085,14 +7101,14 @@ threading.Thread(target=_macro_alert_loop, daemon=True).start()
 # v90 (owner 10.12.2026): market-moving news — the rules and the study are in breaking_news.py. This loop reads the fast
 # feeds and SEC's current filings every few minutes, keeps everything in memory, and opens the database ONLY to send an
 # alert (push_log / push_sent). What it saw today = live.breaking in /api/data-health.
-# Load: ~9 feed requests + 3 SEC requests every 3 minutes = ~5,800 small requests a day from Render (no quota there);
+# Load: ~10 feed requests + 3 SEC requests every 3 minutes = ~6,200 small requests a day from Render (no quota there);
 # Yahoo 5-minute bars only for an event that already has 2 major outlets (a few a day); Neon ≈ 0.
 BREAKING_CHECK_SEC = 180
 BREAKING_SEC_MAX_AGE_H = 6          # an SEC filing older than this (a server that was down) is not announced
 _BRK_LOCK = threading.Lock()
 _BRK = {"det": breaking_news.Detector(), "last_sent": {}, "sent_day": None, "sent_today": [], "checks": 0,
         "feeds": {}, "sec": {}, "sec_seen": {}, "cik": {}, "cik_day": None, "candidates": [], "skipped": [],
-        "last_check": None, "error": None,
+        "last_check": None, "error": None, "sent_loaded": False, "untranslated": None,
         "move": {"checked_at": None, "moves": None, "sent_day": None, "fails": 0, "error": None}}   # v92
 _brk_move_cache: dict = {}
 
@@ -7170,10 +7186,63 @@ def _brk_pct(v: float) -> str:
     return f"{'+' if v >= 0 else '−'}{abs(v):.1f}%"
 
 
+BRK_TRANSLATE_PAUSES = (0, 5, 15, 30)       # seconds before each round of asking all the services
+
+
+def _brk_translate(text_en: str) -> str:
+    """v112 (owner 28.12.2026: an alert came in English): the headline in Hebrew. The site's translation asks once, and leaves
+    a service that failed alone for 10 minutes; an alert is sent once and cannot be corrected, so here every service is asked
+    again, for up to a minute. "" when none answered."""
+    is_he = lambda s: bool(re.search(r"[א-ת]", s or ""))      # noqa: E731
+    got = _translate_headline_free(text_en)
+    if is_he(got):
+        return got
+    for pause in BRK_TRANSLATE_PAUSES:
+        time.sleep(pause)
+        for name, ask in _TRANSLATORS:
+            try:
+                got = fix_he(ask(prep_en(text_en)) or "")
+            except Exception as e:  # noqa: BLE001
+                print(f"[breaking] translation ({name}) failed: {type(e).__name__}")
+                continue
+            if is_he(got):
+                return got
+    return ""
+
+
+def _brk_load_sent(now) -> bool:
+    """v112: which events were already alerted, from breaking_alerts. It was kept in memory only, so after every upload of the
+    site an ongoing story counted as new. Read once after a start, and only when an alert is about to go out (the database
+    is opened then anyway). False = not read: the alert waits for the next check."""
+    if _BRK.get("sent_loaded"):
+        return True
+    try:
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            push_alerts.ensure_tables(cur)
+            cur.execute("SELECT key, ticker, MAX(sent_at) FROM breaking_alerts WHERE sent_at >= %s GROUP BY key, ticker",
+                        (now - timedelta(days=breaking_news.REPEAT_DAYS),))
+            for key, ticker, at in cur.fetchall():
+                gk = breaking_news.group_key(key, ticker)
+                _BRK["last_sent"][gk] = max(at, _BRK["last_sent"].get(gk, at))
+            conn.commit()
+            cur.close()
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[breaking] earlier alerts not read: {type(e).__name__}: {e}")
+        return False
+    _BRK["sent_loaded"] = True
+    return True
+
+
 def _brk_send(ref: str, key: str, ticker: Optional[str], text_en: str, outlets: list, move, titles: list = None) -> int:
     """Translates the headline, builds the two texts, sends once per user (push_log ref)."""
-    text_he = _translate_headline_free(text_en) if text_en else ""
-    lab_he, lab_en = breaking_news.LABEL_HE.get(key, key), breaking_news.LABEL_EN.get(key, key)
+    text_he = _brk_translate(text_en) if text_en else ""
+    if text_en and not text_he:
+        _BRK["untranslated"] = {"at": dt.now(timezone.utc).isoformat()[:16], "text": text_en[:160]}
+    lab_he, lab_en = breaking_news.label(key, "he"), breaking_news.label(key, "en")
     src = ", ".join(outlets[:3])
     url = f"/stock/{ticker}" if ticker else "/"
 
@@ -7406,12 +7475,23 @@ def _breaking_check():
     for gk, g in list(_BRK["det"].groups.items()):
         if sum(g["outlets"].values()) < breaking_news.MIN_MAJOR:
             continue
-        last = _BRK["last_sent"].get(gk)
-        if last and now - last < timedelta(hours=breaking_news.WINDOW_H):
+        def sent_state(gk=gk):
+            last = _BRK["last_sent"].get(gk)
+            return (bool(last and now - last < timedelta(hours=breaking_news.WINDOW_H)),
+                    bool(last and now - last < timedelta(days=breaking_news.REPEAT_DAYS)))
+        just_sent, repeat = sent_state()
+        if just_sent:
             continue                               # this story already went out
-        repeat = bool(last and now - last < timedelta(days=breaking_news.REPEAT_DAYS))
         move, shown = (None, None) if g["tier"] == "A" else _brk_reaction(g)
         ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat)
+        if ok and not _BRK.get("sent_loaded"):     # v112: before the first alert since the start, what was sent before it
+            if _brk_load_sent(now):
+                just_sent, repeat = sent_state()
+                if just_sent:
+                    continue
+                ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat)
+            else:
+                ok, why = False, why + " (waiting: earlier alerts not read)"
         h = breaking_news.headline_of(g)
         # v91: the major outlets first (the list showed the first 6 by the alphabet: "4 major outlets" with none of them shown)
         cands.append({"event": gk, "send": ok, "why": why, "outlets": sorted(g["outlets"], key=lambda o: (not g["outlets"][o], o))[:6],
@@ -7439,18 +7519,19 @@ def _breaking_check():
 def breaking_health() -> dict:
     """live.breaking: is the loop running, did the feeds answer, what came close today and what was sent."""
     with _BRK_LOCK:
-        b = {k: _BRK[k] for k in ("last_check", "checks", "feeds", "sec", "candidates", "sent_today", "skipped", "error", "move")}
+        b = {k: _BRK[k] for k in ("last_check", "checks", "feeds", "sec", "candidates", "sent_today", "skipped", "error", "move", "untranslated")}
     b = json.loads(json.dumps(b, default=str))
     dead = [n for n, fails in (b["feeds"] or {}).items() if fails >= 10]
     late = not b["last_check"] or dt.now(timezone.utc) - dt.fromisoformat(b["last_check"]) > timedelta(minutes=15)
     mv = b.get("move") or {}
     move_dead = (mv.get("fails") or 0) >= 10                   # v92: Yahoo's index prices not answering for 30 min of session
     b["status"] = "warn" if (late and push_alerts.ready()) or len(dead) > len(breaking_news.FEEDS) // 2 or b["error"] \
-        or move_dead or mv.get("error") else "ok"
+        or move_dead or mv.get("error") or b["untranslated"] else "ok"
     b["detail"] = (f"{len(b['sent_today'])} sent today, {len(b['candidates'])} candidate(s)"
                    + (f"; market move last checked {mv['checked_at']}: {mv.get('moves')}" if mv.get("checked_at") else "")
                    + (f"; feeds not answering: {', '.join(dead)}" if dead else "") + ("; no check in 15 min" if late else "")
-                   + ("; index prices not answering" if move_dead else "") + (f"; market move error {mv['error']}" if mv.get("error") else ""))
+                   + ("; index prices not answering" if move_dead else "") + (f"; market move error {mv['error']}" if mv.get("error") else "")
+                   + (f"; an alert went out in English, no translation: {b['untranslated']}" if b["untranslated"] else ""))
     return b
 
 

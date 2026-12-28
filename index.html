@@ -11747,6 +11747,7 @@ function toggleLang(){
   localStorage.setItem('swing_lang', lang);
   track('lang', lang);
   applyLang();
+  syncPushLang();      // v112
 }
 
 // v29: first visit — the language by the visitor's country (see the small script at the top of the page). Runs after
@@ -12260,6 +12261,7 @@ async function enablePush(){
     const res = await authFetch(`${API_BASE}/api/push/subscribe`, {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, lang})});
     if(!res.ok) throw new Error('subscribe ' + res.status);
+    try { localStorage.setItem('swing_push_lang', lang); } catch(e){}
     await renderAlertsPanel();
     _alertsNote(en ? 'Notifications are on for this device.' : 'ההתראות הופעלו במכשיר הזה.');
   } catch(e){
@@ -12267,6 +12269,24 @@ async function enablePush(){
     _alertsNote(en ? 'Could not turn notifications on. Please try again.' : 'לא הצלחנו להפעיל התראות. נסו שוב.', true);
   }
 }
+// v112: the notifications of this device speak the site's language (they kept the one they were turned on in). One small
+// request when it changed; also once on every device that is already registered.
+var _pushLangBusy = false;
+async function syncPushLang(){
+  try {
+    if(_pushLangBusy || !authToken || window.__geoPending || !pushSupported() || Notification.permission !== 'granted') return;
+    const want = lang;
+    if(localStorage.getItem('swing_push_lang') === want) return;
+    _pushLangBusy = true;
+    const sub = await currentPushSub();
+    if(sub){
+      const r = await authFetch(`${API_BASE}/api/push/lang`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({endpoint: sub.endpoint, lang: want})});
+      if(r.ok) localStorage.setItem('swing_push_lang', want);
+    }
+  } catch(e){}
+  _pushLangBusy = false;
+}
+setTimeout(syncPushLang, 6000);
 async function disablePush(){
   const sub = await currentPushSub();
   if(sub){
