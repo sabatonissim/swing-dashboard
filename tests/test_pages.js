@@ -449,6 +449,37 @@ async function run() {
   for (let i = 0; i < 40 && lastC !== 429; i += 1) lastC = (await askC('/api/claims')).statusCode;
   ok(lastC === 429, 'claims: a flood is stopped');
   claims._reset();
+
+  // v113: api/translate.js (headlines for api_server.py when Google refuses its address)
+  const translate = require('../api/translate.js');
+  let google = { gtx: 429, dict: 200, he: 'המניות עלו' };
+  asked = [];
+  global.fetch = async (url) => {
+    asked.push(url);
+    const gtx = /googleapis/.test(url), status = gtx ? google.gtx : google.dict;
+    return { ok: status === 200, status, json: async () => (gtx ? [[[google.he], [' היום']]] : [[google.he, 'en']]) };
+  };
+  const askT = async (url) => {
+    const res = { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, end(b) { this.body = b || ''; } };
+    await translate({ url }, res);
+    return res;
+  };
+  for (const bad of ['/api/translate', '/api/translate?q=', '/api/translate?q=Stocks&x=1', '/api/translate?x=1&q=Stocks', '/api/translate?q=%', '/api/translate?q=123', '/api/translate?q=' + 'ab'.repeat(400)]) {
+    ok((await askT(bad)).statusCode === 400, `translate refuses ${bad.slice(0, 40)}`);
+  }
+  ok(asked.length === 0, 'translate: a refused request asks Google nothing');
+  const he2 = await askT('/api/translate?q=Stocks+rise%20%26%20fall');
+  ok(he2.statusCode === 200 && JSON.parse(he2.body).he === 'המניות עלו' && JSON.parse(he2.body).via === 'dict' && /s-maxage/.test(he2.headers['cache-control'])
+    && asked[1].endsWith('Stocks%20rise%20%26%20fall'), 'translate: the second address answers when the first refuses, and the answer is kept');
+  google = { gtx: 200, dict: 200, he: 'המניות עלו' };
+  ok(JSON.parse((await askT('/api/translate?q=Stocks')).body).he === 'המניות עלו היום', 'translate: all the parts of a sentence');
+  google = { gtx: 429, dict: 200, he: 'Stocks rise' };
+  const noHe = await askT('/api/translate?q=Stocks');
+  ok(noHe.statusCode === 502 && /429/.test(noHe.body) && noHe.headers['cache-control'] === 'no-store', 'translate: English back is a failure, told and not kept');
+  let lastT = 0;
+  for (let i = 0; i < 420 && lastT !== 429; i += 1) lastT = (await askT('/api/translate?q=Stocks')).statusCode;
+  ok(lastT === 429, 'translate: a flood is stopped');
+  translate._reset();
   global.fetch = siteFetch;
 
   console.log(`pages: ${passed} passed, ${failed} failed`);

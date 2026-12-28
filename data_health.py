@@ -881,6 +881,31 @@ def check_extras(cur) -> List[dict]:
             ipo_line(*got.get("ipo-source", (None, None)))]
 
 
+TRANSLATE_URL = "https://swing-desk-tau.vercel.app/api/translate"
+
+
+def translate_line(status: Optional[int], body: Optional[dict]) -> dict:
+    """v113: the way api_server.py translates when Google refuses its own address (api/translate.js)."""
+    he = (body or {}).get("he") or ""
+    if status == 200 and re.search(r"[א-ת]", he):
+        return _line("translate.vercel", "ok", f"answers ({(body or {}).get('via')}): {he[:80]}")
+    return _line("translate.vercel", "warn", f"no translation: HTTP {status}, {(body or {}).get('failed') or (body or {}).get('error')}")
+
+
+def fetch_translate(today: date) -> dict:
+    """A sentence with the date in it: the function keeps its answers, and an old one would hide a failure."""
+    try:
+        r = requests.get(TRANSLATE_URL, params={"q": f"Stocks rise slightly on {today.strftime('%B %d, %Y')}"}, timeout=20,
+                         headers={"User-Agent": "swing-desk-jobs"})
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        return translate_line(r.status_code, body)
+    except requests.RequestException as e:
+        return translate_line(None, {"error": type(e).__name__})
+
+
 def check_db_size(cur) -> List[dict]:
     """v34: nothing watched the database's size, and news and scan rows are never deleted."""
     cur.execute("SELECT pg_database_size(current_database()) / 1048576 AS mb")
@@ -925,6 +950,7 @@ def main() -> int:
         return 1
     members = {"sp500": fetch_members(SP500_URL), "nasdaq100": fetch_members(NASDAQ100_URL)}
     now = datetime.now(timezone.utc)
+    translate = fetch_translate(now.date())
     conn = psycopg2.connect(db_url)        # opened only now, after the downloads (Neon auto-suspend)
     conn.autocommit = True                 # a failed query must not block the checks after it
     try:
@@ -944,6 +970,7 @@ def main() -> int:
                           ("claims", lambda: check_claims(cur)),
                           ("deal_stocks", lambda: check_deal_stocks(cur)),
                           ("extras", lambda: check_extras(cur)),
+                          ("translate", lambda: [translate]),
                           ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):
             try:

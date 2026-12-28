@@ -2856,6 +2856,7 @@ async function rerenderDeepDiveForLang(){
       if(token !== _ddLangToken || _ddState !== st) return; // a newer switch or search took over
       st.news = news;
       renderDdNews(news);
+      ddNewsHeInBrowser(news, () => token === _ddLangToken && _ddState === st);
     });
   renderDeepDive(st.quote, st.sector, st.signals, st.news);
   renderTechnicalSetup(st.setupData, 'dd-technical-setup-section');
@@ -3027,6 +3028,7 @@ async function loadDeepDive(){
       if(!current() || lang !== drawnLang) return;     // after a language switch rerenderDeepDiveForLang fetches its own
       st.news = news;
       renderDdNews(news);
+      ddNewsHeInBrowser(news, () => current() && lang === drawnLang);
     });
     const loadingHtml = (title) => `<div class="dd-section-title">${title}</div><div class="bt-empty" style="padding:10px 0;">${UI[lang].loading}</div>`;
     const secEl = document.getElementById('dd-sector-compare-section');
@@ -3333,6 +3335,19 @@ function ddNewsHtml(news){
         <div class="meta">${newsMeta(n)}</div>
       </div>
     `).join('');
+}
+// v113: a headline the server could not translate is translated here, in the visitor's browser (like the article preview since
+// v19c). One at a time; after the first one that fails the rest stay in English.
+async function ddNewsHeInBrowser(news, stillHere){
+  if(lang !== 'he') return;
+  for(const n of news || []){
+    if(!n.title || /[א-ת]/.test(n.title)) continue;
+    const he = await translateHeBrowser(n.title);
+    if(!stillHere() || lang !== 'he' || !/[א-ת]/.test(he)) return;
+    n.title_en = n.title_en || n.title;
+    n.title = he;
+    renderDdNews(news);
+  }
 }
 function renderDdNews(news){
   const box = document.getElementById('dd-news-list');

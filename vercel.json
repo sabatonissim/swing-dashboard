@@ -2,7 +2,8 @@
   "trailingSlash": false,
   "functions": {
     "api/page.js": { "includeFiles": "index.html" },
-    "api/ratings.js": { "regions": ["fra1"] }
+    "api/ratings.js": { "regions": ["fra1"] },
+    "api/translate.js": { "regions": ["fra1"] }
   },
   "rewrites": [
     { "source": "/stock/:ticker", "destination": "/api/page?kind=stock&lang=en&ticker=:ticker" },

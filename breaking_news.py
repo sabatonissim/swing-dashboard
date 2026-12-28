@@ -204,7 +204,7 @@ _STRIKE_NOT = re.compile(
     r"leaders|oppose[sd]?|if|rejects?|concern\w*|joint|exercises?|drills?|cyber\w*|visas?|workers?|unions?|"
     # measured on 2,250 headlines of 10 months: strikes of others that Trump talks about, a killed gang leader, a hit base
     r"ukrain\w*|ukraine[’']s|kyiv|zelensk\w*|iran\w*|iran[’']s|planning|plans?|possible|likely|brace|gang|cartel|leader|isil|isis|"
-    r"militants?|base|injured|wounded|briefing|calls on|halt|big blow|more strikes|new strikes|reportedly|options|potential|no|suspected|strike group)\b", re.I)
+    r"militants?|base|injured|wounded|briefing|calls on|halt|big blow|more strikes|new strikes|reportedly|options|potential|no|suspected|strike group|experts?|violat\w*|illegal\w*|analysts?|opinion|legality)\b", re.I)
 
 
 def strike_place(title: str) -> Optional[str]:
@@ -218,6 +218,19 @@ def strike_place(title: str) -> Optional[str]:
             place = next(k for k, p in _PLACES.items() if re.fullmatch(p, got, re.I))
             return None if place in ONGOING_WARS else place
     return None
+
+
+_PLACES_HE = {"cuba": "קובה", "venezuela": "ונצואלה", "china": "סין", "taiwan": "טאיוואן", "north_korea": "צפון קוריאה",
+              "south_korea": "דרום קוריאה", "russia": "רוסיה", "mexico": "מקסיקו", "colombia": "קולומביה", "panama": "פנמה",
+              "greenland": "גרינלנד", "qatar": "קטר", "saudi": "ערב הסעודית", "turkey": "טורקיה", "pakistan": "פקיסטן",
+              "india": "הודו", "japan": "יפן", "poland": "פולין", "nigeria": "ניגריה"}
+
+
+def fallback_he(key: str, ticker: Optional[str] = None) -> str:
+    """v112b (28.12.2026: all three translation services answered 429 to the server all day, and an alert went out in English):
+    the event in Hebrew without a translator, from the rule that found it."""
+    place = _PLACES_HE.get(key.split(":", 1)[1]) if ":" in key else None
+    return f"דיווחים בכלי תקשורת מרכזיים: {label(key, 'he')}" + (f", {place}" if place else "") + (f" ({ticker})" if ticker else "")
 
 
 def label(key: str, lang: str) -> str:
@@ -322,9 +335,13 @@ class Detector:
         return list(dict.fromkeys(changed))
 
 
+_EXPLAINER = re.compile(r"^(why|how|what|where|who|can|did|is|watch|live|photos?|maps?|video|podcast)\b|\b(what we know|what to know|explained|"
+                        r"timeline|in photos|in maps)\b|\?", re.I)
+
+
 def headline_of(group: dict) -> dict:
-    """The headline to show: a major outlet's, the earliest."""
-    items = sorted(group["items"], key=lambda i: (not is_major(i["outlet"]), i["published"]))
+    """The headline to show: a major outlet's, the earliest; one that tells what happened before an explainer about it."""
+    items = sorted(group["items"], key=lambda i: (not is_major(i["outlet"]), bool(_EXPLAINER.search(i["title"])), i["published"]))
     return items[0]
 
 

@@ -2384,7 +2384,16 @@ def _translate_mymemory(src: str) -> Optional[str]:
     return (data.get("responseData") or {}).get("translatedText") or None
 
 
-_TRANSLATORS = (("google gtx", _translate_gtx), ("google dict", _translate_dict), ("mymemory", _translate_mymemory))
+def _translate_vercel(src: str) -> Optional[str]:
+    """v113 (28.12.2026: Google and MyMemory answered 429 to every request from this server's address): the same question
+    through our own function on Vercel (api/translate.js), which also keeps each answer for 30 days."""
+    resp = requests.get(f"{push_alerts.SITE}/api/translate", params={"q": src[:700]}, headers={"User-Agent": "swing-desk-server"}, timeout=9)
+    resp.raise_for_status()
+    return resp.json().get("he") or None
+
+
+_TRANSLATORS = (("google gtx", _translate_gtx), ("google dict", _translate_dict), ("vercel", _translate_vercel),
+                ("mymemory", _translate_mymemory))
 
 
 def _translate_note(name: str, error: Optional[str]) -> None:
@@ -2402,8 +2411,11 @@ def translate_health() -> dict:
     """`live.stock_news.translate` in /api/data-health: which translation service answers from this server."""
     now = time.time()
     with _translate_lock:
-        return {name: {"ok": s["ok"], "failed": s["failed"], "paused": s["until"] > now, "last_error": s["last_error"]}
-                for name, s in _translate_state.items()}
+        out = {name: {"ok": s["ok"], "failed": s["failed"], "paused": s["until"] > now, "last_error": s["last_error"]}
+               for name, s in _translate_state.items()}
+    # v112b: nothing said so while every service refused the server, and Hebrew visitors got English headlines
+    down = len(out) == len(_TRANSLATORS) and all(s["paused"] for s in out.values())
+    return {**out, "status": "warn" if down else "ok"}
 
 
 def _translate_headline_free(text: str) -> str:
@@ -7249,7 +7261,7 @@ def _brk_send(ref: str, key: str, ticker: Optional[str], text_en: str, outlets: 
     def payload(lang):
         en = lang == "en"
         title = ("Market-moving news · " if en else "חדשות שמזיזות שוק · ") + (f"{ticker} · " if ticker else "") + (lab_en if en else lab_he)
-        lines = [(text_en if en else (text_he or text_en))[:260]]
+        lines = [(text_en if en or not text_en else (text_he or breaking_news.fallback_he(key, ticker)))[:260]]
         if src:
             lines.append(src)
         if move:
@@ -7531,7 +7543,7 @@ def breaking_health() -> dict:
                    + (f"; market move last checked {mv['checked_at']}: {mv.get('moves')}" if mv.get("checked_at") else "")
                    + (f"; feeds not answering: {', '.join(dead)}" if dead else "") + ("; no check in 15 min" if late else "")
                    + ("; index prices not answering" if move_dead else "") + (f"; market move error {mv['error']}" if mv.get("error") else "")
-                   + (f"; an alert went out in English, no translation: {b['untranslated']}" if b["untranslated"] else ""))
+                   + (f"; an alert went out without its headline, no translation: {b['untranslated']}" if b["untranslated"] else ""))
     return b
 
 

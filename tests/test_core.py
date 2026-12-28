@@ -5803,6 +5803,13 @@ def test_v112_the_start_of_a_military_action_is_an_event():
               "US military strike kills top Venezuelan cartel leader", "12 U.S. Troops Injured in Attack on Saudi Base, Officials Say", "Trump threatens further strikes if Cuba responds to US attacks"):
         assert bn.strike_place(t) is None, t
     assert bn.match("Morning Call Sheet: Cuba strike, chip export controls and Fed policy risks") == []
+    # v112b: the alert of 28.12 15:41Z was made of reactions, 8 hours after the strike
+    assert bn.strike_place("Experts see US attack on Cuba as a violation of international law") is None
+    at = datetime(2026, 12, 28, 7, 0, tzinfo=timezone.utc)
+    items = [{"title": "What we know about the US strikes on Cuba", "outlet": "CNBC", "published": at},
+             {"title": "Trump announces strike on Cuba", "outlet": "Reuters", "published": at + timedelta(minutes=9)}]
+    assert bn.headline_of({"items": items})["outlet"] == "Reuters"
+    assert set(bn._PLACES_HE) == set(bn._PLACES) - set(bn.ONGOING_WARS)
     assert bn.label("us_strike:cuba", "he") == "תקיפה צבאית" and bn.label("war", "en") == "War / attack"
     alert = {"key": "us_strike:cuba", "ticker": None, "titles": [_CUBA[1][1]]}
     assert bn.alert_covers("US launches 'precision strike' against Cuba, Trump says", alert)
@@ -5850,7 +5857,16 @@ def test_v112_alert_in_hebrew_and_not_twice_after_a_restart(api, monkeypatch):
     assert api._brk_load_sent(now) is True
     assert api._BRK["last_sent"] == {"us_strike:cuba:-": now - timedelta(hours=20)}
     monkeypatch.setitem(api._BRK, "untranslated", {"at": "2026-12-28T07:36", "text": "x"})
-    assert "went out in English" in api.breaking_health()["detail"]
+    assert "without its headline" in api.breaking_health()["detail"]
+
+    # v112b: no translator at all — the event is still told in Hebrew, never the English headline
+    got = []
+    monkeypatch.setattr(api, "_brk_translate", lambda t: "")
+    monkeypatch.setattr(api.push_alerts, "notify_breaking", lambda conn, ref, make: got.extend([make("he"), make("en")]) or 1)
+    monkeypatch.setattr(api.push_alerts, "ready", lambda: False)
+    api._brk_send("brk:t", "us_strike:cuba", None, "Trump announces strike on Cuba", ["CNBC", "Reuters"], None)
+    assert got[0]["body"] == "דיווחים בכלי תקשורת מרכזיים: תקיפה צבאית, קובה\nCNBC, Reuters"
+    assert got[1]["body"].startswith("Trump announces")
 
 
 def test_v112_a_military_strike_is_not_a_labor_strike():
@@ -5859,6 +5875,17 @@ def test_v112_a_military_strike_is_not_a_labor_strike():
     assert "attack’ on Cuba" in prep_en("Donald Trump says US has launched ‘precision strike’ on Cuba")
     assert prep_en("US dockworkers union strike against ports begins") == "US dockworkers union strike against ports begins"
     assert prep_en("US strikes Cuba") == "US strikes Cuba"
+    assert prep_en("US stocks open lower following strikes on Cuba") == "US stocks open lower following attacks on Cuba"
+
+
+def test_v113_the_translation_route_is_checked_every_morning():
+    import data_health as dh
+    assert dh.translate_line(200, {"he": "המניות עולות", "via": "gtx"})["status"] == "ok"
+    bad = dh.translate_line(502, {"error": "no translation", "failed": {"gtx": "HTTP 429"}})
+    assert bad["status"] == "warn" and "429" in bad["detail"]
+    assert dh.translate_line(404, None)["status"] == "warn" and dh.translate_line(None, {"error": "Timeout"})["status"] == "warn"
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert html.count("ddNewsHeInBrowser(news, ") == 3           # the function and the two places that draw the list
 
 
 def test_v90_breaking_confirmation():
@@ -7182,7 +7209,7 @@ def test_v107_a_stock_bought_for_cash_gets_a_message(api, monkeypatch):
 
 def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monkeypatch):
     """SNOW, 24.12.2026: 20 s of translation, each headline waiting for the same silent services."""
-    asked, dead, clock = [], {"googleapis", "clients5"}, [1000.0]
+    asked, dead, clock = [], {"googleapis", "clients5", "vercel"}, [1000.0]
 
     class Answer:
         def __init__(self, data): self.data = data
@@ -7190,12 +7217,13 @@ def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monk
         def json(self): return self.data
 
     def get(url, params=None, **k):
-        host = next(h for h in ("googleapis", "clients5", "mymemory") if h in url)
+        host = next(h for h in ("googleapis", "clients5", "vercel", "mymemory") if h in url)
         asked.append(host)
         if host in dead:
             raise api.requests.exceptions.ReadTimeout("no answer from https://secret-looking-address")
         he = "תרגום של " + params["q"]
-        return Answer({"googleapis": [[[he]]], "clients5": [he], "mymemory": {"responseStatus": 200, "responseData": {"translatedText": he}}}[host])
+        return Answer({"googleapis": [[[he]]], "clients5": [he], "vercel": {"he": he, "via": "gtx"},
+                       "mymemory": {"responseStatus": 200, "responseData": {"translatedText": he}}}[host])
     monkeypatch.setattr(api.requests, "get", get)
     monkeypatch.setattr(api, "_translate_state", {})
     monkeypatch.setattr(api, "_headline_translation_cache", {})
@@ -7213,10 +7241,18 @@ def test_v108_a_translation_service_that_does_not_answer_is_left_alone(api, monk
     assert tr("Back again") == "תרגום של Back again" and asked == ["googleapis"]
     assert not api.translate_health()["google gtx"]["paused"]
 
-    dead.update({"googleapis", "clients5", "mymemory"})   # nobody answers: English, and then one try per headline, not three
+    # v113: Google refuses the server's address (28.12.2026): our function on Vercel answers, MyMemory is not needed
+    dead.update({"googleapis", "clients5"})
+    asked.clear()
+    for i in range(4):
+        assert tr(f"Through Vercel {i}") == f"תרגום של Through Vercel {i}"
+    assert asked.count("vercel") == 4 and "mymemory" not in asked and api.translate_health()["status"] == "ok"
+
+    dead.update({"vercel", "mymemory"})                   # nobody answers: English, and then one try per headline, not four
     assert tr("One") == "One" and tr("Two") == "Two"
     asked.clear()
     assert tr("Three") == "Three" and len(asked) == 1
+    assert api.translate_health()["status"] == "warn"
     dead.clear()
     assert tr("Three") == "תרגום של Three"                # the English was not kept
 
