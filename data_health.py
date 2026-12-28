@@ -58,7 +58,9 @@ FUND_MCAP_MAX_RATIO = 1.5       # wider than the 1.3 fundamentals.py corrects at
 DB_SIZE_WARN_MB, DB_SIZE_FAIL_MB = 700, 900   # the free Neon plan: 1 GB per project (its pricing page, 4.11.2026)
 BIG_COMPANY_CAP = 10e9          # a company this large with under PROFILE_MIN_STAFF employees: the figure is wrong
 PROFILE_MIN_STAFF = 500
-PROFILE_STAFF_CHECKED = {"RGLD"}   # read in the annual report: Royal Gold owns royalties and really has 39 employees (6.11.2026)
+# read in the annual reports, really this few: Royal Gold owns royalties, 39 (6.11.2026); Healthpeak 411 and Host Hotels 162 own
+# buildings others run, Spyre 102 has no product yet (28.12.2026)
+PROFILE_STAFF_CHECKED = {"RGLD", "DOC", "HST", "SYRE"}
 KEEP_DAYS = 60
 # v38: db_meter.py counts what each part reads; a connection's handshake is not counted there (~5 KB, an estimate: the
 # server certificates + login). 5 GB a month = ~160 MB a day; a day over 100 = more than 3 GB a month at that pace.

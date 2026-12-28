@@ -5293,6 +5293,26 @@ def _cal_fixture(name):
     return (FIXTURES / f"cal_{name}.html").read_text(encoding="utf-8")
 
 
+def test_v111_nyse_page_of_2027_to_2029():
+    """28.12.2026: the page moved to 2027-2029 with "--" for a year without the holiday, and with "Tuesday, July 5" for 2028
+    (a Wednesday; the holiday is the 4th). Its own text."""
+    import calendar_refresh as cr
+    page = """Trading Hours Holiday 1 2027 2028 2029 New Year's Day Friday, January 1 -- 2 Monday, January 1
+    Martin Luther King, Jr. Day Monday, January 18 Monday, January 17 Monday, January 15
+    Washington's Birthday Monday, February 15 Monday, February 21 Monday, February 19
+    Good Friday Friday, March 26 3 Friday, April 14 3 Friday, March 30 3 Memorial Day Monday, May 31 Monday, May 29 Monday, May 28
+    Juneteenth National Independence Day Friday, June 18 4 (Juneteenth National Independence Day observed)
+    Monday, June 19 4 (Juneteenth National Independence Day observed) Tuesday, June 19 4 (Juneteenth National Independence Day observed)
+    Independence Day Monday, July 5 (Independence Day observed) Tuesday, July 5 5 (Independence Day observed)
+    Wednesday, July 5 5 (Independence Day observed) Labor Day Monday, September 6 Monday, September 4 Monday, September 3
+    Thanksgiving Day Thursday, November 25 6 Thursday, November 23 6 Thursday, November 22 6
+    Christmas Day Friday, December 24 7 Monday, December 25 Tuesday, December 25 8 NYSE Arca Equities operates"""
+    nyse = cr.parse_nyse_page(page)
+    assert [len(nyse[y]) for y in (2027, 2028, 2029)] == [10, 9, 10]
+    assert "2028-07-04" in nyse[2028] and "2029-07-04" in nyse[2029] and "2027-07-05" in nyse[2027]
+    assert cr.holiday_differences(nyse) == []
+
+
 def test_v82_calendar_parsers_on_the_real_pages():
     """v82: the official pages as they were on 7.12.2026 (trimmed) — the parsers must read what we copied by hand on 1.12."""
     import calendar_refresh as cr

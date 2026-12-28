@@ -193,16 +193,21 @@ def parse_nyse_page(page: str) -> Dict[int, List[str]]:
     out: Dict[int, List[str]] = {y: [] for y in years}
     for k, (p, name) in enumerate(pos):
         seg = body[p:pos[k + 1][0] if k + 1 < len(pos) else p + 400]
-        cells = re.findall(r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+([A-Z][a-z]+)\s+(\d{1,2})|(—)", seg)[:3]
+        # v111b: "--" since the page moved to 2027-2029 (28.12.2026); it was "—"
+        cells = re.findall(r"(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,\s+([A-Z][a-z]+)\s+(\d{1,2})|(—|–|--)", seg)[:3]
         if len(cells) != 3:
             return {}
-        for y, (mon, day, dash) in zip(years, cells):
+        for y, (wday, mon, day, dash) in zip(years, cells):
             if dash or not _month(mon):
                 continue
             try:
-                out[y].append(date(y, _month(mon), int(day)).isoformat())
+                d = date(y, _month(mon), int(day))
             except ValueError:
                 return {}
+            # v111b: the page itself had "Tuesday, July 5" for 2028, a Wednesday: the day beside it that fits the weekday
+            want = ("Mon", "Tues", "Wednes", "Thurs", "Fri", "Satur", "Sun").index(wday)
+            d = next((x for x in (d, d - timedelta(days=1), d + timedelta(days=1)) if x.weekday() == want), d)
+            out[y].append(d.isoformat())
     return out
 
 
