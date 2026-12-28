@@ -592,7 +592,7 @@
   .tour-card .t-btns button.next{background:var(--btn);border-color:var(--btn);color:var(--on-btn);font-weight:700;}
   /* v24: my portfolio + trade journal */
   .pf-bar{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;}
-  .pf-bar .al-btn.primary{margin-top:0;}
+  .pf-bar .al-btn.primary{margin-top:0;} .pf-btns{display:flex;gap:8px;flex-wrap:wrap;}
   .pf-table td,.pf-table th{white-space:nowrap;}
   .pf-table td.note{white-space:normal;min-width:120px;max-width:260px;font-size:11.5px;color:var(--text-dim);}
   .pf-tk{font-family:'JetBrains Mono','Heebo',monospace;font-weight:700;cursor:pointer;color:var(--text);}
@@ -9629,11 +9629,16 @@ function pfStat(k, v, sub, cls){
   return `<div class="hx-stat"><div class="k">${k}</div><div class="v ${cls || ''}" dir="ltr">${v}</div><div class="s">${sub || '&nbsp;'}</div></div>`;
 }
 
+function pfBarButtons(){
+  const en = lang==='en';
+  return `<span class="pf-btns">${pfTrades.length ? `<button class="al-btn" onclick="exportTradesExcel()">${en ? 'Export to Excel' : 'ייצוא לאקסל'}</button>` : ''}<button class="al-btn primary" onclick="openTradeForm()">${en ? '+ New trade' : '+ עסקה חדשה'}</button></span>`;
+}
+
 function pfOpenHtml(){
   const en = lang==='en';
   const open = pfTrades.filter(t => !t.closed_on);
   const bar = `<div class="pf-bar"><span class="pf-sub">${en ? `${open.length} open position${open.length === 1 ? '' : 's'}` : `${open.length} פוזיציות פתוחות`}${pfQuotesAt ? ' · ' + (en ? 'prices ' : 'מחירים ') + new Date(pfQuotesAt).toLocaleTimeString(en ? 'en-US' : 'he-IL', {hour:'2-digit', minute:'2-digit'}) : ''}</span>
-    <button class="al-btn primary" onclick="openTradeForm()">${en ? '+ New trade' : '+ עסקה חדשה'}</button></div>`;
+    ${pfBarButtons()}</div>`;
   if(!open.length){
     return bar + `<div class="hx-card"><div class="al-text">${en
       ? 'No open positions. Add a trade with "New trade", or from a stock\'s analysis page ("Log a trade").'
@@ -9695,19 +9700,8 @@ function pfClosedInPeriod(){
   return closed.filter(t => t.closed_on >= from);
 }
 
-function pfJournalHtml(){
-  const en = lang==='en';
-  const closed = pfClosedInPeriod();
-  const periodSel = `<select class="backtest-pattern-select" style="width:auto" onchange="pfPeriod=this.value;renderPortfolio()">${
-    [['all', en ? 'All time' : 'כל הזמן'], ['ytd', en ? 'This year' : 'השנה'], ['90', en ? 'Last 90 days' : '90 יום אחרונים'], ['30', en ? 'Last 30 days' : '30 יום אחרונים']]
-      .map(([v, l]) => `<option value="${v}" ${pfPeriod === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  const bar = `<div class="pf-bar"><span style="display:flex;gap:8px;align-items:center">${periodSel}${closed.length ? `<button class="pf-act" onclick="exportTradesCsv()">${en ? 'Export CSV' : 'ייצוא CSV'}</button>` : ''}</span>
-    <button class="al-btn primary" onclick="openTradeForm()">${en ? '+ New trade' : '+ עסקה חדשה'}</button></div>`;
-  if(!closed.length){
-    return bar + `<div class="hx-card"><div class="al-text">${en
-      ? 'No closed trades in this period. When you close a position (the "Close" button in the portfolio) it moves here, with your statistics.'
-      : 'אין עסקאות סגורות בתקופה הזו. כשסוגרים פוזיציה (כפתור "סגירה" בתיק) היא עוברת לכאן, עם הסטטיסטיקה שלכם.'}</div></div>`;
-  }
+// The numbers of the closed trades: the journal and the Excel file show the same ones.
+function pfClosedStats(closed){
   const calc = closed.map(t => ({t, c: pfCalc(t)}));
   const wins = calc.filter(x => x.c.pnl > 0), losses = calc.filter(x => x.c.pnl < 0);
   const sum = a => a.reduce((s, x) => s + x, 0);
@@ -9716,6 +9710,23 @@ function pfJournalHtml(){
   const grossWin = sum(wins.map(x => x.c.pnl)), grossLoss = -sum(losses.map(x => x.c.pnl));
   const pf = grossLoss > 0 ? grossWin / grossLoss : null;
   const rs = calc.filter(x => x.c.r != null).map(x => x.c.r);
+  return {calc, wins, losses, sum, avg, total, grossWin, pf, rs};
+}
+
+function pfJournalHtml(){
+  const en = lang==='en';
+  const closed = pfClosedInPeriod();
+  const periodSel = `<select class="backtest-pattern-select" style="width:auto" onchange="pfPeriod=this.value;renderPortfolio()">${
+    [['all', en ? 'All time' : 'כל הזמן'], ['ytd', en ? 'This year' : 'השנה'], ['90', en ? 'Last 90 days' : '90 יום אחרונים'], ['30', en ? 'Last 30 days' : '30 יום אחרונים']]
+      .map(([v, l]) => `<option value="${v}" ${pfPeriod === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const bar = `<div class="pf-bar"><span style="display:flex;gap:8px;align-items:center">${periodSel}</span>
+    ${pfBarButtons()}</div>`;
+  if(!closed.length){
+    return bar + `<div class="hx-card"><div class="al-text">${en
+      ? 'No closed trades in this period. When you close a position (the "Close" button in the portfolio) it moves here, with your statistics.'
+      : 'אין עסקאות סגורות בתקופה הזו. כשסוגרים פוזיציה (כפתור "סגירה" בתיק) היא עוברת לכאן, עם הסטטיסטיקה שלכם.'}</div></div>`;
+  }
+  const {calc, wins, losses, sum, avg, total, grossWin, pf, rs} = pfClosedStats(closed);
   const best = calc.reduce((b, x) => !b || x.c.pct > b.c.pct ? x : b, null);
   const worst = calc.reduce((b, x) => !b || x.c.pct < b.c.pct ? x : b, null);
   const stats = `<div class="rg-grid" style="margin:0 0 10px">
@@ -9765,17 +9776,166 @@ function pfJournalHtml(){
       : 'התוצאות כוללות את העמלות שהזנתם. R = התוצאה למניה ÷ הסיכון שתוכנן למניה (רק לעסקאות עם סטופ). מחושב מהרישום שלכם.'}</div>`;
 }
 
-function exportTradesCsv(){
-  const cols = ['ticker', 'side', 'opened_on', 'entry_price', 'shares', 'stop', 'target', 'closed_on', 'exit_price', 'fees', 'setup', 'note'];
-  const cell = v => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const csv = '﻿' + [cols.join(',')].concat((pfTrades || []).map(t => cols.map(c => cell(t[c])).join(','))).join('\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
-  a.download = `swing-desk-trades-${_pfToday()}.csv`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+// ---- v111: the whole portfolio as a real Excel file (.xlsx), made in the browser: no library, no request to the server.
+// An .xlsx is a zip of small XML files; they are stored uncompressed. Text is always written as text (inlineStr), so a note
+// that starts with "=" is never run as a formula. The results are formulas over the row's own cells, with their value saved.
+function _xlCrc(b){
+  let c = -1;
+  for(let i = 0; i < b.length; i++){ c ^= b[i]; for(let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+  return (c ^ -1) >>> 0;
+}
+function _xlZip(files){
+  const te = new TextEncoder(), out = [], dir = [];
+  let at = 0;
+  const rec = (len, vals) => { const v = new DataView(new ArrayBuffer(len)); vals.forEach(([o, n, x]) => n === 4 ? v.setUint32(o, x, true) : v.setUint16(o, x, true)); return new Uint8Array(v.buffer); };
+  files.forEach(([name, text]) => {
+    const n = te.encode(name), d = te.encode(text), crc = _xlCrc(d);
+    const same = o => [[o, 2, 20], [o + 2, 2, 0], [o + 4, 2, 0], [o + 6, 2, 0], [o + 8, 2, 0x5C21], [o + 10, 4, crc], [o + 14, 4, d.length], [o + 18, 4, d.length], [o + 22, 2, n.length]];
+    out.push(rec(30, [[0, 4, 0x04034b50], ...same(4)]), n, d);
+    dir.push(rec(46, [[0, 4, 0x02014b50], [4, 2, 20], ...same(6), [42, 4, at]]), n);
+    at += 30 + n.length + d.length;
+  });
+  const size = dir.reduce((s, x) => s + x.length, 0);
+  return new Blob([...out, ...dir, rec(22, [[0, 4, 0x06054b50], [8, 2, files.length], [10, 2, files.length], [12, 4, size], [16, 4, at]])],
+    {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+const _xlEsc = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const _xlCol = i => (i > 25 ? String.fromCharCode(64 + Math.floor(i / 26)) : '') + String.fromCharCode(65 + i % 26);
+const XL_STYLE = {head: 1, date: 2, usd: 3, pnl: 4, pct: 5, r: 6, text: 7, title: 8, num: 9};
+// a cell: null, a text, a number, or {v, s: style, f: formula, d: 'YYYY-MM-DD'}
+function _xlCell(cell, ref){
+  const c = cell !== null && typeof cell === 'object' ? cell : {v: cell};
+  const s = c.s ? ` s="${XL_STYLE[c.s]}"` : '';
+  if(c.d) return `<c r="${ref}" s="${XL_STYLE.date}"><v>${Date.parse(c.d + 'T00:00:00Z') / 86400000 + 25569}</v></c>`;
+  const num = typeof c.v === 'number' && isFinite(c.v);
+  if(c.f) return `<c r="${ref}"${s}${num ? '' : ' t="str"'}><f>${_xlEsc(c.f)}</f><v>${num ? c.v : ''}</v></c>`;
+  if(num) return `<c r="${ref}"${s}><v>${c.v}</v></c>`;
+  if(c.v == null || c.v === '') return s ? `<c r="${ref}"${s}/>` : '';
+  return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${_xlEsc(c.v)}</t></is></c>`;
+}
+// sheets: [{name, rows: [[cell...]...], widths: [...], table: true = first row stays on screen and can be filtered}]
+function _xlFile(sheets, rtl){
+  const ns = 'http://schemas.openxmlformats.org/', main = `xmlns="${ns}spreadsheetml/2006/main"`, xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const ct = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
+  const files = [
+    ['[Content_Types].xml', `${xml}<Types xmlns="${ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${ct}sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${ct}styles+xml"/>${
+      sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${ct}worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels', `${xml}<Relationships xmlns="${ns}package/2006/relationships"><Relationship Id="rId1" Type="${ns}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `${xml}<workbook ${main} xmlns:r="${ns}officeDocument/2006/relationships"><sheets>${
+      sheets.map((s, i) => `<sheet name="${_xlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `${xml}<Relationships xmlns="${ns}package/2006/relationships">${
+      sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="${ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${ns}officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', `${xml}<styleSheet ${main}><numFmts count="5"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="166" formatCode="&quot;$&quot;#,##0.00;[Red]\\-&quot;$&quot;#,##0.00"/><numFmt numFmtId="167" formatCode="0.0%;[Red]\\-0.0%"/><numFmt numFmtId="168" formatCode="0.00&quot;R&quot;;[Red]\\-0.00&quot;R&quot;"/></numFmts>` +
+      `<fonts count="3"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font><font><b/><sz val="14"/><name val="Arial"/></font></fonts>` +
+      `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3E8EF"/><bgColor indexed="64"/></patternFill></fill></fills>` +
+      `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="10">` +
+      [[0, 0, 0], [0, 1, 2, '<alignment horizontal="center" vertical="center" wrapText="1"/>'], [164, 0, 0], [165, 0, 0], [166, 0, 0], [167, 0, 0], [168, 0, 0],
+       [0, 0, 0, '<alignment vertical="top" wrapText="1"/>'], [0, 2, 0], [2, 0, 0]]
+        .map(([n, f, l, a]) => `<xf numFmtId="${n}" fontId="${f}" fillId="${l}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"${a ? ` applyAlignment="1">${a}</xf>` : '/>'}`).join('') +
+      `</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+  ];
+  sheets.forEach((s, i) => {
+    const last = s.table ? `A1:${_xlCol(s.rows[0].length - 1)}${s.rows.length}` : '';
+    files.push([`xl/worksheets/sheet${i + 1}.xml`, `${xml}<worksheet ${main}><sheetViews><sheetView workbookViewId="0"${rtl ? ' rightToLeft="1"' : ''}${i === 0 ? ' tabSelected="1"' : ''}>${
+      s.table ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' : ''}</sheetView></sheetViews><cols>${
+      s.widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${
+      s.rows.map((r, y) => `<row r="${y + 1}">${r.map((c, x) => _xlCell(c, _xlCol(x) + (y + 1))).join('')}</row>`).join('')}</sheetData>${
+      s.table ? `<autoFilter ref="${last}"/>` : ''}</worksheet>`]);
+  });
+  // bookViews: without it some programs refuse a sheet view that points at window 0
+  files[2][1] = files[2][1].replace('<sheets>', '<bookViews><workbookView/></bookViews><sheets>');
+  return _xlZip(files);
 }
 
+function pfExcelSheets(){
+  const en = lang==='en', today = _pfToday();
+  const L = (e, h) => en ? e : h;
+  const short = L('Short', 'שורט'), side = t => t.side === 'short' ? short : L('Long', 'לונג');
+  const head = a => a.map(v => ({v, s: 'head'}));
+  const usd = v => ({v, s: 'usd'}), txt = v => ({v, s: 'text'});
+  const calcF = (f, v, s) => ({f, v: v == null || !isFinite(v) ? null : v, s});
+  const frac = v => v == null ? null : v / 100;
+  const byDate = (a, b, k) => a[k] < b[k] ? -1 : a[k] > b[k] ? 1 : a.id - b.id;
+
+  const open = pfTrades.filter(t => !t.closed_on).sort((a, b) => byDate(a, b, 'opened_on'));
+  const openRows = open.map((t, i) => {
+    const n = i + 2, q = pfQuotes[t.ticker], price = q && q.price != null ? q.price : null, c = pfCalc(t, price);
+    const dir = `IF(B${n}="${short}",-1,1)`, ev = pfEarnings[t.ticker];
+    return [t.ticker, side(t), {d: t.opened_on}, t.shares, usd(t.entry_price), usd(price), usd(t.stop), usd(t.target), usd(Number(t.fees) || 0),
+      calcF(`D${n}*E${n}`, c.cost, 'usd'),
+      calcF(`IF(F${n}="","",D${n}*F${n})`, price != null ? price * t.shares : null, 'usd'),
+      calcF(`IF(F${n}="","",${dir}*(F${n}-E${n})*D${n}-I${n})`, c.pnl, 'pnl'),
+      calcF(`IF(F${n}="","",${dir}*(F${n}/E${n}-1))`, frac(c.pct), 'pct'),
+      calcF(`IF(OR(F${n}="",G${n}=""),"",IF(${dir}*(E${n}-G${n})>0,${dir}*(F${n}-E${n})/(${dir}*(E${n}-G${n})),""))`, c.r, 'r'),
+      calcF(`IF(OR(F${n}="",G${n}=""),"",G${n}/F${n}-1)`, price != null && t.stop != null ? t.stop / price - 1 : null, 'pct'),
+      calcF(`IF(OR(F${n}="",H${n}=""),"",H${n}/F${n}-1)`, price != null && t.target != null ? t.target / price - 1 : null, 'pct'),
+      c.days, ev && ev.date ? {d: ev.date} : null, txt(t.setup), txt(t.note)];
+  });
+  const closed = pfTrades.filter(t => t.closed_on).sort((a, b) => byDate(a, b, 'closed_on'));
+  const closedRows = closed.map((t, i) => {
+    const n = i + 2, c = pfCalc(t), dir = `IF(B${n}="${short}",-1,1)`;
+    return [t.ticker, side(t), {d: t.opened_on}, {d: t.closed_on}, t.shares, usd(t.entry_price), usd(t.exit_price), usd(t.stop), usd(t.target), usd(Number(t.fees) || 0),
+      calcF(`${dir}*(G${n}-F${n})*E${n}-J${n}`, c.pnl, 'pnl'),
+      calcF(`${dir}*(G${n}/F${n}-1)`, frac(c.pct), 'pct'),
+      calcF(`IF(H${n}="","",IF(${dir}*(F${n}-H${n})>0,${dir}*(G${n}-F${n})/(${dir}*(F${n}-H${n})),""))`, c.r, 'r'),
+      calcF(`D${n}-C${n}`, c.days), txt(t.setup), txt(t.note)];
+  });
+
+  // the summary: as shown on the site when the file was made (all closed trades, not only the chosen period)
+  const sm = [[{v: L('My portfolio', 'התיק שלי'), s: 'title'}], [L('Exported on', 'תאריך הייצוא'), {d: today}], []];
+  const priced = open.filter(t => pfQuotes[t.ticker] && pfQuotes[t.ticker].price != null), allPriced = priced.length === open.length;
+  const o = open.map(t => pfCalc(t, (pfQuotes[t.ticker] || {}).price)), add = a => a.reduce((s, x) => s + x, 0);
+  const cost = add(o.map(c => c.cost)), pnl = add(o.map(c => c.pnl || 0));
+  sm.push([{v: L('Open positions', 'פוזיציות פתוחות'), s: 'head'}, {v: '', s: 'head'}], [L('Positions', 'מספר פוזיציות'), open.length], [L('Cost', 'עלות'), usd(cost)]);
+  if(open.length && allPriced) sm.push([L('Market value', 'שווי נוכחי'), usd(add(priced.map(t => pfQuotes[t.ticker].price * t.shares)))],
+    [L('Open profit / loss', 'רווח/הפסד פתוח'), {v: pnl, s: 'pnl'}], [L('In percent', 'באחוזים'), {v: cost ? pnl / cost : null, s: 'pct'}],
+    [L("Today (since yesterday's close)", 'היום (מסגירת אתמול)'), {v: add(open.map((t, i) => { const q = pfQuotes[t.ticker];
+      return q.prev_close != null && q.day === today ? o[i].dir * (q.price - (t.opened_on === today ? t.entry_price : q.prev_close)) * t.shares : 0; })), s: 'pnl'}],
+    [L('At risk to stops', 'בסיכון עד הסטופים'), {v: -add(open.map((t, i) => t.stop != null ? Math.max(0, o[i].dir * (pfQuotes[t.ticker].price - t.stop) * t.shares) : 0)), s: 'pnl'}],
+    [L('Positions without a stop', 'פוזיציות בלי סטופ'), open.filter(t => t.stop == null).length]);
+  else if(open.length) sm.push([L('No current price for', 'אין מחיר נוכחי עבור'), open.filter(t => !priced.includes(t)).map(t => t.ticker).join(', ')]);
+  sm.push([], [{v: L('Closed trades', 'עסקאות סגורות'), s: 'head'}, {v: '', s: 'head'}], [L('Trades', 'מספר עסקאות'), closed.length]);
+  if(closed.length){
+    const S = pfClosedStats(closed), pct = xs => ({v: frac(S.avg(xs.map(x => x.c.pct))), s: 'pct'});
+    sm.push([L('Realized profit / loss', 'רווח/הפסד ממומש'), {v: S.total, s: 'pnl'}],
+      [L('Win rate', 'אחוז הצלחה'), {v: S.wins.length / closed.length, s: 'pct'}],
+      [L('Average win', 'רווח ממוצע'), pct(S.wins)], [L('Average loss', 'הפסד ממוצע'), pct(S.losses)],
+      [L('Profit factor', 'יחס רווח להפסד'), {v: S.pf, s: 'num'}], [L('Average R', 'R ממוצע'), {v: S.avg(S.rs), s: 'r'}],
+      [L('Average result per trade', 'תוצאה ממוצעת לעסקה'), {v: S.total / closed.length, s: 'pnl'}],
+      [L('Average days held, winners', 'ימי החזקה בממוצע, ברווח'), {v: S.avg(S.wins.map(x => x.c.days)), s: 'num'}],
+      [L('Average days held, losers', 'ימי החזקה בממוצע, בהפסד'), {v: S.avg(S.losses.map(x => x.c.days)), s: 'num'}]);
+    const ranked = S.calc.slice().sort((a, b) => b.c.pct - a.c.pct), worst = ranked[ranked.length - 1];
+    sm.push([L('Best trade', 'העסקה הטובה ביותר'), {v: frac(ranked[0].c.pct), s: 'pct'}, ranked[0].t.ticker],
+      [L('Worst trade', 'העסקה הגרועה ביותר'), {v: frac(worst.c.pct), s: 'pct'}, worst.t.ticker]);
+    const groups = new Map();
+    S.calc.forEach(x => { const k = x.t.setup || L('(no setup)', '(בלי סוג)'); groups.set(k, (groups.get(k) || []).concat(x)); });
+    sm.push([], head([L('By setup', 'לפי סוג כניסה'), L('Trades', 'עסקאות'), L('Win rate', 'אחוז הצלחה'), L('Average', 'ממוצע'), L('Total', 'סה"כ')]));
+    Array.from(groups).sort((a, b) => b[1].length - a[1].length).forEach(([k, xs]) => sm.push([k, xs.length,
+      {v: xs.filter(x => x.c.pnl > 0).length / xs.length, s: 'pct'}, pct(xs), {v: S.sum(xs.map(x => x.c.pnl)), s: 'pnl'}]));
+  }
+  sm.push([], [L('Prices: last trade from Yahoo Finance when the file was made, may be delayed. They do not update in the file.', 'המחירים: העסקה האחרונה לפי Yahoo Finance בזמן הייצוא, ייתכן עיכוב. הם לא מתעדכנים בקובץ.')],
+    [L('Your own records, not advice. Swing Desk', 'הרישום שלכם, לא ייעוץ. Swing Desk')]);
+
+  return [
+    {name: L('Open positions', 'פוזיציות פתוחות'), table: true, widths: [10, 9, 12, 10, 11, 11, 11, 11, 10, 13, 13, 13, 10, 9, 10, 10, 8, 12, 20, 45],
+     rows: [head(en ? ['Ticker', 'Side', 'Opened', 'Shares', 'Entry', 'Price now', 'Stop', 'Target', 'Fees', 'Cost', 'Value', 'P/L ($)', 'P/L (%)', 'R', 'To stop', 'To target', 'Days', 'Next earnings', 'Setup', 'Note']
+       : ['סימול', 'כיוון', 'תאריך כניסה', 'כמות', 'מחיר כניסה', 'מחיר נוכחי', 'סטופ', 'יעד', 'עמלות', 'עלות', 'שווי', 'רווח/הפסד ($)', 'רווח/הפסד (%)', 'R', 'עד הסטופ', 'עד היעד', 'ימים', 'דוח קרוב', 'סוג כניסה', 'הערה'])].concat(openRows)},
+    {name: L('Closed trades', 'עסקאות סגורות'), table: true, widths: [10, 9, 12, 12, 10, 11, 11, 11, 11, 10, 13, 10, 9, 8, 20, 45],
+     rows: [head(en ? ['Ticker', 'Side', 'Opened', 'Closed', 'Shares', 'Entry', 'Exit', 'Stop', 'Target', 'Fees', 'Result ($)', 'Result (%)', 'R', 'Days', 'Setup', 'Note']
+       : ['סימול', 'כיוון', 'תאריך כניסה', 'תאריך יציאה', 'כמות', 'מחיר כניסה', 'מחיר יציאה', 'סטופ', 'יעד', 'עמלות', 'תוצאה ($)', 'תוצאה (%)', 'R', 'ימים', 'סוג כניסה', 'הערה'])].concat(closedRows)},
+    {name: L('Summary', 'סיכום'), widths: [30, 16, 14, 12, 14], rows: sm},
+  ];
+}
+
+async function exportTradesExcel(){
+  if(!pfTrades || !pfTrades.length) return;
+  if(pfTrades.some(t => !t.closed_on && !pfQuotes[t.ticker])) await loadPfQuotes();      // pressed before the prices came
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(_xlFile(pfExcelSheets(), lang !== 'en'));
+  a.download = `swing-desk-portfolio-${_pfToday()}.xlsx`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
 // ---- the trade form (new / edit / close), in the shared info modal ----
 var PF_SETUPS = {he: ['פריצת התנגדות', 'פריצת קו מגמה', 'כוס וידית', 'פולבק לממוצע', 'תמיכה', 'דוח רבעוני', 'אחר'],
                  en: ['Resistance breakout', 'Trendline breakout', 'Cup and handle', 'Pullback to average', 'Support bounce', 'Earnings', 'Other']};

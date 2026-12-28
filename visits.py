@@ -293,7 +293,7 @@ TAPS_HE = {"setThemesPeriod": "נושאים חמים: תקופה", "toggleTheme"
            "openInfoModal": "חלון מידע", "toggleInfoSection": "סעיף בחלון המידע", "openLegal": "מדיניות / תנאים",
            "openAlertsPanel": "חלון ההתראות", "openLineAlert": "פעמון על קו בגרף", "deleteLineAlert": "מחיקת התראה", "deletePriceAlert": "מחיקת התראה",
            "enablePush": "הפעלת התראות", "enablePushForLine": "הפעלת התראות", "disablePush": "כיבוי התראות", "testPush": "התראת ניסיון",
-           "openTradeForm": "טופס עסקה", "deleteTrade": "מחיקת עסקה", "exportTradesCsv": "הורדת העסקאות", "setPfView": "תצוגה בתיק שלי",
+           "openTradeForm": "טופס עסקה", "deleteTrade": "מחיקת עסקה", "exportTradesCsv": "הורדת העסקאות", "exportTradesExcel": "ייצוא התיק לאקסל", "setPfView": "תצוגה בתיק שלי",
            "pfOpenSignIn": "כפתור התחברות", "toggleProfileMenu": "תפריט הפרופיל", "signOut": "התנתקות", "signOutOtherDevices": "ניתוק מכשירים אחרים",
            "exportMyData": "הורדת המידע שלי", "deleteMyAccount": "מחיקת חשבון", "installApp": "התקנת האפליקציה", "setThemePref": "החלפת עיצוב בהיר / כהה",
            "openCompare": "השוואת מניות", "openAddToCompare": "הוספה להשוואה", "removeFromCompare": "הסרה מההשוואה", "switchComparePeriod": "תקופת השוואה",
