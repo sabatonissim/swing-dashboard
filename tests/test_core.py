@@ -7517,3 +7517,33 @@ def test_v115_year_to_date_on_the_first_session_of_a_year(api, monkeypatch):
             return f
     monkeypatch.setattr(api, "ThreadPoolExecutor", FailPool)
     assert api.sector_performance(period="YTD") is s and api.sector_performance(period="YTD") is s and len(tries) == 1
+
+
+def test_v116_the_page_does_not_jump_while_it_loads():
+    """Measured 30.12.2026: the footer jumped into every screen that was still loading (layout shift 0.35-0.7)."""
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "#page-home,#page-pulse,#page-backtest,#page-deepdive,#page-portfolio{min-height:100vh;}" in html
+    assert html.count('<div id="page-') == 5                       # a new screen joins the rule above
+    assert "#dd-profile.waiting{min-height:" in html and "classList.remove('waiting')" in html
+    assert "prefers-reduced-motion: reduce" in html[html.index("function softIn("):html.index("function setPage(")]
+    # the refresh every 5 minutes does not build the hidden charts again from the same answer
+    page = html[html.index("function applyLang(){"):html.index("function toggleLang(){")]
+    assert "_drawnAnew('stats', backtestLastData)" in page and "_drawnAnew('demo', demoData)" in page
+    assert "saveSnapshot({focus: focusData})" in html and "focusData = s.focus" in html      # drawn at once on the next visit
+
+
+def test_v116b_loading_shapes_keep_the_place():
+    """Owner, 30.12.2026 (after the drawing): grey shapes of the real size instead of the word "loading"."""
+    import re
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "if(!keepSeo) el.innerHTML = skStock(ticker);" in html
+    for name in ("themesData", "leadersData", "fundsData", "corpData"):          # a list that has not arrived = its shape
+        assert re.search(r"d = " + name + r";\n  if\(!d\)\{ el\.innerHTML = skCard\(", html), name
+    assert '<div class="bt-empty">${UI[lang].loading}</div>' not in html
+    # a slow server is still said in words, a failure keeps its own message, and less motion is respected
+    assert "sk-late" in html[html.index("function skWrap("):html.index("const SK_W")]
+    assert "@media(prefers-reduced-motion:reduce){ .sk-in{animation:none;} }" in html
+    assert "return !(v22NextTry || apiLoadState === 'failed')" in html
+    # shapes are drawings: nothing in them is read as text
+    assert 'class="sk-in" aria-hidden="true"' in html
+    assert "if(!d.available) renderDiscover();" in html          # found in the check: a failed load left its shape there for good

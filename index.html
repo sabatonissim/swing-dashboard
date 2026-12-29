@@ -794,6 +794,38 @@
   .page-nav-btn.active{background:var(--btn);color:var(--on-btn);}
   .page-nav-btn:not(.active):hover{background:var(--panel-2);color:var(--text);}
   .pulse-page-wrap{padding:20px 24px;max-width:1100px;margin:0 auto;}
+  /* v116 (owner: "I want the site to feel smooth"; measured 30.12.2026): a screen that was still loading was short, so the
+     disclaimer and the links of the footer jumped into the middle of it for a second and out again (layout shift 0.35-0.7 on
+     every screen), and the scroll bar came and went with them. A screen is never shorter than the window. The same inside a
+     stock's tabs: a short tab opened from the middle of the page used to pull the page up. */
+  #page-home,#page-pulse,#page-backtest,#page-deepdive,#page-portfolio{min-height:100vh;}
+  /* v116b (owner approved the drawing, 30.12.2026): while something loads, soft grey shapes of its own size stand where it will
+     be, instead of the word "loading" that was replaced by something ten times taller. Built by the sk* functions. The words
+     come up only when it takes long (the free server waking up); a failure still shows its own message. */
+  .sk{position:relative;}
+  .sk-in{animation:skBreath 1.6s ease-in-out infinite;}
+  @keyframes skBreath{0%,100%{opacity:1;}50%{opacity:.5;}}
+  .sk-b{display:block;height:11px;border-radius:5px;background:var(--line);max-width:100%;}
+  :root[data-theme="light"] .sk-b{background:#d3d9e1;}
+  .sk-row{display:flex;justify-content:space-between;align-items:center;gap:14px;box-sizing:border-box;border-bottom:1px solid var(--line);}
+  .sk-row:last-child{border-bottom:none;}
+  #backtest-pattern-filter{min-height:41px;}              /* the list of patterns arrives a moment later */
+  html[lang="he"] .sk-row{direction:rtl;}
+  .sk-head{margin-bottom:14px;height:16px;}
+  html[lang="he"] .sk-head > .sk-b{margin-left:auto;}
+  .sk-b.sk-fill{height:100%;}
+  .sk .dd-actions .sk-b{height:33px;width:92px;border-radius:8px;}
+  .sk .dd-stat-card .sk-b{margin:0 auto;}
+  .sk-late{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:1;background:var(--panel);border:1px solid var(--line);
+    border-radius:8px;padding:6px 12px;font-size:12.5px;color:var(--text-dim);text-align:center;width:max-content;max-width:90%;
+    opacity:0;animation:skLate .3s 6s forwards;}
+  @keyframes skLate{to{opacity:1;}}
+  @media(max-width:700px){ .sk .dd-actions .sk-b{width:100%;height:40px;} }
+  @media(prefers-reduced-motion:reduce){ .sk-in{animation:none;} }
+  #dd-tab-tech,#dd-tab-fund,#dd-tab-own,#dd-tab-news{min-height:85vh;}
+  /* the company's description arrives a second or two after the price: its place is kept, so the chart does not move down */
+  #dd-profile.waiting{min-height:134px;}
+  @media(max-width:700px){ #dd-profile.waiting{min-height:190px;} }
   .pulse-section-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;}
   .pulse-section-title{font-size:13px;letter-spacing:1px;color:var(--text-dim);text-transform:uppercase;}
   .heatmap-grid{position:relative;width:100%;overflow:hidden;border-radius:8px;}
@@ -1775,6 +1807,42 @@ function apiWaitMsg(){
 
 // Raw data from API — stored separately so we can re-render in any language without re-fetching
 let rawStocks = [];
+// v116b: the grey shapes shown while something loads. n and the heights are measured from the real thing, so what comes
+// takes the same place; [desktop, phone] where the two differ.
+function skPick(v){ return Array.isArray(v) ? v[window.innerWidth <= 700 ? 1 : 0] : v; }
+function skBar(w, h){ return `<span class="sk-b" style="width:${w}${h ? `;height:${h}px` : ''}"></span>`; }
+function skWrap(inner){
+  return `<div class="sk" aria-busy="true"><div class="sk-late">${lang==='en' ? 'Still loading… this can take up to half a minute' : 'עדיין טוען… זה יכול לקחת עד חצי דקה'}</div><div class="sk-in" aria-hidden="true">${inner}</div></div>`;
+}
+const SK_W = [62, 44, 71, 52, 66, 39, 57];
+function _skRows(n, h){
+  return Array.from({length: skPick(n)}, (_, i) => `<div class="sk-row" style="height:${skPick(h || 35)}px">${skBar(SK_W[i % 7] * .7 + '%')}${skBar('52px')}</div>`).join('');
+}
+function _skCards(n){
+  return `<div class="dd-stats-row">${`<div class="dd-stat-card" style="height:${skPick([79, 70])}px;box-sizing:border-box;padding-top:${skPick([18, 14])}px">${skBar('55%', 9)}<div style="height:11px"></div>${skBar('75%', 15)}</div>`.repeat(n)}</div>`;
+}
+function _skStats(n){                       // the performance page's cards (.bt-stats-row)
+  return `<div class="bt-stats-row">${`<div class="dd-stat-card" style="height:82px;box-sizing:border-box;padding-top:16px">${skBar('55%', 9)}<div style="height:12px"></div>${skBar('45%', 18)}</div>`.repeat(n)}</div>`;
+}
+function _skTitle(){ return `<div class="sk-head">${skBar('130px', 14)}</div>`; }
+function _skBlock(h){ return `<div class="hx-card" style="height:${skPick(h)}px;box-sizing:border-box;margin-bottom:12px;"><span class="sk-b sk-fill"></span></div>`; }
+function skRows(n, h){ return skWrap(_skRows(n, h)); }                                    // lines with no frame of their own
+function skCard(n, h){ return skWrap(`<div class="hx-card">${_skRows(n, h)}</div>`); }    // a framed table
+function skBlock(h){ return skWrap(_skBlock(h)); }                                        // a chart, a gauge
+function skFund(){                                                                         // the fundamentals tab
+  return `<div class="fund-section-title">${lang==='en' ? 'Fundamentals' : 'נתונים פונדמנטליים'}</div>${skWrap(_skBlock(320).repeat(3) + _skCards(4) + _skBlock(320).repeat(3))}`;
+}
+function skStock(ticker){                                                                 // a stock's page until its price is here
+  const onScan = typeof stocks !== 'undefined' && stocks.some(x => x.ticker === ticker);
+  return skWrap(`<div class="dd-header"><div>${skBar('150px', 28)}</div><div>${skBar('120px', 24)}</div></div>
+    <div class="dd-actions">${skBar('').repeat(6)}</div>
+    ${onScan ? _skBlock([133, 136]) : ''}
+    <div class="dd-profile" style="height:${skPick([120, 176])}px;box-sizing:border-box">${skBar('92%')}<div style="height:12px"></div>${skBar('78%')}<div style="height:12px"></div>${skBar('40%')}</div>
+    <div class="dd-chart-wrap"><span class="sk-b sk-fill"></span></div>
+    ${_skCards(7)}
+    <div class="pulse-view-switch four" style="margin-top:16px">${skBar('100%', 38).repeat(4)}</div>
+    ${_skTitle()}${_skBlock([780, 860])}`);
+}
 let rawMacro = [];
 let rawKeyNews = null;   // /api/key-news rows (v18d); null = not loaded -> the strip uses the feed's Critical items
 let keyNews = null;      // rawKeyNews mapped for the current language (applyLang)
@@ -2000,6 +2068,7 @@ function renderStocks(){
     .filter(i => activeScanSector==='all' || stocks[i].sector===activeScanSector)
     .filter(i => scanPasses(stocks[i])));                                  // v23 filters
   renderScanAdv(visibleIdx.length, stocks.length);
+  if(!stocks.length && apiLoadState==='loading'){ el.innerHTML = skRows(8, 74); return; }
   if(!visibleIdx.length){ el.innerHTML=`<div style="color:var(--text-dim);padding:20px;text-align:center;">${!stocks.length && apiLoadState!=='ok' ? apiWaitMsg() : stocks.length ? (lang==='en' ? 'No signals match this filter.' : 'אין סריקות שמתאימות לסינון הזה.') : UI[lang].no_stocks}</div>`; return; }
 
   const recent = [], previous = [];
@@ -2149,7 +2218,7 @@ function setNewsSearch(value){
 async function runNewsSearch(query){
   const myToken = ++newsSearchToken;
   const el = document.getElementById('macro');
-  if(el) el.innerHTML = `<div style="color:var(--text-dim);padding:20px;text-align:center;">${UI[lang].loading}</div>`;
+  if(el) el.innerHTML = skRows(8, 62);
   try {
     const res = await fetch(`${API_BASE}/api/macro-news/search?q=${encodeURIComponent(query)}&days=7&limit=60`);
     if(!res.ok) throw new Error('search failed');
@@ -2246,6 +2315,7 @@ function renderMacro(){
     return;
   }
 
+  if(!macro.length && apiLoadState==='loading'){ el.innerHTML = skRows(10, 62); return; }
   if(!macro.length){ el.innerHTML=`<div style="color:var(--text-dim);padding:20px;text-align:center;">${apiWaitMsg()}</div>`; return; }
   const filtered = selectedCategories.size ? macro.filter(m => selectedCategories.has(m.tag)) : macro;
   if(!filtered.length){ el.innerHTML=`<div style="color:var(--text-dim);padding:20px;text-align:center;">${t?'No news in the selected categories.':'אין חדשות בקטגוריות שנבחרו.'}</div>`; return; }
@@ -2502,7 +2572,7 @@ async function loadBacktestPatternSummary(){
   const el = document.getElementById('backtest-pattern-summary');
   if(!el) return;
   const t = lang === 'en';
-  el.innerHTML = `<div class="fund-empty" style="padding:8px 0;">${UI[lang].loading}</div>`;
+  el.innerHTML = skWrap(_skTitle() + _skRows([14, 26]));
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/pattern-stats`, 20000);
     if(!res.ok) throw new Error('bad response');
@@ -2583,7 +2653,7 @@ function renderBacktestPatternSummary(){
 async function loadBacktestData(){
   const el = document.getElementById('backtest-content');
   const t = lang === 'en';
-  el.innerHTML = `<div class="bt-empty">${UI[lang].loading}</div>`;
+  el.innerHTML = skWrap(_skStats(12) + _skBlock(260) + _skRows(12));
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/backtest?pattern=${encodeURIComponent(backtestPattern)}&horizon=${backtestHorizon}`, 30000);
     if(!res.ok) throw new Error('HTTP ' + res.status);
@@ -2947,7 +3017,7 @@ async function loadDeepDive(){
   const via = _ddVia;             // syncAddress still needs it, and clears it
   const loadId = ++_ddLoadId;
   const keepSeo = !!seo && seo.dataset.ticker === ticker && seo.dataset.lang === lang;
-  if(!keepSeo) el.innerHTML = `<div class="bt-empty">${UI[lang].loading}</div>`;
+  if(!keepSeo) el.innerHTML = skStock(ticker);
   setStockAddress(ticker);      // v25: /stock/KO in the address bar, title and canonical link
 
   // The slow parts (sector comparison, technical setup and above all the SEC fundamentals — a first call can take 30s+ or
@@ -3030,13 +3100,13 @@ async function loadDeepDive(){
       renderDdNews(news);
       ddNewsHeInBrowser(news, () => current() && lang === drawnLang);
     });
-    const loadingHtml = (title) => `<div class="dd-section-title">${title}</div><div class="bt-empty" style="padding:10px 0;">${UI[lang].loading}</div>`;
+    const loadingHtml = (title, shape) => `<div class="dd-section-title">${title}</div>${shape}`;
     const secEl = document.getElementById('dd-sector-compare-section');
-    if(secEl) secEl.innerHTML = loadingHtml(t?'Stock vs. Sector':'מניה מול סקטור');
+    if(secEl) secEl.innerHTML = loadingHtml(t?'Stock vs. Sector':'מניה מול סקטור', skBlock([290, 415]));
     const setupEl = document.getElementById('dd-technical-setup-section');
-    if(setupEl) setupEl.innerHTML = loadingHtml(t?'Current Technical Setup':'מבנה טכני נוכחי');
+    if(setupEl) setupEl.innerHTML = loadingHtml(t?'Current Technical Setup':'מבנה טכני נוכחי', skBlock([805, 865]));
     const fundEl = document.getElementById('dd-fundamentals-section');
-    if(fundEl) fundEl.innerHTML = `<div class="fund-section-title">${t?'Fundamentals':'נתונים פונדמנטליים'}</div><div class="fund-empty">${t?'Loading fundamentals...':'טוען נתונים פונדמנטליים...'}</div>`;
+    if(fundEl) fundEl.innerHTML = skFund();
 
     sectorP.then(v => v, () => null).then(sector => {
       if(!current()) return;
@@ -3069,6 +3139,8 @@ async function loadDeepDive(){
     profileP.then(v => v, () => null).then(d => {    // v30: the short description stays when there is no profile yet
       if(!current()) return;
       st.profile = d;
+      const pf = document.getElementById('dd-profile');
+      if(pf) pf.classList.remove('waiting');          // v116
       if(d && d.available) renderCompanyProfile(quote, d);
     });
     _ddFundsData = null;
@@ -3150,7 +3222,7 @@ function renderDeepDive(quote, sector, signals, news){
     <div id="compare-section"></div>
     <div id="dd-scan-box"></div>
 
-    <div id="dd-profile">${companyProfileHtml(quote, _ddState && _ddState.quote === quote ? _ddState.profile : undefined)}</div>
+    <div id="dd-profile"${_ddState && _ddState.quote === quote && _ddState.profile === undefined && (quote.sector || quote.description) ? ' class="waiting"' : ''}>${companyProfileHtml(quote, _ddState && _ddState.quote === quote ? _ddState.profile : undefined)}</div>
 
     <div class="dd-chart-wrap"><div class="dd-tv-inner" id="dd-tv-chart"></div></div>
 
@@ -3327,7 +3399,7 @@ function renderDdScanBox(){
 // v34: the news list on its own — it arrives after the rest of the page (null = still loading)
 function ddNewsHtml(news){
   const t = lang === 'en';
-  if(news == null) return `<div class="bt-empty" style="padding:10px 0;">${UI[lang].loading}</div>`;
+  if(news == null) return skRows(8, [63, 74]);
   if(!news.length) return `<div class="bt-empty">${t?'No recent news found.':'לא נמצאו כתבות עדכניות.'}</div>`;
   return news.map(n => `
       <div class="dd-news-item">
@@ -3362,6 +3434,7 @@ var _ddFundDrawnHidden = false;     // the fundamentals charts were drawn while 
 
 function setDdTab(k){
   if(!DD_TABS.includes(k)) k = 'tech';
+  if(ddTab !== k) softIn(document.getElementById('dd-tab-' + k));
   ddTab = k;
   try { localStorage.setItem('swing_dd_tab', k); } catch(e){}
   DD_TABS.forEach(x => {
@@ -3716,6 +3789,13 @@ function _returnToScroll(page){
   if(k.focus && k.focus !== document.body && k.focus.isConnected) k.focus.focus({preventScroll: true});
 }
 
+// v116: a screen or a tab comes in softly instead of blinking. Only opacity, for a sixth of a second: nothing moves and nothing
+// waits for it. Not for someone who asked their device for less motion.
+function softIn(el){
+  if(!el || !el.animate || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+  const a = el.animate([{opacity: .3}, {opacity: 1}], {duration: 160, easing: 'ease-out'});
+  setTimeout(() => a.cancel(), 400);         // a page the browser froze half way must not stay dim
+}
 function setPage(page){
   if(currentPage === page) return;
   const back = _navMode === 'none' && currentPage === 'deepdive';
@@ -3734,6 +3814,7 @@ function setPage(page){
   document.getElementById('page-backtest').style.display = page==='backtest' ? '' : 'none';
   document.getElementById('page-deepdive').style.display = page==='deepdive' ? '' : 'none';
   document.getElementById('page-portfolio').style.display = page==='portfolio' ? '' : 'none';
+  softIn(document.getElementById('page-' + page));
   if(page === 'portfolio') ensurePortfolioLoaded();       // v24
   if(page === 'pulse') ensurePulseViewLoaded();
   if(page === 'backtest') ensureBtViewLoaded();
@@ -3745,6 +3826,7 @@ function setPage(page){
 let btView = 'demo';
 let demoLoaded = false;
 function setBtView(v){
+  if(btView !== v) softIn(document.getElementById('bt-view-' + v));
   btView = v;
   document.getElementById('bt-view-demo').style.display = v==='demo' ? '' : 'none';
   document.getElementById('bt-view-stats').style.display = v==='stats' ? '' : 'none';
@@ -3780,7 +3862,7 @@ let demoChartInstance = null;
 async function loadDemoPortfolio(){
   const el = document.getElementById('demo-content');
   renderDemoControls();
-  if(!demoData) el.innerHTML = `<div class="movers-empty">${lang==='en'?'Running the demo portfolio…':'מריץ את תיק הדמו…'}</div>`;
+  if(!demoData) el.innerHTML = skWrap(_skRows(1, 55) + _skStats(8) + _skBlock(260) + _skRows(12));
   const q = new URLSearchParams(demoParams).toString();
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/demo-portfolio?${q}`, 30000);
@@ -3916,6 +3998,7 @@ let pulseStocksLoaded = false, pulseCalLoaded = false;
 
 function setPulseView(v){
   if(!PULSE_VIEWS.includes(v)) v = 'overview';
+  if(pulseView !== v) softIn(document.getElementById('pulse-view-' + v));
   pulseView = v;
   PULSE_VIEWS.forEach(k => {
     document.getElementById('pulse-view-' + k).style.display = k === v ? '' : 'none';
@@ -3964,7 +4047,7 @@ function setHeatmapIndex(idx){
 async function loadHeatmap(idx){
   const el = document.getElementById('heatmap-grid');
   const t = lang==='en';
-  if(el) el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`;
+  if(el) el.innerHTML = skBlock([526, 360]);
   // Same cold-start issue as the main dashboard load: a single fetch right
   // after the tab is opened can land while Render is still waking up.
   // Retry a few times with growing waits before giving up.
@@ -4229,7 +4312,7 @@ let lastFearGreedData = null;
 async function loadFearGreed(){
   const el = document.getElementById('fear-greed-wrap');
   const t = lang==='en';
-  if(el) el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`;
+  if(el) el.innerHTML = skBlock([478, 919]);
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/fear-greed`, 25000);
     if(!res.ok) throw new Error('bad response');
@@ -4461,7 +4544,7 @@ async function openWatchlistSetups(){
       <h2>${t?"Watchlist — What's Approaching":'רשימת מעקב — מה מתקרב'}</h2>
       <button class="close-btn" onclick="closeDailyDigest()">✕</button>
     </div>
-    <div class="digest-empty">${UI[lang].loading}</div>
+    ${skRows(9, 46)}
   `;
   document.getElementById("digest-overlay").classList.add("open");
   try {
@@ -4521,7 +4604,7 @@ async function openDailyDigest(day){
       <h2>${t?'Daily Digest':'סיכום יומי'}</h2>
       <button class="close-btn" onclick="closeDailyDigest()">✕</button>
     </div>
-    <div class="digest-empty">${UI[lang].loading}</div>
+    ${skRows(9, 46)}
   `;
   document.getElementById("digest-overlay").classList.add("open");
   try {
@@ -5244,7 +5327,7 @@ function renderEconMonth(){
         <button class="cal-nav-btn" style="margin-top:4px;font-size:11.5px;padding:2px 10px;" onclick="econGoToday()">${en?'Today':'היום'}</button></div>
       <button class="cal-nav-btn" onclick="shiftEconMonth(1)">${en?'›':'‹'}</button>
     </div>`;
-  if(!data){ wrap.innerHTML = nav + `<div class="movers-empty">${en?'Loading the month…':'טוען את החודש…'}</div>`; return; }
+  if(!data){ wrap.innerHTML = nav + skWrap(`<div class="cal-grid" style="margin-top:46px">${'<div class="cal-cell empty" style="cursor:default"></div>'.repeat(35)}</div>`); return; }
 
   econHasForecast = !!(data.meta && data.meta.forecast_provider && data.meta.forecast_provider !== 'none');
   const events = econLive(data.events);
@@ -5302,7 +5385,7 @@ let lastEarningsCalItems = null;
 
 async function loadEarningsCalendar(silent){
   const el = document.getElementById('earnings-cal-wrap');
-  if(el && !silent) el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`;
+  if(el && !silent) el.innerHTML = skCard(5, 51);
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/earnings-calendar`, 30000);
     if(!res.ok) throw new Error('bad response');
@@ -6193,7 +6276,7 @@ function renderMoversOrSectorList(){
     if(!el) return;
     const table = (latestSectorData && latestSectorData.table) || [];
     if(!table.length){
-      el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`;
+      el.innerHTML = skRows(11, 34);
       return;
     }
     const sel = sectorSelected.size ? `<div class="sector-sel-bar"><span>${lang==='en'?'Comparing':'בהשוואה'}: <b dir="ltr">${[...sectorSelected].map(escH).join(', ')}</b></span>
@@ -6577,7 +6660,7 @@ async function refreshWatchlistData(){
 async function loadWatchlist(){
   const el = document.getElementById('movers-list');
   document.getElementById('movers-title').textContent = lang==='en' ? 'Watchlist' : 'רשימת מעקב';
-  if(el) el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`;
+  if(el) el.innerHTML = skRows(6, 46);
   const ok = await refreshWatchlistData();
   if(!ok && el){
     el.innerHTML = `<div class="movers-empty">${lang==='en'?'Could not load watchlist.':'לא ניתן לטעון את רשימת המעקב.'}</div>`;
@@ -7761,7 +7844,7 @@ async function loadFundamentals(ticker, containerId){
   if(local){
     try { renderFundamentals(local, containerId); } catch(e){ console.warn('[fundamentals] local copy render failed', e); }
   } else {
-    el.innerHTML = `<div class="fund-section-title">${t?'Fundamentals':'נתונים פונדמנטליים'}</div><div class="fund-empty">${t?'Loading fundamentals...':'טוען נתונים פונדמנטליים...'}</div>`;
+    el.innerHTML = skFund();
   }
   let data;
   try {
@@ -9633,6 +9716,7 @@ function renderPortfolio(){
   if(!el || typeof lang === 'undefined') return;
   const en = lang==='en';
   if(!authToken){ el.innerHTML = pfSignInHtml(); return; }
+  if(pfTrades === null && !pfError){ el.innerHTML = skWrap(_skCards(4) + _skRows(6, 40)); return; }
   if(pfTrades === null){
     el.innerHTML = `<div class="movers-empty">${pfError ? (en ? 'Could not load your trades right now — try again in a moment.' : 'לא הצלחנו לטעון את העסקאות כרגע — נסו שוב בעוד רגע.') : UI[lang].loading}</div>`;
     return;
@@ -10081,6 +10165,7 @@ function setInsiderBuys(d){
 }
 
 // v35c: when the server or the database does not answer, this says so instead of "Loading..." for as long as the outage lasts
+function v22Loading(){ return !(v22NextTry || apiLoadState === 'failed'); }
 function v22WaitMsg(){
   return v22NextTry || apiLoadState === 'failed'
     ? (lang==='en' ? 'Not available right now — retrying automatically.' : 'לא זמין כרגע — מנסים שוב אוטומטית.')
@@ -10098,7 +10183,7 @@ async function loadV22Data(force){
       fetchWithTimeout(`${API_BASE}/api/focus`, 20000).then(r => r.ok ? r.json() : Promise.reject(r.status)),   // v27
       fetchWithTimeout(`${API_BASE}/api/today`, 20000).then(r => r.ok ? r.json() : Promise.reject(r.status)),   // v43
     ]);
-    if(fc.status === 'fulfilled') focusData = fc.value;
+    if(fc.status === 'fulfilled'){ focusData = fc.value; saveSnapshot({focus: focusData}); }     // v116: it came in late and pushed the scan list down
     if(td.status === 'fulfilled' && td.value){ todayData = td.value; saveSnapshot({today: todayData}); }
     if(b.status === 'fulfilled') breadthData = b.value && b.value.available ? b.value : (breadthData || b.value);
     if(ib.status === 'fulfilled') setInsiderBuys(ib.value && ib.value.available ? ib.value : (insiderBuysData || ib.value));
@@ -10248,6 +10333,7 @@ function renderBreadthHome(){
   if(!el) return;
   const en = lang==='en', d = breadthData;
   const head = `<div class="hx-head"><span class="hx-title">${en ? 'Market breadth · S&P 500' : 'רוחב השוק · S&P 500'}</span>${d && d.available ? breadthChipHtml(d) : ''}</div>`;
+  if(!d && v22Loading()){ el.innerHTML = head + skRows(4, 30); return; }
   if(!d || !d.available){
     el.innerHTML = head + `<div class="movers-empty">${d ? (en ? 'Breadth data is not available yet.' : 'נתוני רוחב השוק עוד לא זמינים.') : v22WaitMsg()}</div>`;
     return;
@@ -10288,6 +10374,7 @@ function renderBreadthFull(){
   const el = document.getElementById('breadth-wrap');
   if(!el) return;
   const en = lang==='en', d = breadthData;
+  if(!d && v22Loading()){ el.innerHTML = skBlock([399, 431]); return; }
   if(!d || !d.available){
     el.innerHTML = `<div class="movers-empty">${d ? (en ? 'Breadth data is not available yet.' : 'נתוני רוחב השוק עוד לא זמינים.') : v22WaitMsg()}</div>`;
     return;
@@ -10470,6 +10557,7 @@ function renderRegimeFull(){
   if(!el) return;
   const en = lang==='en', d = breadthData;
   const r = d && d.regime, y = d && d.yields;
+  if(!d && v22Loading()){ el.innerHTML = skBlock([487, 539]); return; }
   if(!d || (!r && !y)){
     el.innerHTML = `<div class="movers-empty">${d ? (en ? 'Market state data is not available yet.' : 'נתוני מצב השוק עוד לא זמינים.') : v22WaitMsg()}</div>`;
     return;
@@ -10499,6 +10587,7 @@ function renderYields(){
   const el = document.getElementById('yields-wrap');
   if(!el) return;
   const en = lang==='en', y = breadthData && breadthData.yields;
+  if(!breadthData && v22Loading()){ el.innerHTML = skBlock([362, 622]); return; }
   if(!y || !y.curve){
     el.innerHTML = `<div class="movers-empty">${breadthData ? (en ? 'Yield data is not available yet.' : 'נתוני התשואות עוד לא זמינים.') : v22WaitMsg()}</div>`;
     return;
@@ -10782,7 +10871,8 @@ function renderThemes(){
   const el = document.getElementById('themes-wrap');
   if(!el || typeof lang === 'undefined') return;
   const en = lang==='en', d = themesData;
-  if(!d){ el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`; return; }
+  if(!d){ el.innerHTML = skCard([13, 19]); renderDiscover(); return; }
+  if(!d.available) renderDiscover();             // its shape goes too
   if(!d.available){ el.innerHTML = `<div class="movers-empty">${d.failed
     ? (en ? 'Not available right now.' : 'לא זמין כרגע.') + retryHtml('loadThemes()')
     : (en ? 'The themes table fills after the next market close.' : 'טבלת הנושאים תתמלא אחרי סגירת המסחר הבאה.')}</div>`; return; }
@@ -10899,7 +10989,8 @@ function renderDiscover(){
   const el = document.getElementById('discover-wrap');
   if(!el || typeof lang === 'undefined') return;
   const en = lang==='en', d = themesData;
-  if(!d || !d.available){ el.innerHTML = ''; return; }
+  if(!d){ el.innerHTML = skCard([21, 30]); return; }
+  if(!d.available){ el.innerHTML = ''; return; }
   const pct = v => v == null ? '—' : `<span class="${_pfCls(v)}">${_pfPct(v)}</span>`;
   const names = {};
   (d.themes || []).forEach(t => { names[t.key] = en ? t.en : t.he; });
@@ -11039,7 +11130,7 @@ function renderLeaders(){
   const el = document.getElementById('leaders-wrap');
   if(!el || typeof lang === 'undefined') return;
   const en = lang==='en', d = leadersData;
-  if(!d){ el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`; return; }
+  if(!d){ el.innerHTML = skCard([25, 28]); return; }
   if(!d.available){ el.innerHTML = `<div class="movers-empty">${d.failed
     ? (en ? 'Not available right now.' : 'לא זמין כרגע.') + retryHtml('loadLeaders()')
     : (en ? 'The leading-stocks table fills after the next full scan.' : 'טבלת המניות המובילות תתמלא אחרי הסריקה המלאה הבאה.')}</div>`; return; }
@@ -11094,7 +11185,7 @@ function renderCorpCalendar(){
   const el = document.getElementById('corp-cal-wrap');
   if(!el || typeof lang === 'undefined') return;
   const en = lang==='en', d = corpData;
-  if(!d){ el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`; return; }
+  if(!d){ el.innerHTML = skCard([10, 7]) + skCard([10, 6]); return; }
   // v26: always 2 decimals ($0.30, not $0.3); a third/fourth only when the payment has them ($0.475)
   const usd = v => v == null ? '—' : '$' + Number(v).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 4});
   const more = (key, list) => list.length > CORP_ROWS && !corpShowAll[key]
@@ -11161,7 +11252,7 @@ function renderFunds(){
   const el = document.getElementById('funds-wrap');
   if(!el || typeof lang === 'undefined') return;
   const en = lang==='en', d = fundsData;
-  if(!d){ el.innerHTML = `<div class="movers-empty">${UI[lang].loading}</div>`; return; }
+  if(!d){ el.innerHTML = skCard([17, 22]); return; }
   if(!d.available){ el.innerHTML = `<div class="movers-empty">${d.failed
     ? (en ? 'Not available right now.' : 'לא זמין כרגע.') + retryHtml('loadFunds()')
     : (en ? 'Fund holdings are not available yet.' : 'נתוני הקרנות עוד לא זמינים.')}</div>`; return; }
@@ -11285,6 +11376,7 @@ function renderInsiderHome(){
   if(!el) return;
   const en = lang==='en', d = insiderBuysData;
   const head = `<div class="hx-head"><span class="hx-title">${en ? 'Insider buying · 30 days' : 'קניות בעלי עניין · 30 יום'}</span><span class="hx-note" style="margin:0">${en ? 'open market, over $100K' : 'בשוק, מעל $100K'}</span></div>`;
+  if(!d && v22Loading()){ el.innerHTML = head + skRows(6, 31); return; }
   if(!d || !d.available){
     el.innerHTML = head + `<div class="movers-empty">${d ? (en ? 'Insider data is still being collected.' : 'נתוני בעלי העניין עוד נאספים.') : v22WaitMsg()}</div>`;
     return;
@@ -11384,7 +11476,7 @@ function renderInsiderSection(d){
   if(!el) return;
   const en = lang==='en';
   const title = `<div class="dd-section-title">${en ? 'Insider trades · 6 months' : 'עסקאות בעלי עניין · 6 חודשים'}</div>`;
-  if(d === undefined){ el.innerHTML = title + `<div class="bt-empty" style="padding:10px 0;">${UI[lang].loading}</div>`; return; }
+  if(d === undefined){ el.innerHTML = title + skWrap(_skCards(3) + _skRows(12, 48)); return; }
   if(!d || !d.available){
     el.innerHTML = title + `<div class="fund-empty">${d && d.failed ? (en ? 'Could not load insider trades right now.' : 'לא ניתן לטעון עסקאות בעלי עניין כרגע.') : (en ? 'Insider data is not available yet.' : 'נתוני בעלי העניין עוד לא זמינים.')}</div>`;
     return;
@@ -11459,6 +11551,7 @@ function restoreSnapshot(){
   if(s.breadth && s.breadth.available) breadthData = s.breadth;                       // v22
   if(s.insiderBuys && s.insiderBuys.available) setInsiderBuys(s.insiderBuys);
   if(s.today && s.today.available) todayData = s.today;                               // v43
+  if(s.focus && Array.isArray(s.focus.picks)) focusData = s.focus;                    // v116 (the box says which scan it is from)
   if(!rawStocks.length && !rawMacro.length) return;
   snapShownAt = s.t;
   setStatus(false, true);                   // "showing data from HH:MM · updating…"
@@ -11632,6 +11725,13 @@ const UI = {
   }
 };
 
+var _lastDrawn = {};
+function _drawnAnew(name, data){           // false = already drawn from this very answer, in this language and theme
+  const look = lang + '|' + tvTheme(), was = _lastDrawn[name];
+  if(was && was.data === data && was.look === look) return false;
+  _lastDrawn[name] = {data, look};
+  return true;
+}
 function applyLang(){
   const t = UI[lang];
   // The layout is always left-to-right in both languages. Hebrew text gets its own right-to-left direction (see hebDir).
@@ -11708,7 +11808,8 @@ function applyLang(){
   const cb = document.getElementById('consent-banner');
   if(cb && cb.dataset.lang !== lang) renderConsentBanner(true);   // the banner stayed in Hebrew after switching to English
   rerenderDeepDiveForLang();
-  if(backtestLastData && document.getElementById('backtest-content')) renderBacktestContent(backtestLastData);
+  // v116: loadFromApi comes here every 5 minutes. These two build their charts anew, so only when something changed
+  if(backtestLastData && document.getElementById('backtest-content') && _drawnAnew('stats', backtestLastData)) renderBacktestContent(backtestLastData);
   renderMarketTicker();
   if(lastEarningsCalItems) renderEarningsCalendar(lastEarningsCalItems);
   document.getElementById('pulse-view-btn-events').textContent = lang==='en' ? 'Economic calendar' : 'לוח כלכלי';
@@ -11718,7 +11819,7 @@ function applyLang(){
   if(econLoaded){ econSetHeader(); renderEconActive(); }
   document.getElementById('bt-view-btn-demo').textContent = lang==='en' ? 'Demo Portfolio' : 'תיק דמו';
   document.getElementById('bt-view-btn-stats').textContent = lang==='en' ? 'Signal Statistics' : 'סטטיסטיקת סריקות';
-  if(demoLoaded){ renderDemoControls(); if(demoData) renderDemoPortfolio(); }
+  if(demoLoaded){ renderDemoControls(); if(demoData && _drawnAnew('demo', demoData)) renderDemoPortfolio(); }
   if(backtestPatternsCache) renderBacktestPatternFilter();
   if(backtestPatternStatsCache) renderBacktestPatternSummary();
   document.getElementById('backtest-title').textContent = t.backtest_title;
