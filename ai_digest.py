@@ -1069,7 +1069,7 @@ def rank_items(items, cap=MAX_ITEMS, us_session=False):
         home["members"].append(it)
     ranked = []
     for c in clusters:
-        outlets = len({(m.get("source") or "").lower() for m in c["members"] if m.get("source")}) or 1
+        outlets = len({_nl.outlet_key(m["source"]) for m in c["members"] if m.get("source")}) or 1      # v115
         best = max((dict(m, outlets=outlets) for m in c["members"]), key=lambda m: (item_score(m), m["id"]))
         ranked.append((item_score(best) - (ABROAD_MINUS if us_session and abroad_story(best["title"]) else 0), best))
     ranked.sort(key=lambda p: (-p[0], -p[1]["id"]))

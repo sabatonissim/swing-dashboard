@@ -71,7 +71,8 @@ from news_links import is_google_news, decode_google_news_url   # v18d: Google N
 from news_links import PROMO_RE, is_unwanted_headline, clean_publisher, strip_outlet_suffix   # v28: headline clean-up
 from news_links import story_groups                                                          # v47: one line per story
 from news_links import is_advice_outlet                                                      # v56: shown rows too
-from news_links import is_foreign_language                                                   # v114: a stock's headlines
+from news_links import outlet_key                                                               # v115: "Bloomberg.com" = "Bloomberg"
+from news_links import is_foreign_language                                             # v114: a stock's headlines
 from news_links import home_score, home_strong, HOME_MIN_SCORE                                           # v78: the home page's news
 import push_alerts    # v19: push notifications (watchlist signals, price alerts) — also used by the scanner
 import breaking_news  # v90: the rules of "market-moving news" alerts (no network, no database: the loop is in this file)
@@ -1961,7 +1962,7 @@ def _key_events(rows: list, now: Optional[dt] = None, max_events: int = _KEY_MAX
         for r in items:
             n = (r.get("source_name") or "").strip()
             if n:
-                names.setdefault(n.lower(), n)
+                names.setdefault(outlet_key(n), n)
         def is_official(r):
             return (r.get("source_name") or "").lower() in _KEY_OFFICIAL   # the Fed / BLS feeds themselves
         major = [r for r in items if _outlet_rank(r.get("source_name")) < len(_KEY_MAJOR_OUTLETS)]
@@ -2107,12 +2108,12 @@ def _fold_stories(rows: list, now: Optional[dt] = None) -> list:
         members = [rows[i] for i in group]
         lead = min(members, key=lambda r: (_outlet_rank(r.get("source_name")), -r["timestamp"].timestamp()))
         story = dict(lead)
-        named, more = {(lead.get("source_name") or "").strip().lower()}, []
+        named, more = {outlet_key(lead.get("source_name") or "")}, []
         for m in members:
             name = (m.get("source_name") or "").strip()
-            if m is lead or not name or name.lower() in named:
+            if m is lead or not name or outlet_key(name) in named:
                 continue
-            named.add(name.lower())
+            named.add(outlet_key(name))
             more.append({"id": m["id"], "source_name": name, "summary_en": m.get("summary_en"),
                          "summary_he": m.get("summary_he"), "url": m.get("article_url") or m.get("source_url"),
                          "timestamp": m["timestamp"]})
@@ -2913,14 +2914,37 @@ SECTOR_RETURN_TTL = 30 * 60
 _sector_return_cache: dict = {}
 
 
+def ytd_start(index) -> int:
+    """v115: where a year-to-date line starts: the last bar BEFORE the year of the newest bar (31.12's close), like every
+    broker shows it. It started at the year's first close, so on the first session of a year there was one bar and nothing
+    to compare: 0% for every sector, and "not enough data" in the comparison of stocks. Before that first session the line
+    is still the old year's."""
+    years = pd.DatetimeIndex(index).year
+    return max(int((years < years[-1]).sum()) - 1, 0) if len(years) else 0
+
+
+def _period_closes(tk, period: str) -> pd.Series:
+    """Daily closes of a sector tab's period, the first one = the base. As-traded prices, like the rest of the site (v115:
+    these two boxes still had dividend-adjusted ones)."""
+    if period == "YTD":
+        start = f"{(dt.now(_EM_NY) - timedelta(days=10)).year - 1}-12-10"
+        hist = tk.history(start=start, interval="1d", auto_adjust=False)
+    else:
+        hist = tk.history(period=SECTOR_PERIOD_MAP[period], interval="1d", auto_adjust=False)
+    if hist is None or hist.empty:
+        return pd.Series(dtype=float)
+    closes = fix_unadjusted_splits(hist)["Close"].dropna()
+    return closes.iloc[ytd_start(closes.index):] if period == "YTD" else closes
+
+
 def _own_hist(future, ticker: str):
     try:
-        hist = future.result(timeout=30)
+        closes = future.result(timeout=30)
     except Exception:
         raise HTTPException(status_code=502, detail="שגיאה בשליפת הנתונים")
-    if hist is None or hist.empty:
+    if closes is None or closes.empty:
         raise HTTPException(status_code=404, detail=f"הטיקר {ticker} לא נמצא")
-    return hist
+    return closes
 
 
 @app.get("/api/sector-comparison/{ticker}")
@@ -2934,11 +2958,10 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
     'Technology') since there's no free ETF for most sub-industries to
     compare against directly."""
     ticker = _canon_ticker(ticker)
-    yf_period = SECTOR_PERIOD_MAP[period]
     tk = yf.Ticker(ticker)
     # v99c (stock page 20.12: 6.8 s): the stock's own prices are asked together with the ETFs and peers below, not first
     own_pool = ThreadPoolExecutor(max_workers=1)
-    own_future = own_pool.submit(tk.history, period=yf_period, interval="1d")
+    own_future = own_pool.submit(_period_closes, tk, period)
     own_pool.shutdown(wait=False)
 
     sp500_map = get_sp500_info_map()
@@ -2975,17 +2998,17 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
     # cuts that to roughly the time of the single slowest call.
     def _fetch_return(sym: str):
         # v99c: an ETF's / a peer's return is the same for every stock of the sector — kept SECTOR_RETURN_TTL
-        hit = _sector_return_cache.get((sym, yf_period))
+        hit = _sector_return_cache.get((sym, period))
         if hit and time.time() - hit[0] < SECTOR_RETURN_TTL:
             return hit[1]
         try:
-            hist = yf.Ticker(sym).history(period=yf_period, interval="1d")
-            if hist.empty:
+            closes = _period_closes(yf.Ticker(sym), period)
+            if closes.empty:
                 return None
-            value = round((float(hist["Close"].iloc[-1]) / float(hist["Close"].iloc[0]) - 1) * 100, 2)
+            value = round((float(closes.iloc[-1]) / float(closes.iloc[0]) - 1) * 100, 2)
             if len(_sector_return_cache) > 2000:
                 _sector_return_cache.clear()
-            _sector_return_cache[(sym, yf_period)] = (time.time(), value)
+            _sector_return_cache[(sym, period)] = (time.time(), value)
             return value
         except Exception as e:
             print(f"[warn] sector-comparison: fetch failed for {sym}: {e}")
@@ -3050,8 +3073,8 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
                     "market_cap": val.get("market_cap"),
                 })
 
-    stock_hist = _own_hist(own_future, ticker)
-    stock_return = round((float(stock_hist["Close"].iloc[-1]) / float(stock_hist["Close"].iloc[0]) - 1) * 100, 2)
+    own_closes = _own_hist(own_future, ticker)
+    stock_return = round((float(own_closes.iloc[-1]) / float(own_closes.iloc[0]) - 1) * 100, 2)
 
     # Where does this stock's own trailing P/E rank among the peer group
     # (cheapest to most expensive)? Skipped for a peer group of 0-1 (no
@@ -6195,8 +6218,7 @@ def price_compare(
 
     df = pd.concat(frames, axis=1).sort_index().ffill()
     today = pd.Timestamp.now().normalize()
-    cutoff = pd.Timestamp(year=today.year, month=1, day=1) if period == "YTD" \
-        else today - pd.Timedelta(days=_PRICE_COMPARE_DAYS[period])
+    cutoff = df.index[ytd_start(df.index)] if period == "YTD" else today - pd.Timedelta(days=_PRICE_COMPARE_DAYS[period])   # v115
     df = df[df.index >= cutoff].dropna(how="all")
     if len(df) < 2:
         raise HTTPException(status_code=404, detail="אין מספיק נתונים לתקופה שנבחרה")
@@ -7149,6 +7171,7 @@ _BRK_LOCK = threading.Lock()
 _BRK = {"det": breaking_news.Detector(), "last_sent": {}, "sent_day": None, "sent_today": [], "checks": 0,
         "feeds": {}, "sec": {}, "sec_seen": {}, "cik": {}, "cik_day": None, "candidates": [], "skipped": [],
         "last_check": None, "error": None, "sent_loaded": False, "untranslated": None,
+        "pending": [], "lost": None, "sec_tries": {},                                              # v115
         "move": {"checked_at": None, "moves": None, "sent_day": None, "fails": 0, "error": None}}   # v92
 _brk_move_cache: dict = {}
 
@@ -7368,7 +7391,13 @@ def _brk_check_sec(now) -> list:
                 continue
             text = ""
             if ev == "check_502":
-                text = breaking_news.sec_ceo_change(_brk_sec_text(f["link"]))
+                filing = _brk_sec_text(f["link"])
+                if not filing and _BRK["sec_tries"].get(acc.group(1), 0) < 5:
+                    # v115: SEC did not answer = not read, which is not "not the CEO": read again at the next check
+                    _BRK["sec_tries"][acc.group(1)] = _BRK["sec_tries"].get(acc.group(1), 0) + 1
+                    del seen[acc.group(1)]
+                    continue
+                text = breaking_news.sec_ceo_change(filing)
                 if not text:
                     _brk_note("skipped", {"at": now.isoformat()[:16], "what": f"{tk} 8-K 5.02 (not the CEO)"})
                     continue
@@ -7379,6 +7408,7 @@ def _brk_check_sec(now) -> list:
             out.append((f"brk:sec:{acc.group(1)}", ev, tk, text, ["SEC"], None, [text]))
     for a in [a for a, t in seen.items() if now - t > timedelta(days=3)]:
         del seen[a]
+        _BRK["sec_tries"].pop(a, None)
     return out
 
 
@@ -7486,12 +7516,50 @@ def _brk_check_market_move(now) -> None:
     sym = breaking_news.market_move_hit(moves)
     if not sym:
         return
-    mv["sent_day"] = ny.date().isoformat()            # first, so a failure below never sends it twice
+    mv["sent_day"] = ny.date().isoformat()            # queued once a day; _brk_deliver tries again if the sending fails
     ref = f"brk:market_move:{ny.date().isoformat()}"
-    n = _brk_send_market_move(ref, sym, moves)
-    _BRK["sent_today"].append({"at": now.isoformat()[:16], "ref": ref,
-                               "text": breaking_news.market_move_line(moves, "en"), "delivered": n})
-    print(f"[breaking] {ref}: {moves} -> {n} device(s)")
+    _brk_queue(now, ref, breaking_news.market_move_line(moves, "en"), lambda: _brk_send_market_move(ref, sym, moves), limited=False)
+
+
+# v115 (review 29.12.2026): an alert was marked as sent BEFORE it was sent, and nothing brought it again. One failed database
+# connection or one bad minute at the push service lost the alert, and every other alert of that check with it, and the error
+# left live.breaking three minutes later. Now it waits here and is tried at every check; push_log keeps a person who already
+# got it from getting it twice.
+BREAKING_RETRY_MIN = 45
+
+
+def _brk_queue(now, ref: str, text: str, send, limited: bool = True) -> None:
+    """limited = counts against DAILY_MAX (an unusual market move does not: it is one a day by itself)."""
+    _BRK["pending"].append({"ref": ref, "text": text or "", "send": send, "limited": limited, "since": now, "tries": 0, "row": None})
+
+
+def _brk_deliver(now) -> None:
+    waiting, _BRK["pending"] = _BRK["pending"], []
+    for p in waiting:
+        if p["limited"] and not p["row"] and len(_BRK["sent_today"]) >= breaking_news.DAILY_MAX:
+            _brk_note("skipped", {"at": now.isoformat()[:16], "what": f"{p['ref']} (daily limit {breaking_news.DAILY_MAX})"})
+            continue
+        p["tries"] += 1
+        push_alerts.last_unsent, n, error = 0, 0, None
+        try:
+            n = p["send"]() or 0
+            if push_alerts.last_unsent:
+                error = "the push service did not take it"
+        except Exception as e:  # noqa: BLE001 — one alert failing must not stop the others
+            error = f"{type(e).__name__}: {str(e)[:120]}"
+        if p["row"]:
+            p["row"]["delivered"] += n
+        elif n or not error:
+            p["row"] = {"at": now.isoformat()[:16], "ref": p["ref"], "text": p["text"][:160], "delivered": n}
+            _BRK["sent_today"].append(p["row"])
+        print(f"[breaking] {p['ref']}: {p['text'][:120]!r} -> {n} device(s)" + (f"; try {p['tries']} failed: {error}" if error else ""))
+        if not error:
+            continue
+        if now - p["since"] < timedelta(minutes=BREAKING_RETRY_MIN):
+            _BRK["pending"].append(p)
+        else:
+            _BRK["lost"] = {"at": now.isoformat()[:16], "ref": p["ref"], "error": error}
+            _brk_note("skipped", {"at": now.isoformat()[:16], "what": f"{p['ref']} (not delivered: {error})"})
 
 
 def _breaking_check():
@@ -7510,7 +7578,11 @@ def _breaking_check():
         if txt:
             items += [i for i in breaking_news.parse_rss(txt, outlet) if i["published"]]
     _BRK["det"].add(items, now)
-    to_send = _brk_check_sec(now)
+
+    def queue(ref, key, tk, text, outlets, shown, titles):
+        _brk_queue(now, ref, text, lambda: _brk_send(ref, key, tk, text, outlets, shown, titles))
+    for found in _brk_check_sec(now):
+        queue(*found)
     cands = []
     for gk, g in list(_BRK["det"].groups.items()):
         if sum(g["outlets"].values()) < breaking_news.MIN_MAJOR:
@@ -7538,29 +7610,29 @@ def _breaking_check():
                       "title": h["title"][:160], "first": g["first"].isoformat()[:16]})
         if ok:
             _BRK["last_sent"][gk] = now
-            to_send.append((f"brk:{gk}:{ny_day.isoformat()}", g["key"], g["ticker"], h["title"],
-                            sorted(g["outlets"], key=lambda o: not g["outlets"][o]), shown,
-                            list(dict.fromkeys(i["title"] for i in g["items"]))[:15]))
+            queue(f"brk:{gk}:{ny_day.isoformat()}", g["key"], g["ticker"], h["title"],
+                  sorted(g["outlets"], key=lambda o: not g["outlets"][o]), shown,
+                  list(dict.fromkeys(i["title"] for i in g["items"]))[:15])
     _BRK["candidates"] = cands[-12:]
-    for ref, key, tk, text, outlets, shown, titles in to_send:
-        if len(_BRK["sent_today"]) >= breaking_news.DAILY_MAX:
-            _brk_note("skipped", {"at": now.isoformat()[:16], "what": f"{ref} (daily limit {breaking_news.DAILY_MAX})"})
-            continue
-        n = _brk_send(ref, key, tk, text, outlets, shown, titles)
-        _BRK["sent_today"].append({"at": now.isoformat()[:16], "ref": ref, "text": (text or "")[:160], "delivered": n})
-        print(f"[breaking] {ref}: {text[:120]!r} -> {n} device(s)")
     try:
         _brk_check_market_move(now)                    # v92: outside the 4-a-day limit (one a day by itself)
     except Exception as e:  # noqa: BLE001
         _BRK["move"]["error"] = f"{type(e).__name__}: {str(e)[:160]}"
         print(f"[breaking] market move check failed: {_BRK['move']['error']}")
+    _brk_deliver(now)
 
 
 def breaking_health() -> dict:
     """live.breaking: is the loop running, did the feeds answer, what came close today and what was sent."""
     with _BRK_LOCK:
-        b = {k: _BRK[k] for k in ("last_check", "checks", "feeds", "sec", "candidates", "sent_today", "skipped", "error", "move", "untranslated")}
+        b = {k: _BRK[k] for k in ("last_check", "checks", "feeds", "sec", "candidates", "sent_today", "skipped", "error", "move", "untranslated", "lost")}
+        b["pending"] = [{k: p[k] for k in ("ref", "tries", "since")} for p in _BRK["pending"]]
     b = json.loads(json.dumps(b, default=str))
+    day_ago = (dt.now(timezone.utc) - timedelta(hours=24)).isoformat()[:16]
+    for k in ("untranslated", "lost"):                         # v115: a warning for a day, not until the next restart
+        if b[k] and b[k]["at"] < day_ago:
+            b[k] = None
+    stuck = [p["ref"] for p in b["pending"] if p["tries"] >= 2]
     dead = [n for n, fails in (b["feeds"] or {}).items() if fails >= 10]
     late = not b["last_check"] or dt.now(timezone.utc) - dt.fromisoformat(b["last_check"]) > timedelta(minutes=15)
     mv = b.get("move") or {}
@@ -7568,12 +7640,14 @@ def breaking_health() -> dict:
     # v114: a Google News search carries most of the outlets, so one of them silent for 10 checks (~30 minutes) is a warning by itself
     google_dead = any(n.startswith("Google News") for n in dead)
     b["status"] = "warn" if (late and push_alerts.ready()) or google_dead or len(dead) > len(breaking_news.FEEDS) // 2 or b["error"] \
-        or move_dead or mv.get("error") or b["untranslated"] else "ok"
+        or move_dead or mv.get("error") or b["untranslated"] or b["lost"] or stuck else "ok"
     b["detail"] = (f"{len(b['sent_today'])} sent today, {len(b['candidates'])} candidate(s)"
                    + (f"; market move last checked {mv['checked_at']}: {mv.get('moves')}" if mv.get("checked_at") else "")
                    + (f"; feeds not answering: {', '.join(dead)}" if dead else "") + ("; no check in 15 min" if late else "")
                    + ("; index prices not answering" if move_dead else "") + (f"; market move error {mv['error']}" if mv.get("error") else "")
-                   + (f"; an alert went out without its headline, no translation: {b['untranslated']}" if b["untranslated"] else ""))
+                   + (f"; an alert went out without its headline, no translation: {b['untranslated']}" if b["untranslated"] else "")
+                   + (f"; still trying to send: {', '.join(stuck)}" if stuck else "")
+                   + (f"; an alert was NOT delivered: {b['lost']}" if b["lost"] else ""))
     return b
 
 
@@ -7967,8 +8041,6 @@ _sector_cache: dict = {}  # period -> {"data": ..., "ts": ...}
 
 
 def _fetch_sector_performance(period: str) -> dict:
-    yf_period = SECTOR_PERIOD_MAP[period]
-
     # NOTE: this used to be a single batched yf.download(tickers, ...) call.
     # That's a different code path than yf.Ticker(x).history(), which is the
     # one already confirmed to work reliably from Railway's IP (see the note
@@ -7978,14 +8050,19 @@ def _fetch_sector_performance(period: str) -> dict:
     # frontend stuck on "couldn't load sector data" with nothing to show.
     # Looping over individual, proven-reliable single-ticker calls means one
     # ETF failing doesn't take down the other 10.
+    # v115: six at a time, like the 1D / 1W tabs (one after another kept the visitor waiting for 11 answers)
     per_ticker_closes = {}
     all_dates_set = set()
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
+        futures = {t: pool.submit(_period_closes, yf.Ticker(t), period) for t in SECTOR_ETFS}
+    finally:
+        pool.shutdown(wait=False)
     for ticker, name in SECTOR_ETFS.items():
         try:
-            hist = yf.Ticker(ticker).history(period=yf_period, interval="1d")
-            closes = hist["Close"].dropna()
+            closes = futures[ticker].result(timeout=30)
         except Exception as e:
-            print(f"[warn] sector fetch failed for {ticker}: {e}")
+            print(f"[warn] sector fetch failed for {ticker}: {type(e).__name__}: {e}")
             continue
         if closes.empty:
             continue
@@ -8321,6 +8398,9 @@ def get_econ_calendar_debug():
 
 _fear_greed_cache = {"data": None, "ts": 0}
 FEAR_GREED_CACHE_TTL = 3600  # 1 hour — this index doesn't move faster than that anyway
+# v115: a source that did not answer is asked again only after this long; until then the last good copy is served at once
+# (every visitor waited for its timeout: 10 s here, 40 s for the sectors)
+SOURCE_DOWN_PAUSE_SEC = 240
 
 FEAR_GREED_COMPONENT_KEYS = [
     "market_momentum_sp500", "market_momentum_sp125",
@@ -8366,6 +8446,7 @@ def get_fear_greed():
     except Exception as e:
         print(f"[warn] CNN Fear & Greed fetch failed: {e}")
         if _fear_greed_cache["data"]:
+            _fear_greed_cache["ts"] = time.time() - FEAR_GREED_CACHE_TTL + SOURCE_DOWN_PAUSE_SEC
             return _fear_greed_cache["data"]  # serve the last good value rather than nothing
         raise HTTPException(status_code=502, detail="Fear & Greed index temporarily unavailable")
 
@@ -8771,10 +8852,13 @@ def sector_performance(period: str = Query(default="YTD", pattern="^(1D|1W|1M|3M
         return result
     except FutureTimeoutError:
         if cached:
+            cached["ts"] = time.time() - ttl + SOURCE_DOWN_PAUSE_SEC
             return cached["data"]  # serve stale cache rather than failing outright
         raise HTTPException(status_code=504, detail="תם הזמן לשליפת ביצועי הסקטורים")
     except Exception as e:
+        print(f"[warn] sector performance {period}: {type(e).__name__}: {e}")
         if cached:
+            cached["ts"] = time.time() - ttl + SOURCE_DOWN_PAUSE_SEC
             return cached["data"]
         raise HTTPException(status_code=502, detail="שגיאה בשליפת ביצועי הסקטורים")
     finally:

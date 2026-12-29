@@ -26,6 +26,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional, Tuple
 
+from news_links import outlet_key
+
 # ---------------------------------------------------------------- feeds
 FEEDS = [
     ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),                  # top news
@@ -335,9 +337,13 @@ class Detector:
                 g = self.groups.setdefault(group_key(key, tk), {"key": key, "tier": tier, "ticker": tk, "first": pub,
                                                                  "outlets": {}, "items": []})
                 outlet = it.get("outlet") or "?"
-                if outlet not in g["outlets"]:
+                # v115: "Bloomberg" (its feed) and "Bloomberg.com" (Google News) are one outlet, not two confirmations
+                known = next((o for o in g["outlets"] if outlet_key(o) == outlet_key(outlet)), None)
+                if known is None:
                     changed.append(group_key(key, tk))
-                g["outlets"][outlet] = is_major(outlet)
+                    g["outlets"][outlet] = is_major(outlet)
+                elif is_major(outlet):
+                    g["outlets"][known] = True
                 g["items"].append({"title": title, "outlet": outlet, "published": pub, "link": it.get("link")})
                 g["first"] = min(g["first"], pub)
         cutoff = now - timedelta(hours=WINDOW_H)

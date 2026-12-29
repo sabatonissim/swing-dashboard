@@ -107,5 +107,16 @@ section('until 25.11 (the rules were chosen on these)',before,'r10');
 section('NEW days, full scans, 10 days',after,'r10'); section('NEW days, full scans, 5 days',after,'r5');
 if(latest.length) section('NEWEST days, last scan of each stock only, 5 days',latest,'r5');
 section('all the new days together, 5 days',[...after,...latest],'r5');
+// v115 (29.12.2026): "today's focus" (RS 90+, above a rising 150, ATR 3%+; the report date is not known here). The weak
+// patterns were taken out of it by the days until 8.12: only the days after that judge the rule.
+const FOCUS_UNTIL='2026-12-08';
+const fb=g=>g.filter(r=>r.rs>=90&&r.above150&&r.rising150&&r.atr>=3), weakF=g=>fb(g).filter(r=>weakB.includes(r.pat)), strongF=g=>fb(g).filter(r=>!weakB.includes(r.pat));
+for(const [name,g] of [['days the rule was chosen on (until 8.12)',rows.filter(r=>r.date<=FOCUS_UNTIL)],['days after it (the test)',rows.filter(r=>r.date>FOCUS_UNTIL)],['all',rows]])
+  for(const hz of ['r10','r20']){
+    out.push(`\n== FOCUS, ${name}, ${hz}`);
+    dayStat('weak patterns (left out)',weakF(g),hz); dayStat('the other patterns',strongF(g),hz);
+    dayStat('focus: top 5 a day by RS',topPerDay(strongF(g),5,'rs'),hz); dayStat('focus: top 3 a day by RS',topPerDay(strongF(g),3,'rs'),hz);
+    dayStat('focus: ATR up to 6% only, top 5',topPerDay(strongF(g).filter(r=>r.atr<=6),5,'rs'),hz); dayStat('ATR above 6%',strongF(g).filter(r=>r.atr>6),hz);
+  }
 document.getElementById('o').textContent=out.join('\n'); window.RESULT=out.join('\n'); window.ROWS=rows;
 </script></body></html>

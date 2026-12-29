@@ -5591,7 +5591,7 @@ def test_v99c_price_strip_and_sector_comparison_are_fast(api, monkeypatch):
         def __init__(self, sym):
             self.sym = sym
 
-        def history(self, period=None, interval=None):
+        def history(self, period=None, interval=None, auto_adjust=None):
             calls.append(self.sym)
             return pd.DataFrame({"Close": [100.0, 110.0]})
     monkeypatch.setattr(api.yf, "Ticker", FakeTicker)
@@ -5606,7 +5606,7 @@ def test_v99c_price_strip_and_sector_comparison_are_fast(api, monkeypatch):
     api.get_sector_comparison.__wrapped__("BBB", period="1Y")
     # the ETFs and CCC were kept; asked: BBB itself, and AAA (the stock of the first call, now a peer)
     assert sorted(calls[first:]) == ["AAA", "BBB"]
-    monkeypatch.setattr(FakeTicker, "history", lambda self, period=None, interval=None: pd.DataFrame({"Close": []}))
+    monkeypatch.setattr(FakeTicker, "history", lambda self, **k: pd.DataFrame({"Close": []}))
     with pytest.raises(api.HTTPException):
         api.get_sector_comparison.__wrapped__("ZZZ", period="1Y")
 
@@ -5857,7 +5857,7 @@ def test_v112_alert_in_hebrew_and_not_twice_after_a_restart(api, monkeypatch):
     monkeypatch.setattr(api, "get_conn", Conn)
     assert api._brk_load_sent(now) is True
     assert api._BRK["last_sent"] == {"us_strike:cuba:-": now - timedelta(hours=20)}
-    monkeypatch.setitem(api._BRK, "untranslated", {"at": "2026-12-28T07:36", "text": "x"})
+    monkeypatch.setitem(api._BRK, "untranslated", {"at": datetime.now(timezone.utc).isoformat()[:16], "text": "x"})
     assert "without its headline" in api.breaking_health()["detail"]
 
     # v112b: no translator at all — the event is still told in Hebrew, never the English headline
@@ -7343,3 +7343,177 @@ def test_v109_a_click_on_a_stock_opens_its_analysis():
     assert html.count('id="compare-section"') == 1 and html.count('id="signal-context"') == 1 and html.count('id="dd-back"') == 1
     assert "'★ הסר מעקב'" in html                      # a stock on the watchlist: the button says what a click does
     assert {"ddRiskCalc", "ddLogTrade", "back"} <= set(visits.TAPS_HE)
+
+
+def test_v115_one_outlet_under_two_names_is_one_outlet(api):
+    """29.12.2026: Google News names Bloomberg "Bloomberg.com", its own feed "Bloomberg": two "major outlets" from one."""
+    import breaking_news as bn
+    import news_links as nl
+    from datetime import datetime, timezone
+    for a, b in (("Bloomberg", "Bloomberg.com"), ("WSJ", "The Wall Street Journal"), ("Yahoo Finance", "Yahoo! Finance Canada"),
+                 ("AP News", "Associated Press"), ("The New York Times", "nytimes.com"), ("The Guardian", "Guardian"),
+                 ("Investing.com", "Investing.com UK"), ("Barron's", "Barron\u2019s")):
+        assert nl.outlet_key(a) == nl.outlet_key(b), (a, b)
+    different = ("Bloomberg", "Reuters", "CNBC", "WSJ", "MarketWatch", "Barron's", "Fox News", "Fox Business", "BBC", "CNN", "AP News",
+                 "Axios", "Politico", "Kitco", "Financial Times", "Newsweek", "The Hill")
+    assert len({nl.outlet_key(x) for x in different}) == len(different)
+
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+    d = bn.Detector()
+    d.add([{"title": "Moody's downgrades U.S. credit rating", "outlet": "Bloomberg", "published": now},
+           {"title": "Moody's strips US of top credit rating", "outlet": "Bloomberg.com", "published": now}], now)
+    g = d.groups["us_downgrade:-"]
+    assert g["outlets"] == {"Bloomberg": True} and not bn.decide(g["tier"], g["outlets"], None, None)[0]
+    d.add([{"title": "Moody's cuts America's credit rating", "outlet": "Reuters", "published": now}], now)
+    assert bn.decide(g["tier"], g["outlets"], None, None)[0]
+
+    def row(i, src, title):
+        return {"id": i, "summary_en": title, "source_name": src, "timestamp": now}
+    rows = [row(1, "Bloomberg", "Fed holds rates steady"), row(2, "Bloomberg.com", "Fed keeps rates on hold"), row(3, "Kitco", "Fed holds rates")]
+    assert api._key_events(rows, now=now) == []                                # two outlets, the strip asks for three
+    assert [e["outlets"] for e in api._key_events(rows + [row(4, "Reuters", "Fed leaves rates unchanged")], now=now)] == [3]
+
+
+def test_v115_an_alert_that_failed_is_sent_again(api, monkeypatch):
+    """It was marked as sent before the sending: one failed connection lost it, and the other alerts of that check."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    for k, v in (("pending", []), ("sent_today", []), ("skipped", []), ("lost", None), ("untranslated", None), ("candidates", [])):
+        monkeypatch.setitem(api._BRK, k, v)
+    sent, down = [], {"on": True}
+
+    def flaky():
+        if down["on"]:
+            raise RuntimeError("no database")
+        sent.append("a")
+        return 2
+
+    def push_service_busy():                       # nobody got it: push_alerts says so in last_unsent
+        api.push_alerts.last_unsent = 1 if down["on"] else 0
+        return 0 if down["on"] else 1
+    api._brk_queue(now, "brk:a", "first", flaky)
+    api._brk_queue(now, "brk:b", "second", push_service_busy)
+    api._brk_queue(now, "brk:c", "third", lambda: sent.append("c") or 1)
+    api._brk_deliver(now)
+    assert sent == ["c"] and [p["ref"] for p in api._BRK["pending"]] == ["brk:a", "brk:b"]
+    assert [r["ref"] for r in api._BRK["sent_today"]] == ["brk:c"]
+    api._brk_deliver(now + timedelta(minutes=3))
+    h = api.breaking_health()
+    assert h["status"] == "warn" and "still trying to send: brk:a, brk:b" in h["detail"]
+    down["on"] = False
+    api._brk_deliver(now + timedelta(minutes=6))
+    assert sent == ["c", "a"] and not api._BRK["pending"] and api._BRK["lost"] is None
+    assert {r["ref"]: r["delivered"] for r in api._BRK["sent_today"]} == {"brk:a": 2, "brk:b": 1, "brk:c": 1}
+
+    down["on"] = True
+    api._brk_queue(now - timedelta(hours=1), "brk:d", "too late", flaky)
+    api._brk_deliver(now)
+    assert not api._BRK["pending"] and "an alert was NOT delivered" in api.breaking_health()["detail"]
+    api._BRK["lost"]["at"] = "2026-01-01T00:00"                                # a day later the warning is gone
+    assert "NOT delivered" not in api.breaking_health()["detail"]
+
+    # the limit of a day holds for news, not for an unusual market move
+    api._BRK["sent_today"][:] = [{"ref": str(i)} for i in range(api.breaking_news.DAILY_MAX)]
+    api._brk_queue(now, "brk:e", "news", lambda: sent.append("e") or 1)
+    api._brk_queue(now, "brk:market_move:x", "move", lambda: sent.append("move") or 1, limited=False)
+    api._brk_deliver(now)
+    assert sent[-1] == "move" and "e" not in sent
+
+
+def test_v115_a_filing_the_sec_did_not_answer_for_is_read_again(api, monkeypatch):
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    text = ("Item 5.02. Departure of Directors or Certain Officers. On November 11, 2026, the Board of Directors, or the Board, of NVIDIA Corporation "
+            "accepted the resignation of Jen-Hsun Huang, as NVIDIA's President, Chief Executive Officer and member of the Board, effective immediately.")
+    answers = ["", text]
+    monkeypatch.setitem(api._BRK, "sec_seen", {})
+    monkeypatch.setitem(api._BRK, "sec_tries", {})
+    monkeypatch.setitem(api._BRK, "sec", {})
+    monkeypatch.setattr(api, "_brk_cik_map", lambda: {1045810: "NVDA"})
+    monkeypatch.setattr(api, "_brk_get", lambda url, **k: "x")
+    filing = {"form": "8-K", "company": "NVIDIA", "cik": 1045810, "items": ["5.02"], "updated": now, "link": "https://sec/0001045810-26-000999-index.htm"}
+    monkeypatch.setattr(api.breaking_news, "parse_sec_atom", lambda t: [filing])
+    monkeypatch.setattr(api.breaking_news, "SEC_FEEDS", api.breaking_news.SEC_FEEDS[:1])
+    monkeypatch.setattr(api, "_brk_sec_text", lambda url: answers.pop(0))
+    assert api._brk_check_sec(now) == []
+    assert [r[1] for r in api._brk_check_sec(now)] == ["sec_ceo"]
+    assert api._brk_check_sec(now) == []                                       # announced once
+
+
+def test_v115_year_to_date_on_the_first_session_of_a_year(api, monkeypatch):
+    """4.1.2027 is the first session of 2027: with one bar of the year every sector showed 0% and the comparison of stocks an error."""
+    import pandas as pd
+    days = pd.DatetimeIndex(["2026-12-29", "2026-12-30", "2026-12-31", "2027-01-04", "2027-01-05"])
+    assert api.ytd_start(days) == 2 and api.ytd_start(days[:4]) == 2           # 31.12 is the base
+    assert api.ytd_start(days[:3]) == 0                                        # before the first session: still 2026's line
+    assert api.ytd_start(days[3:]) == 0 and api.ytd_start(days[:0]) == 0       # listed this year / nothing
+    old = pd.DatetimeIndex(["2025-12-30", "2025-12-31"]).append(days[:3])
+    assert old[api.ytd_start(old)] == pd.Timestamp("2025-12-31")
+
+    asked = []
+
+    class FakeTicker:
+        def __init__(self, sym):
+            pass
+
+        def history(self, **k):
+            asked.append(k)
+            return pd.DataFrame({"Close": [90.0, 95.0, 100.0, 102.0]}, index=days[:4].tz_localize("America/New_York"))
+    closes = api._period_closes(FakeTicker("XLK"), "YTD")
+    assert list(closes) == [100.0, 102.0] and asked[0]["auto_adjust"] is False and asked[0]["start"].endswith("-12-10")
+    assert list(api._period_closes(FakeTicker("XLK"), "1M")) == [90.0, 95.0, 100.0, 102.0] and asked[1]["period"] == "1mo"
+
+    series = pd.Series([90.0, 95.0, 100.0, 102.0], index=days[:4])
+    monkeypatch.setattr(api, "_fetch_close_series", lambda t: series)
+    monkeypatch.setattr(api, "_price_compare_cache", {})
+
+    class SyncPool:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def map(self, fn, items):
+            return [fn(x) for x in items]
+
+        def submit(self, fn, *a, **k):
+            from concurrent.futures import Future
+            f = Future()
+            f.set_result(fn(*a, **k))
+            return f
+
+        def shutdown(self, wait=True):
+            pass
+    monkeypatch.setattr(api, "ThreadPoolExecutor", SyncPool)
+    got = api.price_compare(tickers="AAA", period="YTD")
+    assert got["dates"] == ["2026-12-31", "2027-01-04"] and got["series"][0]["values"] == [0.0, 2.0]
+
+    monkeypatch.setattr(api.yf, "Ticker", FakeTicker)
+    s = api._fetch_sector_performance("YTD")
+    assert len(s["table"]) == 11 and {(r["change_pct"], r["period_change_pct"]) for r in s["table"]} == {(2.0, 2.0)}
+
+    # a source that is down: the last good copy at once, and not asked again by every visitor
+    old_copy = {"data": s, "ts": 0.0}
+    monkeypatch.setattr(api, "_sector_cache", {"YTD": old_copy})
+    tries = []
+
+    def down(period):
+        tries.append(period)
+        raise RuntimeError("down")
+    monkeypatch.setattr(api, "_fetch_sector_performance", down)
+
+    class FailPool(SyncPool):
+        def submit(self, fn, *a, **k):
+            from concurrent.futures import Future
+            f = Future()
+            try:
+                f.set_result(fn(*a, **k))
+            except Exception as e:  # noqa: BLE001
+                f.set_exception(e)
+            return f
+    monkeypatch.setattr(api, "ThreadPoolExecutor", FailPool)
+    assert api.sector_performance(period="YTD") is s and api.sector_performance(period="YTD") is s and len(tries) == 1

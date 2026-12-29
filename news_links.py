@@ -663,6 +663,28 @@ def clean_publisher(name: str) -> str:
     return short if len(short) >= 2 else name
 
 
+# v115 (29.12.2026): one outlet under several names. Google News writes "Bloomberg.com" while the direct feed is "Bloomberg";
+# also "Yahoo Finance" / "Yahoo Finance UK" / "Yahoo! Finance Canada", "WSJ" / "The Wall Street Journal". Every rule that
+# asks for "3 different outlets" counted them apart, and a tier-A alert needs only 2.
+_OUTLET_FAMILY = tuple((re.compile(rx), key) for rx, key in (
+    (r"\bbloomberg\b", "bloomberg"), (r"\breuters\b", "reuters"), (r"\bcnbc\b", "cnbc"), (r"\bmarketwatch\b", "marketwatch"),
+    (r"\bwsj\b|wall street journal", "wsj"), (r"\bbarron'?s?\b", "barrons"), (r"\byahoo\b", "yahoo"),
+    (r"\bassociated press\b|\bap news\b|^ap$", "ap"), (r"\bfinancial times\b|^ft$", "ft"), (r"\bnew york times\b|^nytimes$", "nyt"),
+    (r"\bbbc\b", "bbc"), (r"\bcnn\b", "cnn"), (r"\bfox business\b", "fox business"), (r"\bfox news\b", "fox news"),
+    (r"\bseeking alpha\b", "seeking alpha"), (r"\bbusiness insider\b", "business insider"), (r"\binvesting\b", "investing"),
+    (r"\bfederal reserve\b", "federal reserve")))
+
+
+def outlet_key(name: str) -> str:
+    """The outlet behind a name, for counting different outlets ("Bloomberg.com" and "Bloomberg" = one)."""
+    n = clean_publisher(name).lower().replace("\u2019", "'").replace("!", "")
+    n = re.sub(r"^www\.|\.(?:com|co\.uk|net|org)\b", "", re.sub(r"\s+", " ", n)).strip()
+    for rx, key in _OUTLET_FAMILY:
+        if rx.search(n):
+            return key
+    return re.sub(r"^the ", "", n)
+
+
 def strip_outlet_suffix(title: str, publisher: str) -> str:
     """A title without a trailing " - <outlet name>" (Google News adds it; long outlet names escaped the old 40-char rule)."""
     return _BYLINE_RE.sub("", _TICKER_TAIL_RE.sub("", _without_outlet((title or "").strip(), publisher)))

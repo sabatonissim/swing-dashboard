@@ -32,7 +32,11 @@ foreach($t in $tick){
   # v93: the last day can come without its close (15.12.2026, all symbols): the market price of the same day, as price_splits.py does
   $k=$res.timestamp.Count-1; $day={ param($x) [DateTimeOffset]::FromUnixTimeSeconds($x+$res.meta.gmtoffset).UtcDateTime.Date }
   if($k -ge 0 -and $q.close[$k] -eq $null -and $q.low[$k] -and (& $day $res.timestamp[$k]) -eq (& $day $res.meta.regularMarketTime)){ $q.close[$k]=$res.meta.regularMarketPrice }
-  for($i=0;$i -lt $res.timestamp.Count;$i++){ if($q.close[$i] -ne $null){ $rows+=,@([DateTimeOffset]::FromUnixTimeSeconds($res.timestamp[$i]).UtcDateTime.ToString('yyyy-MM-dd'),[double]$q.open[$i],[double]$q.high[$i],[double]$q.low[$i],[double]$q.close[$i]) } }
+  # v115 (29.12.2026): run during the session, the last bar is not a close yet: it is left out
+  $end=$res.meta.currentTradingPeriod.regular.end
+  $last=$res.timestamp.Count
+  if($end -and [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -lt $end -and (& $day $res.timestamp[$last-1]) -eq (& $day $end)){ $last-- }
+  for($i=0;$i -lt $last;$i++){ if($q.close[$i] -ne $null){ $rows+=,@([DateTimeOffset]::FromUnixTimeSeconds($res.timestamp[$i]).UtcDateTime.ToString('yyyy-MM-dd'),[double]$q.open[$i],[double]$q.high[$i],[double]$q.low[$i],[double]$q.close[$i]) } }
   $prices[$t]=$rows
   Start-Sleep -Milliseconds 120
 }
