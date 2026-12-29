@@ -7291,6 +7291,46 @@ def test_v113b_all_the_headlines_of_a_page_in_one_request(api, monkeypatch):
         assert f"const MAX_TEXTS = {api.TRANSLATE_BATCH_MAX};" in js.read_text(encoding="utf-8")
 
 
+def test_v114_a_headline_in_another_language_is_not_shown(api, monkeypatch):
+    """29.12.2026: a Turkish headline on JPM's page stayed untranslated and failed in every translator on every visit."""
+    from news_links import is_foreign_language as foreign
+    turkish = "JPMorgan Chase yapay zekâ ajanlarına sınır çizdi"
+    for t in (turkish, "JPMorgan sube el precio objetivo de Apple", "Apple-Aktie: Analysten erhöhen das Kursziel für 2027 und warnen",
+              "JPMorgan relève son objectif de cours sur Nvidia", "Акции Apple выросли на 3%", "アップル株、最高値を更新 Apple"):
+        assert foreign(t), t
+    for t in ("Estée Lauder names Stéphane de La Faverie CEO", "Nestlé beats estimates", "Apple hits record high", "", "Tesla: 3 risks",
+              "L'Oréal and Estée Lauder shares fall on José Muñoz's São Paulo comments", "JPMorgan, Citi, BofA: Q4 preview",
+              "Coca-Cola en route: Q4 volume rises 3%"):
+        assert not foreign(t), t
+    rows = [{"title": t, "link": f"https://x/{i}", "publisher": "X", "published": None, "site": None}
+            for i, t in enumerate((turkish, "JPMorgan Chase raises its dividend after strong quarter"))]
+    monkeypatch.setattr(api, "_STOCK_NEWS_CACHE", {})
+    monkeypatch.setattr(api, "_stock_news_stats", {})
+    monkeypatch.setattr(api, "_news_company_name", lambda t, h=None: "JPMorgan Chase")
+    monkeypatch.setattr(api, "_rss_items", lambda url, google=False: rows if google else [])
+    assert [r["title"] for r in api._stock_news_raw("JPM")] == ["JPMorgan Chase raises its dividend after strong quarter"]
+
+
+def test_v114_every_feed_has_its_own_failure_count(api, monkeypatch):
+    """One of the two Google News searches of the alerts may stop answering: the other one hid it."""
+    import breaking_news as bn
+    names = bn.feed_names()
+    assert len(names) == len(set(names)) == len(bn.FEEDS) and {"CNBC", "CNBC 2", "Google News", "Google News 2"} <= set(names)
+    google = [u for o, u in bn.FEEDS if not o]
+    monkeypatch.setitem(api._BRK, "feeds", {})
+    monkeypatch.setattr(api.push_alerts, "ready", lambda: True)
+    monkeypatch.setattr(api, "_brk_check_sec", lambda now: [])
+    monkeypatch.setattr(api, "_brk_check_market_move", lambda now: None)
+    for silent, name in zip(google, ("Google News", "Google News 2")):
+        api._BRK["feeds"].clear()
+        monkeypatch.setattr(api, "_brk_get", lambda url, **k: None if url == silent else "<rss></rss>")
+        for _ in range(10):
+            api._breaking_check()
+        assert api._BRK["feeds"][name] == 10 and sum(api._BRK["feeds"].values()) == 10
+        h = api.breaking_health()
+        assert h["status"] == "warn" and f"feeds not answering: {name}" in h["detail"]
+
+
 def test_v109_a_click_on_a_stock_opens_its_analysis():
     """Owner, 27.12.2026: no side window for stocks. What only that window had is on the analysis page."""
     html = (ROOT / "index.html").read_text(encoding="utf-8")

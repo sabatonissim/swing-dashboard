@@ -383,6 +383,31 @@ def is_unwanted_headline(title: str) -> bool:
     return bool(LOCAL_RE.search(t)) and not GLOBAL_RE.search(t) and not _LOCAL_MARKET_RE.search(t)
 
 
+# v114 (29.12.2026): the English Google News search for JPMorgan brought "JPMorgan Chase yapay zekâ ajanlarına sınır çizdi" (Turkish).
+# The translators are asked for English -> Hebrew, so it failed in all of them on every visit, and two such headlines in a row put
+# a working translator on a 10-minute pause. Names with accents ("Estée Lauder", "Nestlé") are not a foreign language: only
+# lower-case words count, or three accented words, and one plain English word settles it.
+_ENGLISH_WORD_RE = re.compile(r"\b(?:the|of|to|for|and|with|after|from|by|are|its|at|that|this|what|why|how|says?|will|has|stocks?|"
+                              r"shares?|prices?|earnings|buy|sell|amid|over|up|down|vs|could|should|about)\b", re.I)
+_FOREIGN_WORDS = frozenset("el la los las del que por para una un en de der das und mit von nach bei auf ist le les des du et sur pour "
+                           "dans est il di della che nel sono dos ao em mais ve bir ile het een voor".split())
+
+
+def is_foreign_language(title: str) -> bool:
+    """True for a headline that is not in English (another alphabet, or a European language / Turkish)."""
+    t = title or ""
+    letters = [c for c in t if c.isalpha()]
+    other = [c for c in letters if ord(c) >= 0x370 and not 0x1E00 <= ord(c) <= 0x1EFF]       # not Latin (0x1E00: Vietnamese)
+    if len(other) > 0.3 * len(letters):
+        return True
+    if _ENGLISH_WORD_RE.search(t):
+        return False
+    words = re.findall(r"[^\W\d_]+", t)
+    accented = [w for w in words if any(0xC0 <= ord(c) for c in w)]
+    lower = [w for w in accented if w[0].islower()] + [w for w in words if w in _FOREIGN_WORDS]
+    return len(lower) >= 2 or len(accented) >= 3
+
+
 # ------------------------------------------------------------------
 # v47 (live feed 11.11.2026). The Google News search for "war OR sanctions OR oil prices ..." returns whoever wrote those
 # words: a state news agency of Iran, a Belarusian exile channel, local radio stations, a plastics trade paper. 13 of the

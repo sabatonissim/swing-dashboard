@@ -43,6 +43,19 @@ FEEDS = [
     ("", "https://news.google.com/rss/search?q=" + "(\"US strikes\" OR \"military strike\" OR \"strike on\" OR \"strike against\" "
          "OR airstrikes OR invades OR \"declares war\") when:1h".replace(" ", "+").replace("\"", "%22") + "&hl=en-US&gl=US&ceid=US:en"),
 ]
+
+
+def feed_names() -> List[str]:
+    """v114: a name of its own for every address in FEEDS: "CNBC", "CNBC 2", "Google News", "Google News 2" (military action)."""
+    seen: Dict[str, int] = {}
+    out = []
+    for outlet, _url in FEEDS:
+        name = outlet or "Google News"
+        seen[name] = seen.get(name, 0) + 1
+        out.append(name if seen[name] == 1 else f"{name} {seen[name]}")
+    return out
+
+
 SEC_FEEDS = [
     "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&count=100&output=atom",
     "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=NT%2010-Q&count=40&output=atom",

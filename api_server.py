@@ -71,6 +71,7 @@ from news_links import is_google_news, decode_google_news_url   # v18d: Google N
 from news_links import PROMO_RE, is_unwanted_headline, clean_publisher, strip_outlet_suffix   # v28: headline clean-up
 from news_links import story_groups                                                          # v47: one line per story
 from news_links import is_advice_outlet                                                      # v56: shown rows too
+from news_links import is_foreign_language                                                   # v114: a stock's headlines
 from news_links import home_score, home_strong, HOME_MIN_SCORE                                           # v78: the home page's news
 import push_alerts    # v19: push notifications (watchlist signals, price alerts) — also used by the scanner
 import breaking_news  # v90: the rules of "market-moving news" alerts (no network, no database: the loop is in this file)
@@ -2680,7 +2681,7 @@ def _stock_news_raw(ticker: str, name_hint: Optional[str] = None) -> list:
 
     def clean(items):
         items = [it for it in items if (about is None or about.search(it["title"]))
-                 and not _NEWS_QUOTE_PAGE_RE.search(it["title"])]
+                 and not _NEWS_QUOTE_PAGE_RE.search(it["title"]) and not is_foreign_language(it["title"])]
         rows = _feed_clean([{**it, "summary_en": it["title"]} for it in items], set(), promo_only=True)
         return [{**{k: r[k] for k in ("title", "link", "publisher", "published")}, "site": r.get("site")} for r in rows]
 
@@ -7501,12 +7502,12 @@ def _breaking_check():
     if _BRK["sent_day"] != ny_day:
         _BRK["sent_day"], _BRK["sent_today"] = ny_day, []
     items = []
-    for outlet, url in breaking_news.FEEDS:
+    for name, (outlet, url) in zip(breaking_news.feed_names(), breaking_news.FEEDS):
         txt = _brk_get(url)
-        name = outlet or "Google News"
-        _BRK["feeds"][name] = _BRK["feeds"].get(name, 0) if txt else _BRK["feeds"].get(name, 0) + 1   # failures in a row
+        # failures in a row, one count per address (v114): two addresses shared the count of their outlet, so one that never
+        # answered was reset by the other and was never reported
+        _BRK["feeds"][name] = 0 if txt else _BRK["feeds"].get(name, 0) + 1
         if txt:
-            _BRK["feeds"][name] = 0
             items += [i for i in breaking_news.parse_rss(txt, outlet) if i["published"]]
     _BRK["det"].add(items, now)
     to_send = _brk_check_sec(now)
@@ -7564,7 +7565,9 @@ def breaking_health() -> dict:
     late = not b["last_check"] or dt.now(timezone.utc) - dt.fromisoformat(b["last_check"]) > timedelta(minutes=15)
     mv = b.get("move") or {}
     move_dead = (mv.get("fails") or 0) >= 10                   # v92: Yahoo's index prices not answering for 30 min of session
-    b["status"] = "warn" if (late and push_alerts.ready()) or len(dead) > len(breaking_news.FEEDS) // 2 or b["error"] \
+    # v114: a Google News search carries most of the outlets, so one of them silent for 10 checks (~30 minutes) is a warning by itself
+    google_dead = any(n.startswith("Google News") for n in dead)
+    b["status"] = "warn" if (late and push_alerts.ready()) or google_dead or len(dead) > len(breaking_news.FEEDS) // 2 or b["error"] \
         or move_dead or mv.get("error") or b["untranslated"] else "ok"
     b["detail"] = (f"{len(b['sent_today'])} sent today, {len(b['candidates'])} candidate(s)"
                    + (f"; market move last checked {mv['checked_at']}: {mv.get('moves')}" if mv.get("checked_at") else "")
