@@ -49,7 +49,9 @@ print('--- 2. stubs for what is not available here')
 threading.Thread.start = lambda self: None          # no threads in the browser; the server starts its loops at import
 yf = types.ModuleType('yfinance')
 class _T:
-    def __init__(self, *a, **k): pass
+    def __init__(self, ticker='', *a, **k):
+        # v114b: like the real one on GitHub, it has news. A test that forgot to switch it off passed here and failed there.
+        self.news = [{'title': f'{ticker} shares rise as the company tops Wall Street estimates', 'link': 'https://y/1', 'publisher': 'Yahoo', 'providerPublishTime': 1798570000}]
 yf.Ticker = _T; yf.download = lambda *a, **k: None; yf.screen = lambda *a, **k: None; yf.Search = _T
 sys.modules['yfinance'] = yf
 pg = types.ModuleType('psycopg2'); ext = types.ModuleType('psycopg2.extras')

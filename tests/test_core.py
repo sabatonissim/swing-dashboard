@@ -7308,6 +7308,7 @@ def test_v114_a_headline_in_another_language_is_not_shown(api, monkeypatch):
     monkeypatch.setattr(api, "_stock_news_stats", {})
     monkeypatch.setattr(api, "_news_company_name", lambda t, h=None: "JPMorgan Chase")
     monkeypatch.setattr(api, "_rss_items", lambda url, google=False: rows if google else [])
+    monkeypatch.setattr(api, "_yf_news_blocked_until", float("inf"))      # GitHub has the real yfinance: it added today's JPM news
     assert [r["title"] for r in api._stock_news_raw("JPM")] == ["JPMorgan Chase raises its dividend after strong quarter"]
 
 
@@ -7318,6 +7319,7 @@ def test_v114_every_feed_has_its_own_failure_count(api, monkeypatch):
     assert len(names) == len(set(names)) == len(bn.FEEDS) and {"CNBC", "CNBC 2", "Google News", "Google News 2"} <= set(names)
     google = [u for o, u in bn.FEEDS if not o]
     monkeypatch.setitem(api._BRK, "feeds", {})
+    monkeypatch.setitem(api._BRK, "det", bn.Detector())                   # no story left by another test: nothing to send or price
     monkeypatch.setattr(api.push_alerts, "ready", lambda: True)
     monkeypatch.setattr(api, "_brk_check_sec", lambda now: [])
     monkeypatch.setattr(api, "_brk_check_market_move", lambda now: None)
