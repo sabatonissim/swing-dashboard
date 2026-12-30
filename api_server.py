@@ -7227,8 +7227,13 @@ def _brk_move(symbols: list, since) -> Optional[dict]:
 def _brk_reaction(group: dict):
     """(move in %, its text) since the event's first headline: the market (S&P 500 / Nasdaq-100 and their futures, the
     biggest), or a giant company's stock against SPY. (None, None) = unknown."""
-    since = group["first"]
-    if dt.now(timezone.utc) - since > timedelta(hours=breaking_news.WINDOW_H):
+    since, now = group["first"], dt.now(timezone.utc)
+    if group.get("ongoing"):                 # v117: a story of many hours: the last hour, on a 5-minute mark (one download for all of them)
+        ny = now.astimezone(_EM_NY)
+        if ny.weekday() == 5 or (ny.weekday() == 6 and ny.hour < 18) or (ny.weekday() == 4 and ny.hour >= 20):
+            return None, None                # nothing trades: no reason to ask Yahoo every 3 minutes all weekend
+        since = now - timedelta(minutes=breaking_news.ONGOING_MOVE_MIN + now.minute % 5)
+    elif now - since > timedelta(hours=breaking_news.WINDOW_H, minutes=5):
         return None, None
     tk = group.get("ticker")
     if tk:
@@ -7585,23 +7590,27 @@ def _breaking_check():
         queue(*found)
     cands = []
     for gk, g in list(_BRK["det"].groups.items()):
-        if sum(g["outlets"].values()) < breaking_news.MIN_MAJOR:
+        g = breaking_news.latest_of(g, now)
+        if not g or sum(g["outlets"].values()) < breaking_news.MIN_MAJOR:
             continue
-        def sent_state(gk=gk):
+        # v117: tier A needs no market move, so the same story still in the news the next morning was sent a second time
+        quiet_h = 24 if g["tier"] == "A" else breaking_news.WINDOW_H
+
+        def sent_state(gk=gk, quiet_h=quiet_h):
             last = _BRK["last_sent"].get(gk)
-            return (bool(last and now - last < timedelta(hours=breaking_news.WINDOW_H)),
+            return (bool(last and now - last < timedelta(hours=quiet_h)),
                     bool(last and now - last < timedelta(days=breaking_news.REPEAT_DAYS)))
         just_sent, repeat = sent_state()
         if just_sent:
             continue                               # this story already went out
         move, shown = (None, None) if g["tier"] == "A" else _brk_reaction(g)
-        ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat)
+        ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat, bool(g.get("ongoing")))
         if ok and not _BRK.get("sent_loaded"):     # v112: before the first alert since the start, what was sent before it
             if _brk_load_sent(now):
                 just_sent, repeat = sent_state()
                 if just_sent:
                     continue
-                ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat)
+                ok, why = breaking_news.decide(g["tier"], g["outlets"], move, g["ticker"], repeat, bool(g.get("ongoing")))
             else:
                 ok, why = False, why + " (waiting: earlier alerts not read)"
         h = breaking_news.headline_of(g)
@@ -9262,6 +9271,15 @@ def _regime_part(cur) -> Optional[dict]:
     }
 
 
+def _state_part(cur) -> Optional[dict]:
+    """v118: market_state.py's payload (~3 KB): what followed each VIX level and the last events. Older than a week = not shown."""
+    if not _table_exists(cur, "econ_snapshots"):
+        return None
+    cur.execute("SELECT payload FROM econ_snapshots WHERE skey = 'market-state' AND updated_at > NOW() - INTERVAL '7 days'")
+    row = cur.fetchone()
+    return json.loads(row["payload"]) if row else None
+
+
 def _yields_part(cur) -> Optional[dict]:
     if not _table_exists(cur, "treasury_yields"):
         return None
@@ -9300,7 +9318,7 @@ def _yields_part(cur) -> Optional[dict]:
 @app.get("/api/market-breadth")
 @_cached_answer(max_keys=1)
 def get_market_breadth():
-    regime = yields = None
+    regime = yields = state = None
     rows = []
     with db_cursor(dict_cursor=True) as (conn, cur):
         if _table_exists(cur, "market_breadth"):
@@ -9309,10 +9327,11 @@ def get_market_breadth():
         try:                                   # v23 — a problem here never hides the breadth itself
             regime = _regime_part(cur)
             yields = _yields_part(cur)
+            state = _state_part(cur)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] /api/market-breadth: regime/yields failed: {type(e).__name__}: {e}")
     if not rows:
-        return {"available": False, "regime": regime, "yields": yields}
+        return {"available": False, "regime": regime, "yields": yields, "state": state}
     last = rows[-1]
     week = rows[-6] if len(rows) >= 6 else None          # 5 trading days earlier
     pct50 = _pct(last["above50"], last["n50"])
@@ -9335,6 +9354,7 @@ def get_market_breadth():
                      "p200": _pct(r["above200"], r["n200"])} for r in rows],
         "regime": regime,
         "yields": yields,
+        "state": state,
     }
     return data
 

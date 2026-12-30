@@ -7547,3 +7547,218 @@ def test_v116b_loading_shapes_keep_the_place():
     # shapes are drawings: nothing in them is read as text
     assert 'class="sk-in" aria-hidden="true"' in html
     assert "if(!d.available) renderDiscover();" in html          # found in the check: a failed load left its shape there for good
+
+def _v117_bars(days, closes, splits=None):
+    import pandas as pd
+    df = pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes, "Volume": [1000] * len(closes)},
+                      index=pd.DatetimeIndex(days).tz_localize("America/New_York"))
+    df["Stock Splits"] = [float((splits or {}).get(d, 0)) for d in days]
+    return df
+
+
+def test_v117_a_scan_result_is_measured_at_a_close_and_a_split_is_not_a_loss(scanner):
+    """30.12.2026: 60 of 70 checked 20-day results were the price of ~10:00, not the close; EMBJ (4:1) was kept as -75%, SNDK
+    (8:1) as -92%, and both pulled the average of the whole statistics down."""
+    from datetime import date, datetime, timezone
+    days = ["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18"]
+    before, after = datetime(2026, 11, 18, 14, 45, tzinfo=timezone.utc), datetime(2026, 11, 18, 21, 10, tzinfo=timezone.utc)
+    flat = _v117_bars(days, [100.0, 101, 102, 103, 110])
+    d0 = date(2026, 11, 12)
+    assert len(scanner.closed_bars(flat, before)) == 4 and len(scanner.closed_bars(flat, after)) == 5
+    assert scanner.forward_return(flat, d0, 100.0, 4, before) is None         # 09:45 of the last day: not over yet
+    assert scanner.forward_return(flat, d0, 100.0, 4, after) == 10.0
+    assert scanner.forward_return(flat, d0, 100.0, 3, before) == 3.0
+    assert scanner.forward_return(flat, d0, 100.0, 5, after) is None and scanner.forward_return(None, d0, 100.0, 1, after) is None
+
+    # 4:1 on 16.11: Yahoo shows the older days divided by 4, the entry was saved at the old price
+    split = _v117_bars(days, [25.0, 25.25, 25.5, 25.75, 24.0], {"2026-11-16": 4})
+    assert scanner.split_factor(split, d0) == 4 and scanner.split_factor(split, date(2026, 11, 16)) == 1
+    assert scanner.forward_return(split, d0, 100.0, 4, after) == -4.0
+    assert scanner.forward_return(split, date(2026, 11, 16), 25.5, 1, after) == 0.98     # scanned after the split
+    # a split after the measured day changes the older prices too
+    late = _v117_bars(days, [25.0, 26.0, 26.0, 26.0, 26.0], {"2026-11-18": 4})
+    assert scanner.forward_return(late, d0, 100.0, 1, after) == 4.0
+    assert scanner.forward_return(_v117_bars(days, [100.0, float("nan"), 1, 1, 1]), d0, 100.0, 1, after) is None
+
+
+def test_v117_stored_results_are_computed_again_once(scanner, monkeypatch):
+    from datetime import datetime, timezone
+    days = ["2026-11-%02d" % d for d in (3, 4, 5, 6, 9, 10, 11, 12, 13, 16, 17, 18, 19)]
+    when = datetime(2026, 11, 3, 14, 45, tzinfo=timezone.utc)
+    rows = [(1, "SNDK", 800.0, when, -91.0, None), (2, "KO", 70.0, when, 1.0, None), (3, "GONE", 5.0, when, 2.0, None)]
+    prices = {"SNDK": _v117_bars(days, [100.0] * 10 + [95.0] * 3, {"2026-11-16": 8}), "KO": _v117_bars(days, [70.0] * 13)}
+    wrote, sql = [], []
+
+    class Cur:
+        def execute(self, q, p=None):
+            sql.append(q)
+
+        def fetchall(self):
+            return rows
+
+        def close(self):
+            pass
+
+    class Conn:
+        def cursor(self, **k):
+            return Cur()
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+    monkeypatch.setattr(scanner, "get_conn", Conn)
+    monkeypatch.setattr(scanner.time, "sleep", lambda s: None)
+    monkeypatch.setattr(scanner, "_yf_frames", lambda tickers, **k: {t: prices[t] for t in tickers if t in prices})
+    monkeypatch.setattr(scanner.psycopg2.extras, "execute_values", lambda cur, q, vals, **k: wrote.extend(vals))
+    scanner.repair_forward_returns()
+    assert wrote == [(1, -5.0, None), (2, 0.0, None)]          # GONE has no prices: its value stays and it is asked again
+    assert "COALESCE(fwd_rules, 1) < %s" in sql[0]
+
+
+def test_v117_the_demo_portfolio_survives_a_split(scanner):
+    from datetime import date
+    hist = _v117_bars(["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17"], [25.0, 25.2, 25.4, 27.0], {"2026-11-16": 4})
+    f = scanner.split_factor(hist, date(2026, 11, 12))
+    bars = [(i.date(), *(x * f for x in (r.Open, r.High, r.Low, r.Close))) for i, r in hist.iterrows()][1:]
+    assert scanner.simulate_trade(100.0, 93.0, 107.0, bars)["reason"] == "target"
+    assert scanner.SIM_RULES_VERSION == 3
+
+
+def test_v117_the_day_after_a_holiday_eve(scanner):
+    from datetime import date
+    assert scanner._next_business_day(date(2026, 12, 31)) == date(2027, 1, 4)      # 1.1 is a Friday without a session
+    assert scanner._next_business_day(date(2026, 12, 24)) == date(2026, 12, 28)
+    assert scanner._next_business_day(date(2026, 12, 29)) == date(2026, 12, 30)
+
+
+def test_v117_health_shows_a_split_counted_as_a_loss():
+    import data_health as dh
+    from datetime import date
+    today = date(2026, 12, 30)
+    assert dh.scan_returns_line(0, [], date(2026, 12, 14), today)["status"] == "ok"
+    bad = dh.scan_returns_line(0, [("SNDK", date(2026, 11, 9), -91.0)], date(2026, 12, 14), today)
+    assert bad["status"] == "warn" and "SNDK 2026-11-09 -91%" in bad["detail"]
+    assert dh.scan_returns_line(12, [], date(2026, 12, 14), today)["status"] == "warn"
+    assert dh.scan_returns_line(0, [], date(2026, 11, 20), today)["status"] == "warn"
+
+
+def test_v117_a_story_of_many_hours_can_still_alert(api, monkeypatch):
+    """30.12.2026: war:- had been in the news since 21:33 of the day before. Its first headline was older than 3 hours, so the
+    move was "?" from then on, and no market fall could have sent an alert."""
+    import breaking_news as bn
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 12, 29, 14, 0, tzinfo=timezone.utc)
+    d = bn.Detector()
+    outlets = ("Reuters", "CNBC", "Bloomberg", "Kitco")
+    for i in range(12):                                         # a headline every half hour
+        now = t0 + timedelta(minutes=30 * i)
+        d.add([{"title": f"Iran launches missiles at Israel, report number {i}", "outlet": outlets[i % 4], "published": now}], now)
+    g = d.groups["war:-"]
+    assert g["ongoing"] and now - g["first"] <= timedelta(hours=bn.WINDOW_H) and len(g["items"]) == 7
+    fresh = bn.latest_of(g, now)
+    assert set(fresh["outlets"]) == set(outlets) and len(fresh["items"]) == 4
+    two = {"Reuters": True, "CNBC": True}
+    assert not bn.decide("B", two, -1.0, None, False, True)[0]        # a new story needs 0.8%, one of many hours 1.6%
+    assert bn.decide("B", two, -1.7, None, False, True)[0] and bn.decide("B", two, -1.0, None)[0]
+    assert bn.decide("S", {**two, "Bloomberg": True}, None, None, False, True)[0]     # the third outlet came late: still sent
+    quiet = {**g, "items": [i for i in g["items"] if now - i["published"] > timedelta(minutes=100)]}
+    assert bn.latest_of(quiet, now) is None
+    d.add([], now + timedelta(hours=4))
+    assert not d.groups                                          # the story is over
+
+    asked = []
+    real = datetime.now(timezone.utc)
+    monkeypatch.setattr(api, "_brk_move", lambda syms, since: asked.append(since) or {"ES=F": -1.9})
+    move, _ = api._brk_reaction({"first": real - timedelta(hours=2, minutes=59), "ticker": None})
+    assert move == -1.9 and real - asked[0] > timedelta(hours=2)
+    ny = real.astimezone(api._EM_NY)
+    move, _ = api._brk_reaction({"first": real - timedelta(hours=2), "ticker": None, "ongoing": True})
+    if ny.weekday() == 5 or (ny.weekday() == 6 and ny.hour < 18) or (ny.weekday() == 4 and ny.hour >= 20):
+        assert move is None and len(asked) == 1
+    else:
+        assert move == -1.9 and timedelta(minutes=59) < real - asked[1] < timedelta(minutes=66)
+
+
+# ------------------------------------------------------------------ v118: "Market state" says what the state meant in the past
+def _gspc_vix():
+    d = pd.read_csv(FIXTURES / "gspc_vix_2026.csv", index_col=0, parse_dates=True)
+    return d["spx"], d["vix"].dropna()
+
+
+def test_v118_events_of_the_market():
+    """The real S&P 500: the 50-day average fell below the 200-day on 29.12.2026 (7393.87 / 7398.87), the "death cross"."""
+    import market_state as ms
+    spx, vix = _gspc_vix()
+    days = lambda kind: [spx.index[i].date().isoformat() for i in ms.find_events(spx, vix)[kind]]
+    assert days("death_cross")[-1] == "2026-12-29" and "2026-11-20" in days("down_10") and "2026-11-17" in days("below_200")
+    assert days("down_20") == []
+    part = ms.events_part(spx, vix)
+    assert part["events"][0]["kind"] == "death_cross" and part["events"][0]["day"] == "2026-12-29"
+    assert {e["kind"] for e in part["events"]} == {"death_cross", "down_10", "below_200", "vix_30"}
+    # an average made in the middle of a session is not an event yet
+    from datetime import datetime as D, timezone as Z
+    assert ms.closed(spx, D(2026, 12, 29, 16, 0, tzinfo=Z.utc)).index[-1].date().isoformat() == "2026-12-28"
+    assert ms.closed(spx, D(2026, 12, 29, 21, 6, tzinfo=Z.utc)).index[-1].date().isoformat() == "2026-12-29"
+    # one threshold crossed again and again is one event
+    wave = pd.Series([100.0] * 260 + [89, 91, 89, 91, 101, 89], index=pd.bdate_range("2024-01-01", periods=266))
+    calm = pd.Series(16.0, index=wave.index)
+    assert len(ms.find_events(wave, calm)["down_10"]) == 2
+
+
+def test_v118_what_followed_is_counted_right():
+    import market_state as ms
+    p = [100.0] * 100
+    p[30] = 110.0
+    got = ms.after(p, [10, 20, 95])                    # +10%, 0%, and one whose month is not over
+    assert got["n"] == 3 and got["n20"] == 2 and got["up20"] == 50 and got["avg20"] == 5.0 and got["n60"] == 2
+    assert ms.after(p, [])["up20"] is None
+    days = pd.bdate_range("2024-01-01", periods=300)
+    fall = pd.Series([100.0] * 300, index=days)
+    fall.iloc[150] = 94.0
+    b = ms.bands_part(fall, pd.Series(16.0, index=days))
+    assert [x["k"] for x in b] == ["normal"] and b[0]["n"] == 280 and b[0]["dip5"] == 7      # 20 of 280 days saw it ahead
+
+
+def test_v118_leaders_and_scans(api, scanner):
+    import datetime as _dt
+    import market_state as ms
+    assert ms.STATS_SINCE == api.STATS_SINCE == scanner.STATS_SINCE
+    assert all(ms.band_of(v) == api._vix_label(v) for v in (9, 14.99, 15, 19.9, 20, 29.9, 30, 80)) and ms.band_of(float("nan")) is None
+    assert set(ms.SECTORS) == set(api.SECTOR_ETFS)
+    days = pd.bdate_range("2026-10-01", "2026-12-29")
+    line = lambda a, b: pd.Series(np.linspace(a, b, len(days)), index=days)
+    closes = {"SPY": line(100, 110), "XLK": line(100, 130), "XLF": line(100, 90), "XLE": line(100, 120).iloc[:-1]}
+    got = ms.leaders_part(closes)
+    assert got["since"] == "2026-11-30" and [x["t"] for x in got["sectors"]] == ["XLK", "XLF"]     # XLE has no price today
+    spx = pd.Series([100.0] * len(days), index=days)
+    spx.iloc[10] = 105.0
+    vix = pd.Series([16.0] + [25.0] * (len(days) - 1), index=days)
+    rows = [(days[0].date(), 30, 2.0), (days[1].date(), 10, -4.0), (days[-2].date(), 99, 50.0), (_dt.date(2026, 10, 4), 5, 9.0)]
+    assert ms.scans_part(rows, spx, vix) == {"normal": {"n": 30, "days": 1, "avg": 2.0, "spx": 5.0},
+                                             "elevated": {"n": 10, "days": 1, "avg": -4.0, "spx": 0.0}}
+
+
+def test_v118_build_needs_the_whole_history(monkeypatch):
+    import market_state as ms
+    spx, vix = _gspc_vix()
+    monkeypatch.setattr(ms, "_close_of", lambda tickers, **k: {"^GSPC": spx, "^VIX": vix})
+    with pytest.raises(RuntimeError):
+        ms.build(lambda: None)
+
+
+def test_v118_health_line_and_page():
+    import datetime as _dt
+    import data_health as dh
+    good = {"day": "2026-12-29", "events": [{"kind": "death_cross", "day": "2026-12-29"}], "usual": {"n": 19000}, "scans": {},
+            "bands": [{"k": k} for k in ("calm", "normal", "elevated", "high")], "leaders": {"sectors": [1] * 11}}
+    on = _dt.date(2026, 12, 30)
+    assert dh.market_state_line(good, on)["status"] == "ok" and dh.market_state_line(None, on)["status"] == "info"
+    for bad in ({"day": "2026-12-20"}, {"bands": []}, {"usual": {"n": 400}}, {"leaders": None}, {"scans": None}):
+        assert dh.market_state_line({**good, **bad}, on)["status"] == "warn", bad
+    import market_state as ms
+    page = (ROOT / "index.html").read_text(encoding="utf-8")
+    spx, vix = _gspc_vix()
+    names = page.split("var MS_EVENTS = {")[1].split("\n};")[0]
+    assert all(f"{k}:" in names for k in ms.find_events(spx, vix))

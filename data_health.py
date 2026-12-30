@@ -818,6 +818,64 @@ def check_deal_stocks(cur) -> List[dict]:
     return [deal_stocks_line(json.loads(row["payload"]) if row else None)]
 
 
+RETURN_SPLIT_LIKE = -70    # a stock that lost this much in 10-20 trading days: a split counted as a loss, far more often than a crash
+
+
+def scan_returns_line(old_rules: int, low: list, latest: Optional[date], today: date) -> dict:
+    """v117: what the scan results earned (the statistics of the site). For two months two splits stood there as -75% and -92%
+    and most 20-day results were measured before the close, and nothing showed it."""
+    problems = []
+    if old_rules:
+        problems.append(f"{old_rules} result(s) still computed by older rules (repair_forward_returns runs in the next scan)")
+    if low:
+        problems.append("a split counted as a loss? " + ", ".join(f"{t} {d} {v:.0f}%" for t, d, v in low[:10]))
+    if latest is None or (today - latest).days > 24:       # 10 trading days = 14-16 days; filled at the next scan
+        problems.append(f"the newest scan with a 10-day result is of {latest}")
+    return _line("scan.returns", "warn" if problems else "ok", "; ".join(problems) or f"filled up to the scans of {latest}, no split-like loss", len(low))
+
+
+def market_state_line(stored: Optional[dict], today: date) -> dict:
+    """v118: "Market state" of the market page (market_state.py)."""
+    if not stored:
+        return _line("market.state", "info", "no record yet (market_breadth.py: from its first run after v118)")
+    problems = []
+    if (today - date.fromisoformat(stored["day"])).days > 5:
+        problems.append(f"the last closed day is {stored['day']}")
+    if [b.get("k") for b in stored.get("bands") or []] != ["calm", "normal", "elevated", "high"]:
+        problems.append("a VIX level is missing")
+    if not (stored.get("usual") or {}).get("n", 0) > 15_000:
+        problems.append("the history since 1950 is short")
+    if len((stored.get("leaders") or {}).get("sectors") or []) < 11:
+        problems.append("not all 11 sectors have a price")
+    if stored.get("scans") is None:
+        problems.append("the scans could not be read")
+    return _line("market.state", "warn" if problems else "ok", "; ".join(problems)
+                 or f"{stored['day']}: {len(stored['events'])} event(s): " + ", ".join(f"{e['kind']} {e['day']}" for e in stored["events"]))
+
+
+def check_market_state(cur, today: date) -> List[dict]:
+    cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return [market_state_line(None, today)]
+    cur.execute("SELECT payload FROM econ_snapshots WHERE skey = 'market-state'")
+    row = cur.fetchone()
+    return [market_state_line(json.loads(row["payload"]) if row else None, today)]
+
+
+def check_scan_returns(cur, today: date) -> List[dict]:
+    cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'scanned_stocks' AND column_name = 'fwd_rules'")
+    if not cur.fetchone():
+        return [_line("scan.returns", "info", "no record yet (pipeline_a_scanner.py: from its first scan after v117)")]
+    where = "pattern_type IS NOT NULL AND entry_price > 0 AND timestamp >= GREATEST(NOW() - INTERVAL '80 days', TIMESTAMP '2026-11-03')"
+    cur.execute(f"""SELECT COUNT(*) FILTER (WHERE COALESCE(fwd_rules, 1) < 2 AND (forward_return_10d IS NOT NULL OR forward_return_20d IS NOT NULL)) AS old,
+                           MAX(timestamp) FILTER (WHERE forward_return_10d IS NOT NULL) AS latest FROM scanned_stocks WHERE {where}""")
+    r = cur.fetchone()
+    cur.execute(f"""SELECT ticker, timestamp, LEAST(forward_return_10d, forward_return_20d) AS v FROM scanned_stocks
+                    WHERE {where} AND LEAST(forward_return_10d, forward_return_20d) <= %s ORDER BY timestamp DESC LIMIT 20""", (RETURN_SPLIT_LIKE,))
+    low = [(x["ticker"], x["timestamp"].date(), x["v"]) for x in cur.fetchall()]
+    return [scan_returns_line(r["old"], low, r["latest"].date() if r["latest"] else None, today)]
+
+
 EXTRAS_FEW = 150          # ~400 stocks outside the indexes are scanned normally (v105)
 EXTRAS_STALE_DAYS = 5     # the scan runs every trading day; a long weekend is 4
 
@@ -970,6 +1028,8 @@ def main() -> int:
                           ("claims", lambda: check_claims(cur)),
                           ("deal_stocks", lambda: check_deal_stocks(cur)),
                           ("extras", lambda: check_extras(cur)),
+                          ("scan returns", lambda: check_scan_returns(cur, now.date())),
+                          ("market state", lambda: check_market_state(cur, now.date())),
                           ("translate", lambda: [translate]),
                           ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),
                           ("size", lambda: check_db_size(cur)), ("usage", lambda: check_db_usage(cur, now))):

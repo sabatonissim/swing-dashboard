@@ -1611,6 +1611,7 @@ def init_db():
     cur.execute("ALTER TABLE scanned_stocks ADD COLUMN IF NOT EXISTS sim_exit_return REAL;")
     cur.execute("ALTER TABLE scanned_stocks ADD COLUMN IF NOT EXISTS sim_rules INTEGER;")   # v41: SIM_RULES_VERSION of the outcome
     cur.execute("ALTER TABLE scanned_stocks ADD COLUMN IF NOT EXISTS score_rules INTEGER;") # v42: SCORE_RULES_VERSION of swing_score
+    cur.execute("ALTER TABLE scanned_stocks ADD COLUMN IF NOT EXISTS fwd_rules INTEGER;")   # v117: FORWARD_RULES_VERSION of the returns
     cur.execute("ALTER TABLE scanned_stocks ADD COLUMN IF NOT EXISTS sector TEXT;")   # v19: sector filter
     cur.execute("""
         CREATE TABLE IF NOT EXISTS universe_movers (
@@ -2402,6 +2403,7 @@ def save_focus_picks(results: List["ScanResult"]):
         pattern_type TEXT, trigger_text_he TEXT, trigger_text_en TEXT, entry_price REAL, sector TEXT,
         ret_10d REAL, ret_20d REAL, spy_10d REAL, spy_20d REAL, created_at TIMESTAMPTZ DEFAULT NOW(),
         PRIMARY KEY (day, ticker))""")
+    cur.execute("ALTER TABLE focus_picks ADD COLUMN IF NOT EXISTS ret_rules INTEGER")      # v117: FORWARD_RULES_VERSION
     cur.execute("DELETE FROM focus_picks WHERE day = %s", (day,))
     for i, r in enumerate(picks, 1):
         cur.execute("""INSERT INTO focus_picks (day, ticker, rank, rs_rating, trend_stage, atr_pct, pattern_type,
@@ -2426,9 +2428,12 @@ def backfill_focus_returns():
     if cur.fetchone()[0] is None:
         cur.close(); conn.close()
         return
-    cur.execute("SELECT day, ticker, entry_price FROM focus_picks WHERE (ret_10d IS NULL OR ret_20d IS NULL) "
-                "AND day <= CURRENT_DATE - 13 ORDER BY day")
+    cur.execute("ALTER TABLE focus_picks ADD COLUMN IF NOT EXISTS ret_rules INTEGER")
+    cur.execute("SELECT day, ticker, entry_price FROM focus_picks WHERE (ret_10d IS NULL OR ret_20d IS NULL "
+                "OR COALESCE(ret_rules, 1) < %s) AND day <= CURRENT_DATE - 13 AND day >= CURRENT_DATE - %s ORDER BY day",
+                (FORWARD_RULES_VERSION, BACKFILL_MAX_AGE_DAYS))
     todo = cur.fetchall()
+    conn.commit()
     cur.close()
     conn.close()
     if not todo:
@@ -2441,27 +2446,18 @@ def backfill_focus_returns():
         print(f"[warn] focus returns: download failed: {type(e).__name__}: {e}")
         return
 
-    def closes(t):
-        try:
-            s = df[t]["Close"].dropna()
-            s.index = pd.to_datetime(s.index).tz_localize(None).normalize()
-            return s
-        except Exception:
-            return None
-
-    spy = closes("SPY")
+    spy = df.get("SPY")
     updates = []
     for day, tk, entry in todo:
-        s = closes(tk)
+        s = df.get(tk)
         if s is None or spy is None or not entry:
             continue
-        pos = int(s.index.searchsorted(pd.Timestamp(day)))   # the focus day's own bar (entry = its close)
-        spos = int(spy.index.searchsorted(pd.Timestamp(day)))
+        spy_entry = next((float(v) for ts, v in spy["Close"].items() if ts.date() >= day), None)   # the focus day's own close
         out = {}
         for n in (10, 20):
-            if pos + n < len(s) and spos + n < len(spy):
-                out[n] = (round((float(s.iloc[pos + n]) / float(entry) - 1) * 100, 2),
-                          round((float(spy.iloc[spos + n]) / float(spy.iloc[spos]) - 1) * 100, 2))
+            pair = (forward_return(s, day, entry, n), forward_return(spy, day, spy_entry, n))
+            if None not in pair:
+                out[n] = pair
         if out:
             updates.append((out.get(10, (None, None)), out.get(20, (None, None)), day, tk))
     if not updates:
@@ -2470,8 +2466,8 @@ def backfill_focus_returns():
     cur = conn.cursor()
     for (r10, s10), (r20, s20), day, tk in updates:
         cur.execute("""UPDATE focus_picks SET ret_10d = COALESCE(%s, ret_10d), spy_10d = COALESCE(%s, spy_10d),
-                           ret_20d = COALESCE(%s, ret_20d), spy_20d = COALESCE(%s, spy_20d)
-                       WHERE day = %s AND ticker = %s""", (r10, s10, r20, s20, day, tk))
+                           ret_20d = COALESCE(%s, ret_20d), spy_20d = COALESCE(%s, spy_20d), ret_rules = %s
+                       WHERE day = %s AND ticker = %s""", (r10, s10, r20, s20, FORWARD_RULES_VERSION, day, tk))
     conn.commit()
     cur.close()
     conn.close()
@@ -3972,7 +3968,94 @@ def update_earnings_calendar(earnings_candidates: List[tuple]):
 FORWARD_RETURN_HORIZONS = {"forward_return_10d": 10, "forward_return_20d": 20}
 BACKFILL_BATCH_SIZE = 300  # cap per run so a huge backlog can't blow out scan runtime
 STATS_SINCE = "2026-11-03"       # = api_server.STATS_SINCE (a test compares them): the statistics count scans from here on
-BACKFILL_MAX_AGE_DAYS = 90       # v41: the price window is 45 days after the scan; a row older than this will never fill
+BACKFILL_MAX_AGE_DAYS = 90       # v41: a row older than this will never fill
+
+# v117 (30.12.2026): what a scan result earned was wrong in two ways.
+#   1. The scan of 09:45 fills the results, and today's daily bar is already there with the price of that minute. A result whose
+#      10th / 20th day is today was closed at ~10:00, not at the close: 60 of 70 checked 20-day results (1.3 points off on average,
+#      next to an S&P 500 measured at the close). Now a day counts only once it is over (closed_bars).
+#   2. Yahoo divides the older prices after a stock split, the entry price saved on the scan day stays as it was: EMBJ (4:1) was
+#      kept as -75% and SNDK (8:1) as -92%. Now the later prices are brought back to the scan day's share (split_factor).
+FORWARD_RULES_VERSION = 2        # results stored under older rules since STATS_SINCE are computed once more (repair_forward_returns)
+
+
+def closed_bars(df, now=None):
+    """The daily bars without today's, until the session is over (16:05 in New York)."""
+    if df is None or not len(df):
+        return df
+    ny = (now or datetime.now(timezone.utc)).astimezone(_ET)
+    return df.iloc[:-1] if df.index[-1].date() == ny.date() and ny.time() < dtime(16, 5) else df
+
+
+def split_factor(df, day) -> float:
+    """How many of today's shares one share of `day` became: the splits after that day, multiplied (1.0 = none)."""
+    out = 1.0
+    if df is not None and "Stock Splits" in df.columns:
+        for ts, s in df["Stock Splits"].items():
+            if ts.date() > day and pd.notna(s) and float(s) > 0:
+                out *= float(s)
+    return out
+
+
+def forward_return(df, day, entry, horizon, now=None) -> Optional[float]:
+    """% from `entry` (the price of `day`) to the close `horizon` trading days later, or None when that day is not over.
+    df = the stock's daily bars from `day` or earlier until now, with the "Stock Splits" column."""
+    bars = closed_bars(df, now)
+    if bars is None or not len(bars) or not entry:
+        return None
+    pos = next((i for i, ts in enumerate(bars.index) if ts.date() >= day), None)
+    if pos is None or pos + horizon >= len(bars):
+        return None
+    close = float(bars["Close"].iloc[pos + horizon])
+    if not (math.isfinite(close) and math.isfinite(float(entry)) and float(entry) > 0):
+        return None
+    return round((close * split_factor(df, day) / float(entry) - 1) * 100, 2)
+
+
+def repair_forward_returns():
+    """v117: the stored returns of older rules (FORWARD_RULES_VERSION) from the right prices, once. ~600 stocks in batched
+    downloads; what Yahoo does not answer keeps its value and is asked again by the next scan."""
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """SELECT id, ticker, entry_price, timestamp, forward_return_10d, forward_return_20d FROM scanned_stocks
+           WHERE pattern_type IS NOT NULL AND entry_price > 0 AND timestamp >= %s AND COALESCE(fwd_rules, 1) < %s
+             AND timestamp >= NOW() - make_interval(days => %s)
+             AND (forward_return_10d IS NOT NULL OR forward_return_20d IS NOT NULL)""",
+        (STATS_SINCE, FORWARD_RULES_VERSION, BACKFILL_MAX_AGE_DAYS))
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()                    # not held open during the downloads (Neon)
+    if not rows:
+        return
+    tickers = sorted({r[1] for r in rows})
+    start = (min(r[3] for r in rows).date() - timedelta(days=3)).isoformat()
+    frames = {}
+    for i in range(0, len(tickers), 100):
+        try:
+            frames.update(_yf_frames(tickers[i:i + 100], start=start, interval="1d"))
+        except Exception as e:  # noqa: BLE001 — the next scan tries again
+            print(f"[warn] forward-return repair: download {i // 100 + 1} failed: {type(e).__name__}: {e}")
+        time.sleep(1)
+    fixed, moved = [], 0
+    for rid, ticker, entry, ts, r10, r20 in rows:
+        df = frames.get(ticker)
+        if df is None:
+            continue
+        new = [forward_return(df, ts.date(), entry, h) if old is not None else None for h, old in ((10, r10), (20, r20))]
+        moved += any(n is not None and abs(n - old) > 0.1 for n, old in zip(new, (r10, r20)))
+        fixed.append((rid, *new))
+    if fixed:
+        conn = get_conn()
+        cur = conn.cursor()
+        psycopg2.extras.execute_values(
+            cur, f"""UPDATE scanned_stocks AS s SET forward_return_10d = COALESCE(v.r10::real, s.forward_return_10d),
+                         forward_return_20d = COALESCE(v.r20::real, s.forward_return_20d), fwd_rules = {FORWARD_RULES_VERSION}
+                     FROM (VALUES %s) AS v(id, r10, r20) WHERE s.id = v.id""", fixed, page_size=500)
+        conn.commit()
+        cur.close()
+        conn.close()
+    print(f"Forward-return repair: {len(fixed)} of {len(rows)} stored result(s) computed again, {moved} changed.")
 
 
 def backfill_forward_returns():
@@ -4020,21 +4103,17 @@ def backfill_forward_returns():
             if not entry_price:
                 continue
             try:
-                hist = yf.Ticker(ticker).history(
-                    start=ts.date(), end=ts.date() + timedelta(days=45), interval="1d", auto_adjust=False
-                )   # same price basis as entry_price (v18: the scan stores actual, not dividend-adjusted, prices)
-                closes = hist["Close"]
-                if len(closes) <= horizon:
+                # same price basis as entry_price (v18: the scan stores actual, not dividend-adjusted, prices); until today,
+                # not a window after the scan: a later split changes the older prices too (split_factor)
+                hist = fix_unadjusted_splits(yf.Ticker(ticker).history(start=ts.date(), interval="1d", auto_adjust=False))
+                value = forward_return(hist, ts.date(), entry_price, horizon)
+                if value is None:          # that day is not over yet, or Yahoo has no close for it
                     continue
-                fwd_close = float(closes.iloc[horizon])
-                if not (math.isfinite(fwd_close) and math.isfinite(float(entry_price)) and float(entry_price) > 0):
-                    print(f"[warn] {col} backfill skipped for {ticker} (id={row['id']}): non-finite price")
-                    continue
-                value = round((fwd_close / float(entry_price) - 1) * 100, 2)
                 upd_cur = conn.cursor()
+                other = "forward_return_20d" if horizon == 10 else "forward_return_10d"   # one of older rules still waits for its repair
                 upd_cur.execute(
-                    f"UPDATE scanned_stocks SET {col} = %s WHERE id = %s",
-                    (value, row["id"]),
+                    f"UPDATE scanned_stocks SET {col} = %s, fwd_rules = CASE WHEN {other} IS NULL THEN %s ELSE fwd_rules END WHERE id = %s",
+                    (value, FORWARD_RULES_VERSION, row["id"]),
                 )
                 conn.commit()
                 upd_cur.close()
@@ -4074,7 +4153,7 @@ def backfill_forward_returns():
 SIM_MAX_HOLD_DAYS = 20
 SIM_MIN_SCORE = 60            # only signals that could ever be "high score" are simulated
 SIM_MAX_TICKERS_PER_RUN = 400
-SIM_RULES_VERSION = 2         # v41 (minimum stop distance). Raise it when sim_levels / simulate_trade change:
+SIM_RULES_VERSION = 3         # v41 (minimum stop distance), v117 (closed days only, splits). Raise it when sim_levels / simulate_trade change:
                               # outcomes of older rules since STATS_SINCE are computed again
 SIM_MIN_STOP_PCT = 0.02       # the closest a stop may be when the signal has no ATR
 
@@ -4165,27 +4244,19 @@ def rescore_since_stats_start():
 def backfill_sim_outcomes():
     conn = get_conn()
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-    # v41: outcomes closed under older rules (since STATS_SINCE — the only ones the site counts) go back in the queue
-    cur.execute(
-        """UPDATE scanned_stocks SET sim_exit_reason = NULL, sim_exit_price = NULL, sim_exit_days = NULL,
-                  sim_exit_date = NULL, sim_exit_return = NULL
-           WHERE sim_exit_reason IS NOT NULL AND COALESCE(sim_rules, 1) < %s AND timestamp >= %s""",
-        (SIM_RULES_VERSION, STATS_SINCE),
-    )
-    if cur.rowcount:
-        print(f"Demo-portfolio simulation: {cur.rowcount} outcome(s) of older rules will be computed again.")
-    conn.commit()
+    # v41: outcomes closed under older rules (since STATS_SINCE — the only ones the site counts) are computed again. v117: the old
+    # outcome stays until its new one is written (it used to be emptied first: the site showed closed trades as open meanwhile)
     cur.execute(
         """
         SELECT id, ticker, entry_price, support_level, resistance_targets, atr_value, timestamp
         FROM scanned_stocks
-        WHERE pattern_type IS NOT NULL AND swing_score >= %s
-          AND entry_price > 0 AND sim_exit_reason IS NULL
+        WHERE pattern_type IS NOT NULL AND swing_score >= %s AND entry_price > 0
+          AND (sim_exit_reason IS NULL OR (COALESCE(sim_rules, 1) < %s AND timestamp >= %s))
           AND timestamp <= NOW() - INTERVAL '2 days'
-        ORDER BY timestamp ASC
+        ORDER BY (timestamp >= %s) DESC, timestamp ASC
         LIMIT 6000
         """,
-        (SIM_MIN_SCORE,),
+        (SIM_MIN_SCORE, SIM_RULES_VERSION, STATS_SINCE, STATS_SINCE),
     )
     rows = cur.fetchall()
     by_ticker = {}
@@ -4195,12 +4266,12 @@ def backfill_sim_outcomes():
     resolved = evaluated = 0
     for ticker in list(by_ticker)[:SIM_MAX_TICKERS_PER_RUN]:
         group = by_ticker[ticker]
-        first, last = group[0]["timestamp"].date(), group[-1]["timestamp"].date()
+        first = min(r["timestamp"] for r in group).date()
         try:
-            hist = yf.Ticker(ticker).history(start=first, end=last + timedelta(days=45), interval="1d",
-                                             auto_adjust=False)   # same basis as entry_price / stop / target (v18)
+            hist = fix_unadjusted_splits(yf.Ticker(ticker).history(start=first, interval="1d",
+                                                                   auto_adjust=False))   # same basis as entry_price / stop / target (v18)
             bars_all = [(idx.date(), float(r_["Open"]), float(r_["High"]), float(r_["Low"]), float(r_["Close"]))
-                        for idx, r_ in hist.iterrows()]
+                        for idx, r_ in closed_bars(hist).iterrows()]
         except Exception as e:
             print(f"[warn] sim history failed for {ticker}: {e}")
             time.sleep(INTER_TICKER_DELAY_SEC)
@@ -4214,7 +4285,9 @@ def backfill_sim_outcomes():
             if levels is None:
                 continue
             stop, target = levels
-            bars = [b for b in bars_all if b[0] > r["timestamp"].date()]
+            day = r["timestamp"].date()
+            f = split_factor(hist, day)          # v117: later prices per share of the scan day
+            bars = [(b[0], *(x * f for x in b[1:])) for b in bars_all if b[0] > day]
             out = simulate_trade(float(r["entry_price"]), stop, target, bars)
             upd = conn.cursor()
             if out:
@@ -4226,7 +4299,9 @@ def backfill_sim_outcomes():
                 )
                 resolved += 1
             else:   # still open: remember the levels so the API knows it was evaluated
-                upd.execute("UPDATE scanned_stocks SET sim_stop=%s, sim_target=%s WHERE id=%s", (stop, target, r["id"]))
+                upd.execute("""UPDATE scanned_stocks SET sim_stop=%s, sim_target=%s, sim_exit_reason=NULL, sim_exit_price=NULL,
+                               sim_exit_days=NULL, sim_exit_date=NULL, sim_exit_return=NULL, sim_rules=%s WHERE id=%s""",
+                            (stop, target, SIM_RULES_VERSION, r["id"]))
             conn.commit()
             upd.close()
             evaluated += 1
@@ -4602,8 +4677,9 @@ WATCH_EARNINGS_RESULT_DAYS = 2         # look for / announce the figures up to t
 
 
 def _next_business_day(d):
+    from ai_digest import nyse_holidays
     d = d + timedelta(days=1)
-    while d.weekday() >= 5:
+    while d.weekday() >= 5 or d in nyse_holidays(d.year):      # v117: on the eve of a holiday, the report of the day after it
         d += timedelta(days=1)
     return d
 
@@ -4798,6 +4874,10 @@ def main():
     finally:
         guard_conn.close()
 
+    try:
+        repair_forward_returns()
+    except Exception as e:  # noqa: BLE001 — the repair must never block the scan itself
+        print(f"[warn] forward-return repair failed: {type(e).__name__}: {e}")
     backfill_forward_returns()
     try:
         rescore_since_stats_start()      # before the simulation: it only follows results with a score of SIM_MIN_SCORE+

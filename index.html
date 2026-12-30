@@ -661,6 +661,31 @@
   @media(max-width:700px){.rg-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
   .yc-charts{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:10px;margin-top:10px;}
   @media(max-width:900px){.yc-charts{grid-template-columns:minmax(0,1fr);}}
+  /* v118: "Market state" says what the state meant in the past (renderMarketState) */
+  .ms-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px;align-items:start;}
+  .ms-col{display:grid;gap:10px;min-width:0;}
+  @media(max-width:900px){.ms-grid{grid-template-columns:minmax(0,1fr);} .ms-col{display:contents;} .ms-o2{order:2;} .ms-o3{order:3;} .ms-o4{order:4;}}   /* one column: swings, events, leaders, scans */
+  .ms-now{font-size:18px;font-weight:700;color:var(--text);line-height:1.4;}
+  .ms-sub{font-size:13px;color:var(--text);line-height:1.6;margin-top:3px;}
+  .ms-now + .ms-sub + .hx-stats{margin-top:10px;}
+  .ms-card .hx-title{margin-bottom:4px;} .ms-card .ms-sub{margin:0 0 9px;}
+  .ms-bar{display:grid;grid-template-columns:92px minmax(0,1fr) 42px;gap:8px;align-items:center;padding:5px 8px;border-radius:8px;font-size:12px;color:var(--text-dim);}
+  .ms-bar.now{background:var(--panel-2);color:var(--text);font-weight:700;}
+  html[lang="he"] .ms-bar{direction:rtl;}
+  .ms-track{height:12px;min-width:0;} .ms-fill{height:100%;border-radius:4px;background:var(--line-hover);min-width:2px;}
+  .ms-bar.now .ms-fill{background:var(--btn);}
+  .ms-bar .n,.ms-t .n{font-family:'JetBrains Mono','Heebo',monospace;white-space:nowrap;}
+  .ms-t{width:100%;border-collapse:collapse;font-size:12px;color:var(--text);}
+  .ms-t th{font-weight:400;font-size:10.5px;color:var(--text-dim);padding:0 6px 5px;text-align:center;vertical-align:bottom;}
+  .ms-t td{padding:7px 6px;border-top:1px solid var(--line);text-align:center;vertical-align:top;}
+  .ms-t th:first-child,.ms-t td:first-child{text-align:start;padding-left:0;padding-right:0;}
+  html[lang="he"] .ms-t{direction:rtl;}
+  .ms-t .d{font-size:11px;color:var(--text-dim);line-height:1.5;margin-top:1px;} .ms-t tr.base td{color:var(--text-dim);} .ms-t tr.now td{background:var(--panel-2);font-weight:700;}
+  .ms-t.pad td:first-child,.ms-t.pad th:first-child{padding-left:6px;padding-right:6px;}
+  .ms-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 18px;}
+  html[lang="he"] .ms-two{direction:rtl;}
+  .ms-line{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:3px 0;color:var(--text);}
+  .ms-two .h{font-size:10.5px;color:var(--text-dim);}
   .ins-tag{font-size:10px;padding:1px 6px;border-radius:20px;border:1px solid var(--line-hover);color:var(--text-dim);white-space:nowrap;}
   /* Phone-sized screens: the scanner row (ticker+trend+trigger+badges+
      score) and the 4-up backtest stat row were both tight enough to
@@ -1541,7 +1566,11 @@
     <div class="pulse-section-head">
       <div class="pulse-section-title" id="regime-title">מצב השוק</div>
     </div>
-    <div id="regime-wrap" style="margin-bottom:24px;"></div>
+    <div id="regime-wrap" style="margin-bottom:14px;"></div>
+    <!-- v118: the raw numbers (VIX, yields, breadth), closed until asked for -->
+    <details class="th-how" id="market-details" style="margin:0 0 24px;">
+    <summary id="market-details-title">כל הנתונים: VIX, עקום התשואות ורוחב השוק</summary>
+    <div id="vix-wrap" style="margin:12px 0 24px;"></div>
     <div class="pulse-section-head">
       <div class="pulse-section-title" id="yields-title">עקום התשואות</div>
     </div>
@@ -1549,7 +1578,8 @@
     <div class="pulse-section-head">
       <div class="pulse-section-title" id="breadth-title">רוחב השוק</div>
     </div>
-    <div id="breadth-wrap" style="margin-bottom:24px;"></div>
+    <div id="breadth-wrap"></div>
+    </details>
 
     <div class="pulse-section-head">
       <div class="pulse-section-title" id="heatmap-title">מפת חום</div>
@@ -2718,8 +2748,8 @@ function renderBacktestContent(data){
       ? `Thin sample: ${data.n} independent signals from only ${sm.distinct_days} scan day${sm.distinct_days===1?'':'s'} (${_dm(sm.first_date)} → ${_dm(sm.last_date)}). That is a snapshot of one market stretch, not statistical proof — treat these numbers as a first look, and let the history build up.`
       : `מדגם דל: ${data.n} סריקות בלתי-תלויות מ-${sm.distinct_days} ימי סריקה בלבד (${_dm(sm.first_date)} ← ${_dm(sm.last_date)}). זו תמונת מצב של פרק שוק אחד ולא הוכחה סטטיסטית — להתייחס למספרים כמבט ראשוני, ולתת להיסטוריה להצטבר.`}</div>` : '';
   const extremeNote = data.extreme_returns ? `<div style="font-size:11px;color:var(--text-dim);margin:0 2px 10px;">${t
-      ? `${data.extreme_returns} signal(s) moved 50%+ (possible splits / one-off events) — the median is a safer read than the average here.`
-      : `ב-${data.extreme_returns} סריקות המניה זזה 50%+ (ייתכנו פיצולי מניה/אירועים חריגים) — החציון אמין יותר מהממוצע במקרה כזה.`}</div>` : '';
+      ? `${data.extreme_returns} signal(s) moved 50%+ (one-off events) — the median is a safer read than the average here.`
+      : `ב-${data.extreme_returns} סריקות המניה זזה 50%+ (אירועים חריגים) — החציון אמין יותר מהממוצע במקרה כזה.`}</div>` : '';
 
   let html = `
     ${thinBanner}
@@ -10346,6 +10376,7 @@ function openBreadthPage(){
   setPage('pulse');
   setPulseView('overview');
   const w = document.getElementById('breadth-wrap');
+  document.getElementById('market-details').open = true;      // v118: the breadth is inside it
   if(w) w.scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 
@@ -10552,12 +10583,127 @@ function miniLineSvg(series, opts){
   return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;direction:ltr;display:block" role="img">${grid}${xl}${lines}</svg>`;
 }
 
+// ---- v118 (owner 30.12.2026): what the market's state meant in the past, and events such as the death cross ----
+// .state of /api/market-breadth, computed by market_state.py. Counts of what happened, never a forecast.
+var MS_BANDS = {calm: ['מתחת ל-15', 'under 15'], normal: ['15 עד 20', '15 to 20'], elevated: ['20 עד 30', '20 to 30'], high: ['30 ומעלה', '30 and up']};
+var MS_ETF = {XLK: 'Information Technology', XLV: 'Health Care', XLF: 'Financials', XLY: 'Consumer Discretionary', XLP: 'Consumer Staples', XLE: 'Energy',
+              XLI: 'Industrials', XLB: 'Materials', XLRE: 'Real Estate', XLC: 'Communication Services', XLU: 'Utilities'};
+var MS_EVENTS = {
+  death_cross:  ['צלב המוות', 'Death cross', 'ממוצע 50 הימים ירד מתחת לממוצע 200', 'the 50-day average fell below the 200-day'],
+  golden_cross: ['צלב הזהב', 'Golden cross', 'ממוצע 50 הימים עלה מעל ממוצע 200', 'the 50-day average rose above the 200-day'],
+  below_200:    ['ירידה מתחת לממוצע 200', 'Fell below the 200-day average', 'אחרי לפחות 20 ימי מסחר מעליו', 'after 20 sessions or more above it'],
+  above_200:    ['חזרה מעל ממוצע 200', 'Back above the 200-day average', 'אחרי לפחות 20 ימי מסחר מתחתיו', 'after 20 sessions or more below it'],
+  down_10:      ['תיקון: ירידה של 10% מהשיא', 'Correction: 10% below the high', 'הסגירה הראשונה כזאת מאז השיא', 'the first such close since the high'],
+  down_20:      ['שוק דובי: ירידה של 20% מהשיא', 'Bear market: 20% below the high', 'הסגירה הראשונה כזאת מאז השיא', 'the first such close since the high'],
+  record_high:  ['שיא חדש', 'New record high', 'הראשון אחרי לפחות 60 ימי מסחר בלי שיא', 'the first after 60 sessions or more without one'],
+  vix_30:       ['VIX מעל 30', 'VIX above 30', 'לראשונה מזה 20 ימי מסחר לפחות. נספר מ-1990', 'for the first time in 20 sessions or more. Counted since 1990'],
+};
+function msNum(v, digits){ return `<bdi dir="ltr">${_sgn(v, digits)}%</bdi>`; }
+function msColored(v){ return `<b class="n" style="color:${v > 0 ? 'var(--green)' : v < 0 ? 'var(--red)' : 'var(--text-dim)'}">${msNum(v)}</b>`; }
+
+function msHeadline(r, en){
+  const a = r.spy_vs50_pct, b = r.spy_vs200_pct;
+  if(a == null || b == null) return '';
+  if(Math.abs(a) < 1 && Math.abs(b) < 1) return en ? 'The S&P 500 sits right on its 50- and 200-day averages: no clear direction' : 'S&P 500 יושב על ממוצעי 50 ו-200 הימים שלו: אין כיוון ברור';
+  if(a >= 0 && b >= 0) return en ? 'The S&P 500 is above its 50- and 200-day averages' : 'S&P 500 נמצא מעל ממוצעי 50 ו-200 הימים שלו';
+  if(a < 0 && b < 0) return en ? 'The S&P 500 is below its 50- and 200-day averages' : 'S&P 500 נמצא מתחת לממוצעי 50 ו-200 הימים שלו';
+  return b >= 0 ? (en ? 'The S&P 500 is above its 200-day average, but below the 50-day' : 'S&P 500 נמצא מעל ממוצע 200 הימים, אבל מתחת לממוצע 50')
+                : (en ? 'The S&P 500 is above its 50-day average, but still below the 200-day' : 'S&P 500 נמצא מעל ממוצע 50 הימים, אבל עדיין מתחת לממוצע 200');
+}
+
+function msNowCard(d, en){
+  const r = d.regime, p = d.state.place;
+  let sub = '';
+  if(p){
+    if(p.from_high >= 0) sub = en ? 'It is at its record high.' : 'המדד בשיא של כל הזמנים.';
+    else sub = (p.from_low > 0
+      ? (en ? `Up ${p.from_low}% from its low of ${_ddmm(p.low_day)}, ` : `עלה ${p.from_low}% מהשפל של ${_ddmm(p.low_day)}, `)
+      : (en ? 'At its lowest close since the record high, ' : 'בסגירה הנמוכה ביותר מאז השיא, '))
+      + (en ? `${-p.from_high}% below the record high of ${_ddmm(p.high_day)}.` : `ונמצא ${-p.from_high}% מתחת לשיא של ${_ddmm(p.high_day)}.`);
+  }
+  const stat = (k, v, s) => `<div class="hx-stat"><div class="k">${k}</div><div class="v" dir="ltr">${v}</div><div class="s">${s || '&nbsp;'}</div></div>`;
+  const ago = (now, was, unit) => was == null || now == null ? '' : (en ? `${was}${unit} a week ago` : `לפני שבוע ${was}${unit}`);
+  const has = d.available, rd = v => v == null ? null : Math.round(v);
+  return `<div class="hx-card">
+      <div class="ms-now">${msHeadline(r, en)}</div>
+      <div class="ms-sub">${sub}</div>
+      <div class="hx-stats">
+        ${stat(en ? 'Stocks above 50-day avg' : 'מניות מעל ממוצע 50', has && d.pct50 != null ? rd(d.pct50) + '%' : '—', has ? ago(rd(d.pct50), rd(d.pct50_week_ago), '%') : '')}
+        ${stat(en ? 'Stocks above 200-day avg' : 'מניות מעל ממוצע 200', has && d.pct200 != null ? rd(d.pct200) + '%' : '—', has ? ago(rd(d.pct200), rd(d.pct200_week_ago), '%') : '')}
+        ${stat('VIX', r.vix != null ? r.vix.toFixed(1) : '—', r.vix_week_ago != null ? ago(r.vix, r.vix_week_ago.toFixed(1), '') : '')}
+        ${stat(en ? 'New highs / lows' : 'שיאים / שפלים', has ? `${d.new_highs ?? '—'} / ${d.new_lows ?? '—'}` : '—', en ? '52 weeks' : '52 שבועות')}
+      </div>
+    </div>`;
+}
+
+function msBandsCard(d, en){
+  const bands = d.state.bands || [], now = d.regime.vix_label, cur = bands.find(b => b.k === now);
+  if(!bands.length) return '';
+  const top = Math.max(...bands.map(b => b.dip5), 1);
+  const lead = cur ? (en
+    ? `The VIX is ${d.regime.vix.toFixed(1)}. On days with such a level, the S&P 500 fell 5% or more at some point in the next month in <b>${cur.dip5}%</b> of cases. A typical week moved it ${cur.week}% up or down.`
+    : `ה-VIX עומד על ${d.regime.vix.toFixed(1)}. בימים עם רמה כזאת, S&P 500 ירד 5% או יותר בשלב כלשהו בחודש שאחרי ב-<b>${cur.dip5}%</b> מהמקרים. בשבוע טיפוסי הוא זז ${cur.week}%, למעלה או למטה.`) : '';
+  return `<div class="hx-card ms-card"><div class="hx-title">${en ? 'How much the market swings now' : 'כמה השוק מתנדנד עכשיו'}</div><div class="ms-sub">${lead}</div>
+      ${bands.map(b => `<div class="ms-bar${b.k === now ? ' now' : ''}" title="${en ? `${b.n} days; a typical week: ${b.week}%` : `${b.n} ימים; שבוע טיפוסי: ${b.week}%`}"><span>VIX ${MS_BANDS[b.k][en ? 1 : 0]}</span><span class="ms-track"><span class="ms-fill" style="display:block;width:${(100 * b.dip5 / top).toFixed(1)}%"></span></span><span class="n">${b.dip5}%</span></div>`).join('')}
+      <div class="hx-note">${en ? 'How often the index closed 5% or more lower within 20 sessions, on every day since 1990. The VIX says how far the market may swing, not in which direction.' : 'באיזה שיעור מהימים מאז 1990 המדד נסגר נמוך ב-5% או יותר בתוך 20 ימי מסחר. ה-VIX אומר כמה השוק עשוי להתנדנד, לא לאיזה כיוון.'}</div></div>`;
+}
+
+function msEventsCard(d, en){
+  const s = d.state, u = s.usual, evs = (s.events || []).filter(e => MS_EVENTS[e.kind]);
+  if(!u) return '';
+  const cell = (up, avg) => up == null ? '<td>—</td>' : `<td><span class="n">${up}%</span><div class="d">${en ? 'avg' : 'ממוצע'} ${msNum(avg)}</div></td>`;
+  const title = en ? 'What happened lately, and what followed before' : 'מה קרה לאחרונה, ומה בא אחרי זה בעבר';
+  if(!evs.length) return `<div class="hx-card ms-card ms-o2"><div class="hx-title">${title}</div><div class="ms-sub" style="margin:0;">${en ? 'No major event in the last 30 sessions (a death or golden cross, crossing the 200-day average, a 10% or 20% fall, a record high after a long wait, a VIX above 30).' : 'לא היה אירוע בולט ב-30 ימי המסחר האחרונים (צלב המוות או הזהב, חציית ממוצע 200, ירידה של 10% או 20%, שיא אחרי המתנה ארוכה, VIX מעל 30).'}</div></div>`;
+  return `<div class="hx-card ms-card ms-o2"><div class="hx-title">${title}</div>
+      <table class="ms-t"><thead><tr><th></th><th>${en ? 'higher after<br>a month' : 'גבוה יותר<br>אחרי חודש'}</th><th>${en ? 'higher after<br>3 months' : 'גבוה יותר<br>אחרי 3 חודשים'}</th></tr></thead><tbody>
+      ${evs.map(e => { const t = MS_EVENTS[e.kind]; return `<tr><td><b>${t[en ? 1 : 0]}</b> · <bdi dir="ltr">${_ddmm(e.day)}</bdi><div class="d">${t[en ? 3 : 2]}. ${en ? `Before this: ${e.n} times` : `לפני כן: ${e.n} פעמים`}</div></td>${cell(e.up20, e.avg20)}${cell(e.up60, e.avg60)}</tr>`; }).join('')}
+      <tr class="base"><td>${en ? 'For comparison: any day' : 'להשוואה: כל יום שהוא'}</td>${cell(u.up20, u.avg20)}${cell(u.up60, u.avg60)}</tr></tbody></table>
+      <div class="hx-note">${en ? 'S&P 500 by the close, since 1950: in how many of the earlier cases the index was higher, and its average change. With a few dozen cases, gaps of a few points can be chance. What happened, not a forecast.' : 'S&P 500 לפי מחירי סגירה, מאז 1950: בכמה מהמקרים הקודמים המדד היה גבוה יותר, והשינוי הממוצע. כשיש רק כמה עשרות מקרים, פער של כמה אחוזים יכול להיות מקרי. מה שקרה, לא תחזית.'}</div></div>`;
+}
+
+function msLeadersCard(d, en){
+  const l = d.state.leaders, sec = l && l.sectors || [], ix = l && l.index || {};
+  if(sec.length < 6) return '';
+  const row = (name, c) => `<div class="ms-line"><span>${escH(name)}</span>${msColored(c)}</div>`;
+  const side = (h, list) => `<div><div class="h">${h}</div>${list.map(x => row(sectorLabel(MS_ETF[x.t] || x.t), x.c)).join('')}</div>`;
+  const names = [['SPY', 'S&P 500', 'S&P 500'], ['QQQ', 'נאסד״ק 100', 'Nasdaq 100'], ['RSP', 'המניה הממוצעת', 'The average stock'], ['IWM', 'חברות קטנות', 'Small companies']];
+  const gap = ix.SPY != null && ix.RSP != null ? ix.SPY - ix.RSP : 0;
+  const lead = gap >= 1 ? (en ? 'The biggest companies did better than the average stock.' : 'החברות הגדולות הצליחו יותר מהמניה הממוצעת.')
+    : gap <= -1 ? (en ? 'The average stock did better than the biggest companies.' : 'המניה הממוצעת הצליחה יותר מהחברות הגדולות.') : '';
+  return `<div class="hx-card ms-card ms-o3"><div class="hx-title">${en ? 'Who led over the last month' : 'מי הוביל בחודש האחרון'}</div>${lead ? `<div class="ms-sub">${lead}</div>` : ''}
+      <div class="ms-two">${side(en ? 'Strongest sectors' : 'הסקטורים החזקים', sec.slice(0, 3))}${side(en ? 'Weakest sectors' : 'הסקטורים החלשים', sec.slice(-3).reverse())}</div>
+      <div class="ms-two" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px;">${names.filter(n => ix[n[0]] != null).map(n => row(n[en ? 2 : 1], ix[n[0]])).join('')}</div>
+      <div class="hx-note">${en ? `Change since ${_ddmm(l.since)}, by the funds that follow each sector and index. The average stock = the S&P 500 with the same weight for every company.` : `השינוי מאז ${_ddmm(l.since)}, לפי הקרנות שעוקבות אחרי כל סקטור ומדד. המניה הממוצעת = S&P 500 במשקל שווה לכל חברה.`}</div></div>`;
+}
+
+function msScansCard(d, en){
+  const sc = d.state.scans, now = d.regime.vix_label;
+  const keys = sc ? Object.keys(MS_BANDS).filter(k => sc[k]) : [];
+  if(!keys.length) return '';
+  const cur = sc[now];
+  const lead = !cur ? (en ? 'No scans old enough yet from days with today\'s VIX level.' : 'עוד אין סריקות ותיקות מספיק מימים עם רמת ה-VIX של היום.')
+    : (en ? `On days with today's VIX level the scans averaged ${msNum(cur.avg)} after 10 sessions, against ${msNum(cur.spx)} for the S&P 500.` : `בימים עם רמת ה-VIX של היום, הסריקות עשו בממוצע ${msNum(cur.avg)} אחרי 10 ימי מסחר, לעומת ${msNum(cur.spx)} ב-S&P 500.`);
+  return `<div class="hx-card ms-card ms-o4"><div class="hx-title">${en ? 'How our scans did in each state' : 'איך הסריקות שלנו הצליחו בכל מצב'}</div><div class="ms-sub">${lead}</div>
+      <table class="ms-t pad"><thead><tr><th></th><th>${en ? 'scans' : 'סריקות'}</th><th>${en ? 'average' : 'ממוצע'}</th><th>S&amp;P 500</th></tr></thead><tbody>
+      ${keys.map(k => `<tr${k === now ? ' class="now"' : ''}><td>VIX ${MS_BANDS[k][en ? 1 : 0]}</td><td><span class="n">${sc[k].n}</span><div class="d">${sc[k].days === 1 ? (en ? 'one day' : 'יום אחד') : en ? `${sc[k].days} days` : `${sc[k].days} ימים`}</div></td><td>${msColored(sc[k].avg)}</td><td>${msColored(sc[k].spx)}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="hx-note">${en ? 'Scans since 3.11.2026, 10 sessions after each. The scans of one day move together, so a small number of days says little.' : 'סריקות מאז 3.11.2026, 10 ימי מסחר אחרי כל אחת. סריקות של אותו יום זזות יחד, ולכן מעט ימים אומרים מעט.'}</div></div>`;
+}
+
+function renderMarketState(el, d){
+  const en = lang==='en';
+  el.innerHTML = msNowCard(d, en)
+    + `<div class="ms-grid"><div class="ms-col">${msBandsCard(d, en)}${msLeadersCard(d, en)}</div><div class="ms-col">${msEventsCard(d, en)}${msScansCard(d, en)}</div></div>`;
+}
+
 function renderRegimeFull(){
   const el = document.getElementById('regime-wrap');
   if(!el) return;
   const en = lang==='en', d = breadthData;
   const r = d && d.regime, y = d && d.yields;
-  if(!d && v22Loading()){ el.innerHTML = skBlock([487, 539]); return; }
+  const vw = document.getElementById('vix-wrap');
+  vw.innerHTML = '';
+  if(!d && v22Loading()){ el.innerHTML = skBlock([821, 1608]); return; }
   if(!d || (!r && !y)){
     el.innerHTML = `<div class="movers-empty">${d ? (en ? 'Market state data is not available yet.' : 'נתוני מצב השוק עוד לא זמינים.') : v22WaitMsg()}</div>`;
     return;
@@ -10570,6 +10716,12 @@ function renderRegimeFull(){
     ? `<div class="breadth-chart"><div class="fund-legend" style="margin:0 0 6px;"><span class="fund-legend-item"><span style="width:12px;height:3px;background:var(--amber);display:inline-block"></span>VIX</span></div>${miniLineSvg([{pts: r.vix_history, color: 'var(--amber)'}], {h: 130})}</div>` : '';
   const explain = [r && r.trend ? tips.trend : '', d.available ? tips.breadth : '', r && r.vix != null ? tips.vix : '', y ? tips.curve : '']
     .filter(Boolean).map(t => `<div style="margin-top:3px;">${escH(t)}</div>`).join('');
+  const note = `<div class="hx-note">${explain}<div style="margin-top:3px;">${en ? 'A description of the market by fixed rules — not a recommendation.' : 'תיאור של השוק לפי כללים קבועים — לא המלצה.'}${r ? (en ? ' Prices as of ' : ' מחירים נכון ל-') + _ddmm(r.day) + '.' : ''}</div></div>`;
+  if(d.state && r){                    // v118; without it (before the job's first run) the page stays as it was
+    renderMarketState(el, d);
+    vw.innerHTML = `<div class="hx-card"><div class="hx-regime">${regimeChipsHtml(d)}</div>${vixChart}${note}</div>`;
+    return;
+  }
   el.innerHTML = `<div class="hx-card">
       <div class="hx-regime">${regimeChipsHtml(d)}</div>
       <div class="rg-grid">
@@ -10579,7 +10731,7 @@ function renderRegimeFull(){
         ${stat(en ? 'Above 50-day avg' : 'מעל ממוצע 50', d.available && d.pct50 != null ? Math.round(d.pct50) + '%' : '—', en ? 'S&P 500 stocks' : 'ממניות S&P 500')}
       </div>
       ${vixChart}
-      <div class="hx-note">${explain}<div style="margin-top:3px;">${en ? 'A description of the market by fixed rules — not a recommendation.' : 'תיאור של השוק לפי כללים קבועים — לא המלצה.'}${r ? (en ? ' Prices as of ' : ' מחירים נכון ל-') + _ddmm(r.day) + '.' : ''}</div></div>
+      ${note}
     </div>`;
 }
 
@@ -11791,6 +11943,7 @@ function applyLang(){
   if(lastFearGreedData) renderFearGreed(lastFearGreedData);
   document.getElementById('breadth-title').textContent = lang==='en' ? 'Market breadth' : 'רוחב השוק';
   document.getElementById('regime-title').textContent = lang==='en' ? 'Market state' : 'מצב השוק';            // v23
+  document.getElementById('market-details-title').textContent = lang==='en' ? 'All the numbers: VIX, yield curve and market breadth' : 'כל הנתונים: VIX, עקום התשואות ורוחב השוק';   // v118
   document.getElementById('yields-title').textContent = lang==='en' ? 'Treasury yield curve' : 'עקום התשואות';
   document.getElementById('leaders-title').textContent = lang==='en' ? 'Leading stocks' : 'מניות מובילות';    // v25
   document.getElementById('corp-cal-title').textContent = lang==='en' ? 'Dividends and IPOs' : 'דיבידנדים והנפקות';

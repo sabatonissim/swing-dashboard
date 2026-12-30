@@ -287,6 +287,12 @@ REACT_STOCK_PCT = 4.0      # a giant company's own stock in the last 30 minutes 
 REPEAT_DAYS = 14           # the same event type already alerted this recently (an ongoing war, a tariff fight) ...
 REPEAT_FACTOR = 2.0        # ... needs a move this many times bigger: the 1-year study fired on the Iran war every day
 DAILY_MAX = 4              # alerts in one New York day, whatever happens
+# v117 (30.12.2026): a story with new headlines every hour (the Iran war, tariffs) never left the memory, its "first headline" got
+# older than WINDOW_H, and the move since it was "unknown" from then on: such a story could not send an alert whatever the market did.
+# Now it is an `ongoing` story: the move of the last ONGOING_MOVE_MIN minutes, twice the usual limit (like REPEAT_FACTOR: it is
+# not new), and only when MIN_MAJOR major outlets wrote about it in the last ONGOING_NEWS_MIN minutes.
+ONGOING_MOVE_MIN = 60
+ONGOING_NEWS_MIN = 90
 
 
 def group_key(key: str, ticker: Optional[str]) -> str:
@@ -294,10 +300,10 @@ def group_key(key: str, ticker: Optional[str]) -> str:
 
 
 def decide(tier: str, outlets: Dict[str, bool], reaction: Optional[float], ticker: Optional[str],
-           repeat: bool = False) -> Tuple[bool, str]:
+           repeat: bool = False, ongoing: bool = False) -> Tuple[bool, str]:
     """outlets = {outlet name: is major}. reaction = the biggest move in % over the last 30 minutes (the market, or the
     company's stock against the market when ticker is given), None = unknown (Yahoo did not answer = no alert for tier B).
-    repeat = this event type alerted in the last REPEAT_DAYS days. Returns (send?, why).
+    repeat = this event type alerted in the last REPEAT_DAYS days; ongoing = the story is older than WINDOW_H. Returns (send?, why).
     Wide coverage alone is NOT enough for tier B: in the study a war or a tariff threat is covered by 10–25 outlets on
     ordinary days; what set the user's examples apart is that the market moved at once."""
     majors = sum(1 for v in outlets.values() if v)
@@ -307,10 +313,29 @@ def decide(tier: str, outlets: Dict[str, bool], reaction: Optional[float], ticke
         return True, f"{majors} major outlets"
     if tier == "S" and not repeat and majors >= MIN_MAJOR_START:
         return True, f"{majors} major outlets, a new military action"
-    need = (REACT_STOCK_PCT if ticker else REACT_MARKET_PCT) * (REPEAT_FACTOR if repeat else 1)
+    need = (REACT_STOCK_PCT if ticker else REACT_MARKET_PCT) * (REPEAT_FACTOR if repeat or ongoing else 1)
     if reaction is not None and abs(reaction) >= need:
         return True, f"{majors} major outlets + a {reaction:+.1f}% move"
     return False, f"{majors} major outlets, move {'?' if reaction is None else f'{reaction:+.1f}%'} < {need:.1f}%"
+
+
+def outlets_of(items: List[dict]) -> Dict[str, bool]:
+    """{outlet: is major} of these headlines; one outlet under two names counts once (v115)."""
+    out: Dict[str, bool] = {}
+    for i in items:
+        known = next((o for o in out if outlet_key(o) == outlet_key(i["outlet"])), i["outlet"])
+        out[known] = out.get(known, False) or is_major(i["outlet"])
+    return out
+
+
+def latest_of(group: dict, now: datetime) -> Optional[dict]:
+    """An ongoing story as its headlines of the last ONGOING_NEWS_MIN minutes tell it, or None with fewer than MIN_MAJOR major
+    outlets among them. A story that is not ongoing = itself."""
+    if not group.get("ongoing"):
+        return group
+    items = [i for i in group["items"] if now - i["published"] <= timedelta(minutes=ONGOING_NEWS_MIN)]
+    outlets = outlets_of(items)
+    return {**group, "items": items, "outlets": outlets} if sum(outlets.values()) >= MIN_MAJOR else None
 
 
 class Detector:
@@ -347,8 +372,12 @@ class Detector:
                 g["items"].append({"title": title, "outlet": outlet, "published": pub, "link": it.get("link")})
                 g["first"] = min(g["first"], pub)
         cutoff = now - timedelta(hours=WINDOW_H)
-        for gk in [gk for gk, g in self.groups.items() if max(i["published"] for i in g["items"]) < cutoff]:
-            del self.groups[gk]
+        for gk, g in list(self.groups.items()):
+            fresh = [i for i in g["items"] if i["published"] >= cutoff]
+            if not fresh:
+                del self.groups[gk]
+            elif len(fresh) < len(g["items"]):         # v117: old headlines leave the story, with their outlets
+                g.update(items=fresh, outlets=outlets_of(fresh), first=min(i["published"] for i in fresh), ongoing=True)
         for k in [k for k, t in self.seen.items() if t < now - timedelta(hours=24)]:
             del self.seen[k]
         return list(dict.fromkeys(changed))

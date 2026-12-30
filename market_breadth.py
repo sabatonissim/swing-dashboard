@@ -501,6 +501,12 @@ def main() -> int:
         ec.snap_save(lambda: psycopg2.connect(os.environ.get("DATABASE_URL")), "ipo-source", ipo_status)
     except Exception as e:
         print(f"[warn] ipo calendar failed: {type(e).__name__}: {e}")
+    # v118: what the state of the market meant in the past, the last events (death cross...) — on its own as well
+    try:
+        import market_state
+        market_state.update(lambda: psycopg2.connect(os.environ.get("DATABASE_URL")))
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] market state failed: {type(e).__name__}: {e}")
     # v23: market state (SPY trend, VIX) + Treasury yield curve — a failure here never loses the breadth above
     try:
         regime = regime_rows()
