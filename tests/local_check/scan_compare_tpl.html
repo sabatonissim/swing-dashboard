@@ -2,9 +2,13 @@
 <script>
 const SIG = /*SIG*/null;
 const P = /*PRICES*/null;
-const ser = {};
+const ser = {}, SPLITS = [];
 function S(t){ if(ser[t]!==undefined) return ser[t]; const rows=P[t]; if(!rows){ser[t]=null;return null;}
-  const o={d:[],o:[],h:[],l:[],c:[],i:{}}; rows.forEach((r,k)=>{o.d.push(r[0]);o.o.push(+r[1]);o.h.push(+r[2]);o.l.push(+r[3]);o.c.push(+r[4]);o.i[r[0]]=k;}); return ser[t]=o; }
+  const o={d:[],o:[],h:[],l:[],c:[],i:{}}; rows.forEach((r,k)=>{o.d.push(r[0]);o.o.push(+r[1]);o.h.push(+r[2]);o.l.push(+r[3]);o.c.push(+r[4]);o.i[r[0]]=k;});
+  // 30.12.2026: a split Yahoo has not applied to the older prices (EMBJ 17.11, 4:1) looked like a 74% loss
+  for(let k=1;k<o.c.length;k++){ const q=o.c[k-1]/o.c[k], n=Math.round(q);
+    if(n>=2&&n<=20&&Math.abs(q/n-1)<0.08&&Math.abs(o.c[k-1]/o.o[k]/n-1)<0.08){ for(const a of [o.o,o.h,o.l,o.c]) for(let m=0;m<k;m++) a[m]/=n; SPLITS.push(t+' '+o.d[k]+' '+n+':1'); } }
+  return ser[t]=o; }
 const avg=a=>a.reduce((x,y)=>x+y,0)/a.length;
 const sl=(a,i,j)=>a.slice(i,j+1);
 const spy=S('SPY');
@@ -41,7 +45,7 @@ function stat(name,g){
 function groupBy(g,k){ const m={}; for(const r of g){ const key=typeof k==='function'?k(r):r[k]; (m[key]=m[key]||[]).push(r);} return m; }
 function topPerDay(g,n,key){ return Object.values(groupBy(g,'date')).flatMap(x=>x.slice().sort((a,b)=>b[key]-a[key]).slice(0,n)); }
 const weak=['momentum_surge','macd_cross','52w_high','rsi_bounce'];
-out.push(`rows ${rows.length} of ${SIG.length}, days ${days}, dropped ${JSON.stringify(drop)}`);
+out.push(`rows ${rows.length} of ${SIG.length}, days ${days}, dropped ${JSON.stringify(drop)}, splits fixed: ${SPLITS.join(', ')||'none'}`);
 out.push('S&P clear downtrend days: '+[...new Set(rows.filter(r=>r.spyDown).map(r=>r.date))].join(' '));
 out.push('\n== by pattern'); Object.entries(groupBy(rows,'pat')).sort((a,b)=>b[1].length-a[1].length).forEach(([k,g])=>stat(k,g));
 out.push('\n== single filters');

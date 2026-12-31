@@ -5172,6 +5172,17 @@ def test_v80z_evening_headlines_of_2_12():
     assert "הובלות" not in tf.fix_he("Gitlab עולה ברווחים; Okta Falls ב-Outlook | הובלות מניות")
 
 
+def test_v119_why_is_a_stock_up():
+    """v119 (31.12.2026): "Why Is Freeport-McMoRan (FCX) Stock Up" came out as "the inventory of Freeport is rising"."""
+    import translation_fixes as tf
+    out = tf.prep_en("Why Is Freeport-McMoRan (FCX) Stock Up in Premarket Trading Today? Trump's Copper Tariff")
+    assert out.lower().startswith("why are freeport-mcmoran (fcx) shares up before the market open today?"), out
+    assert tf.prep_en("Nvidia shares fall 5% in pre-market trading after results") == "Nvidia shares fall 5% before the market open after results"
+    assert tf.prep_en("Deere shares jump premarket") == "Deere shares jump before the market open"
+    assert tf.prep_en("Why Is Oil Stock Data Important") == "Why Is Oil Stock Data Important"
+    assert tf.prep_en(out) == out
+
+
 def test_v81_scans_against_the_sp500(api):
     """v81 (3.12.2026): each scan result next to SPY over the same days, and the market's state on the scan day."""
     import datetime as d

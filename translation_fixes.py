@@ -19,7 +19,7 @@ EN_REWRITES = [
     (r"\btick(?:s|ed|ing)?\s+(?:higher|up)\b", "rise slightly"),
     (r"\btick(?:s|ed|ing)?\s+(?:lower|down)\b", "fall slightly"),
     (r"\bpre-?bell\b", "before the market open"),
-    (r"\bpre-?market\b", "before the market open"),
+    (r"\b(?:in (?:the )?)?pre-?market(?: trading| trade)?\b", "before the market open"),    # v119: was "in before the market open Trading"
     (r"\brate call\b", "rate decision"),
     (r"\bfizzl(?:e|es|ed|ing)\b", "fading"),
     (r"\bnon-?farm payrolls\b", "US jobs report"),
@@ -303,6 +303,9 @@ EN_REWRITES = [
     (r"\bunderwhelms\b", "disappoints"), (r"\bunderwhelmed\b", "disappointed"), (r"\bunderwhelming\b", "disappointing"),
     (r"\brotates out of\b", "moves money out of"), (r"\brotating out of\b", "moving money out of"), (r"\brotate out of\b", "move money out of"),
     (r"\bwarns (?:that )?(?:the )?([\w-]+) war risks spreading\b", r"warns that the \1 war could spread"),
+    # v119 (31.12.2026, live, checked against Google): "Why Is Freeport-McMoRan (FCX) Stock Up ..." -> "מדוע עולה המלאי של" (inventory)
+    (r"\bwhy is ([^?|;]{2,60}?) stock (?=(?:up|down|rising|falling|higher|lower|soaring|surging|jumping|plunging|sinking|sliding|dropping|climbing|moving)\b)",
+     r"why are \1 shares "),
 ]
 
 HE_FIXES = [
