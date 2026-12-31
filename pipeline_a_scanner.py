@@ -64,6 +64,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import yfinance as yf
+import setups                                     # v120: ready / the move happened (also the stock page's levels)
 from price_splits import price_pinned_by_deal     # v103: a stock bought for cash is not scanned
 from price_splits import fix_unadjusted_splits, install_close_fix     # v65: splits Yahoo has not applied yet (also api_server.py)
 install_close_fix()   # v93: a daily bar Yahoo sends without its close
@@ -491,6 +492,7 @@ class ScanResult:
     days_to_earnings: Optional[int] = None
     sector: Optional[str] = None          # v19: Yahoo's sector ("Technology"...) for the site's sector filter
     days_since_report: Optional[int] = None   # v69: trading days since the market reacted to an earnings report (0 = today)
+    ready: Optional[dict] = None              # v120: setups.find_ready (kept in econ_snapshots 'setups', not in this table)
 
 
 # ------------------------------------------------------------------
@@ -1919,6 +1921,9 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     surges_aside: List[str] = []
     deal_checked: set = set()          # v103
     deal_stocks: List[str] = []
+    waiting = load_setups() if with_extras else []     # v120: the stocks already waiting for their move
+    waiting_by_ticker = {r["ticker"]: r for r in waiting}
+    last_bar_day = None
     results: List[ScanResult] = []
     consecutive_timeouts = 0
     all_changes: List[tuple] = []  # (ticker, change_pct, close, market_cap) for EVERY ticker fetched —
@@ -2007,7 +2012,14 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
         deal_checked.add(ticker)
         if price_pinned_by_deal(hist):
             deal_stocks.append(ticker)
+            waiting_by_ticker.pop(ticker, None)
             continue
+
+        finished = closed_bars(hist)       # v120: a level is broken by a close, never by the price in the middle of the day
+        if finished is not None and len(finished):
+            last_bar_day = max(filter(None, (last_bar_day, finished.index[-1].date())))
+            if ticker in waiting_by_ticker:
+                waiting_by_ticker[ticker] = follow_setup(waiting_by_ticker[ticker], hist, finished)
 
         if not passes_liquidity_and_cap_filter(ticker, info, hist):
             continue
@@ -2261,6 +2273,9 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
             sector=(info.get("sector") or None),
             days_since_report=since_report,
         )
+        if with_extras and trend_stage == "Stage 2 - Uptrend" and not earnings_soon and finished is not None and len(finished):
+            # the finished sessions, also in the morning scan: VLO, BTSG and PG on 31.12.2026 were found only at 10:00
+            result.ready = ready_setup(finished, compute_support_resistance(finished)["support_level"], compute_atr(finished))
         results.append(result)
 
     # RS Rating can only be computed as a percentile AFTER seeing every
@@ -2300,6 +2315,8 @@ def scan_universe(universe: List[str] = None, target_language: str = "he") -> Li
     mega = [r.ticker for r in results if not passes_quality_gate(r, mega=False)]
     print(f"[info] quality gate: {len(results)} of {before} scan result(s) kept"
           + (f"; through the giant-company exception: {', '.join(mega)}" if mega else ""))
+    if with_extras:
+        save_setups(list(waiting_by_ticker.values()), results, last_bar_day)
 
     upsert_universe_movers(all_changes)
     update_earnings_calendar(earnings_candidates)
@@ -2341,6 +2358,85 @@ def save_deal_stocks(found: List[str], checked: set):
         ec.snap_save(get_conn, "deal-stocks", {"tickers": tickers, "checked": len(checked)})
     except Exception as e:  # noqa: BLE001
         print(f"[warn] saving the cash-buyout list failed: {type(e).__name__}: {e}")
+
+
+SETUPS_KEEP_DAYS = 45          # a waiting stock whose prices did not arrive for this long is dropped
+SETUPS_LOG_MAX = 1500          # how each ended (about 4 a day): for measuring the rule on real scans later; only the scan reads it
+
+
+def load_setups() -> List[dict]:
+    """v120: econ_snapshots 'setups': the stocks waiting for their move, or that made it in the last sessions."""
+    try:
+        import econ_calendar as ec
+        stored = ec.snap_load(get_conn, "setups", max_age=SETUPS_KEEP_DAYS * 86400)
+        return list((stored[0] if stored else {}).get("rows") or [])
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] the waiting stocks were not read: {type(e).__name__}: {e}")
+        return []
+
+
+def follow_setup(row: dict, hist: pd.DataFrame, finished: pd.DataFrame) -> dict:
+    """The row with its state after the finished sessions; unchanged when its first day is not in the prices."""
+    try:
+        state = setups.follow(row, finished, split_factor(hist, date.fromisoformat(row["since"])))
+        return {**row, "state": state} if state else row
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] {row.get('ticker')}: its state was not worked out: {type(e).__name__}: {e}")
+        return row
+
+
+def ready_setup(hist: pd.DataFrame, swing_support: float, atr: Optional[dict]) -> Optional[dict]:
+    """setups.find_ready with this scan's trendlines. The RS rating is checked later (save_setups): it needs every stock."""
+    try:
+        atr_value = atr["atr_value"] if atr else None
+        if not setups.not_stretched(hist, atr_value):
+            return None
+        window = hist.tail(TRENDLINE_SEARCH_DAYS).reset_index(drop=True)
+        rising = fit_trendline(window, "support", lambda f: f["dist_pct"] >= 0)
+        falling = fit_trendline(window, "resistance", lambda f: f["value_today"] > f["close"])
+        found = setups.find_ready(hist, rising, falling, swing_support, atr_value)
+        return {**found, "close": round(float(hist["Close"].iloc[-1]), 2)} if found else None
+    except Exception as e:  # noqa: BLE001 — never at the price of the scan result itself
+        print(f"[warn] ready rule failed: {type(e).__name__}: {e}")
+        return None
+
+
+def new_setups(results: List["ScanResult"]) -> List[dict]:
+    """The scan results that are ready now. A new row starts in the state "ready", 0 sessions."""
+    out = []
+    for r in results:
+        if r.ready and (r.rs_rating or 0) >= setups.READY_MIN_RS:
+            out.append({"ticker": r.ticker, "pattern": r.pattern_type, "rs": r.rs_rating, **r.ready,
+                        "state": {"state": "ready", "happened": None, "volume_pct": None, "bounced": None, "bars": 0, "day": r.ready["since"],
+                                  "close": r.ready.get("close", round(float(r.entry_price), 2)), "level": r.ready["level"], "support": r.ready["support"]}})
+    return out
+
+
+def log_endings(log: List[dict], rows: List[dict]) -> List[dict]:
+    """How each one ended, one line per stock and first day; a price corrected the next morning corrects the line."""
+    key = lambda r: (r["ticker"], r["since"])
+    ended = {key(r): {"ticker": r["ticker"], "since": r["since"], "pattern": r.get("pattern"), "kind": r["kind"], "end": r["state"]["state"],
+                      "day": r["state"]["happened"], "level": r["state"]["level"], "volume_pct": r["state"]["volume_pct"], "bounced": r["state"]["bounced"]}
+             for r in rows if r["state"]["state"] != "ready"}
+    seen = {key(r) for r in rows}                      # also one that went back to waiting: its line goes
+    return ([r for r in log if key(r) not in seen] + list(ended.values()))[-SETUPS_LOG_MAX:]
+
+
+def save_setups(old: List[dict], results: List["ScanResult"], day: Optional[date]):
+    """v120: what the site shows (econ_snapshots 'setups') and how the earlier ones ended ('setups-log')."""
+    try:
+        import econ_calendar as ec
+        today = day or datetime.now(ZoneInfo("America/New_York")).date()
+        old = [r for r in old if (today - date.fromisoformat(r["state"]["day"])).days <= SETUPS_KEEP_DAYS]
+        if any(r["state"]["state"] != "ready" for r in old):
+            stored = ec.snap_load(get_conn, "setups-log", max_age=400 * 86400)
+            ec.snap_save(get_conn, "setups-log", {"rows": log_endings((stored[0] if stored else {}).get("rows") or [], old)})
+        rows = setups.merge_setups([r for r in old if setups.shown(r["state"])], new_setups(results))
+        ec.snap_save(get_conn, "setups", {"day": today.isoformat(), "rows": rows})
+        print(f"[info] setups {today}: {sum(r['state']['state'] == 'ready' for r in rows)} waiting, "
+              f"{sum(r['state']['state'] == 'broke' for r in rows)} made the move")
+    except Exception as e:  # noqa: BLE001 — never at the price of the scan itself
+        print(f"[warn] saving the waiting stocks failed: {type(e).__name__}: {e}")
 
 
 QUALITY_MIN_RS = 70            # with a Stage 2 uptrend and ATR >= QUALITY_MIN_ATR_PCT

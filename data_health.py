@@ -876,6 +876,37 @@ def check_scan_returns(cur, today: date) -> List[dict]:
     return [scan_returns_line(r["old"], low, r["latest"].date() if r["latest"] else None, today)]
 
 
+SETUPS_MANY = 90           # ~20-35 wait at a time (measured on 2019-2026); many more = the rule lets everything in
+
+
+def setups_line(stored: Optional[dict], today: date) -> dict:
+    """v120: "ready" / "happened" in the scan list (setups.py, kept by pipeline_a_scanner.py)."""
+    if not stored:
+        return _line("scan.setups", "info", "no list yet (pipeline_a_scanner.py: from its first closing scan after v120)")
+    rows, problems = stored.get("rows") or [], []
+    if (today - date.fromisoformat(stored["day"])).days > EXTRAS_STALE_DAYS:
+        problems.append(f"the last session worked out is {stored['day']}")
+    late = [r["ticker"] for r in rows if r["state"]["day"] < stored["day"]]
+    if len(late) > max(5, len(rows) // 4):
+        problems.append(f"{len(late)} have no price of the last session: {', '.join(late[:15])}")
+    wrong = [r["ticker"] for r in rows if r["state"]["state"] == "ready" and r["state"]["level"] and r["state"]["close"] > r["state"]["level"]]
+    if wrong:
+        problems.append(f"waiting although the close is over the level: {', '.join(wrong[:15])}")
+    if len(rows) > SETUPS_MANY:
+        problems.append("too many for the rule to mean anything")
+    n = sum(r["state"]["state"] == "ready" for r in rows)
+    return _line("scan.setups", "warn" if problems else "ok", "; ".join(problems) or f"{stored['day']}: {n} waiting, {len(rows) - n} made the move", len(rows))
+
+
+def check_setups(cur, today: date) -> List[dict]:
+    cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return [setups_line(None, today)]
+    cur.execute("SELECT payload FROM econ_snapshots WHERE skey = 'setups'")
+    row = cur.fetchone()
+    return [setups_line(json.loads(row["payload"]) if row else None, today)]
+
+
 EXTRAS_FEW = 150          # ~400 stocks outside the indexes are scanned normally (v105)
 EXTRAS_STALE_DAYS = 5     # the scan runs every trading day; a long weekend is 4
 
@@ -1029,6 +1060,7 @@ def main() -> int:
                           ("deal_stocks", lambda: check_deal_stocks(cur)),
                           ("extras", lambda: check_extras(cur)),
                           ("scan returns", lambda: check_scan_returns(cur, now.date())),
+                          ("setups", lambda: check_setups(cur, now.date())),
                           ("market state", lambda: check_market_state(cur, now.date())),
                           ("translate", lambda: [translate]),
                           ("calendar", lambda: calendar_lines(lambda: psycopg2.connect(db_url), now.date())),

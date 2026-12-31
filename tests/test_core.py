@@ -334,6 +334,137 @@ def test_v100_chart_draws_the_owners_lines(api, monkeypatch):
     assert not [z for z in m if z["type"] == "zone" and z["lo"] < 347.01 < z["hi"] * 1.03]
 
 
+# ------------------------------------------------------------------ 3b. ready / the move happened (v120)
+def test_v120_setups_use_the_same_rules_as_the_twins(api, scanner):
+    import setups
+    for name in ("_TL_TOLERANCE", "_TL_TOUCH_TOL", "_TL_MIN_SPAN_BARS", "_TL_MIN_TOUCHES", "_TL_WICK_BARS"):
+        assert getattr(setups, name) == getattr(api, name), name
+    assert setups.BOUNCE_CLOSE_POS == scanner.BOUNCE_MIN_CLOSE_POS
+    for t in FIXTURE_TICKERS:
+        h = _hist(t)
+        for mode, col in (("high", "High"), ("low", "Low")):
+            assert setups._find_swing_points(h[col].values, mode=mode) == scanner.find_swing_points(h[col].values, mode=mode)
+
+
+def test_v120_a_broken_falling_line_is_not_drawn_again_flatter(api, monkeypatch):
+    """OLLI 31.12.2026: the line of falling highs from 12.1 broke on 28.12 (close $101.80 over $100.33). On 30.12 the page drew
+    a flatter one from the same high through the 28.12 high, "approaching". Now: the broken line stays, and says that the
+    price fell back under it. GH the same day: both of its falling lines are real (the owner: "enter only over line 2")."""
+    r = _setup_answer(api, monkeypatch, "OLLI")
+    falling = [ln for ln in r["chart_marks"] if ln["type"] == "trend" and ln["points"][-1][1] < ln["points"][0][1]]
+    assert len(falling) == 1 and "broken, the price is back under it" in falling[0]["label_en"] and "חזר מתחתיו" in falling[0]["label_he"]
+    assert falling[0]["points"][0] == ["2026-01-12", 121.0] and 99.8 < falling[0]["points"][-1][1] < 100.4
+    assert not any(c["pattern"] == "descending_trendline_breakout" for c in r["candidates"])
+    r = _setup_answer(api, monkeypatch, "GH")
+    assert any(ln.get("label_en") == "Falling highs (not broken yet)" and ln["points"][-1][1] == 178.54 for ln in r["chart_marks"])
+
+
+def test_v120_ready_names_the_line_the_owner_named(scanner):
+    """GH 31.12.2026, the owner: "enter only when it breaks line 2 ($178.54), stop on line 1 ($170.50)"."""
+    h = _hist("GH")
+    q = scanner.ready_setup(h, scanner.compute_support_resistance(h)["support_level"], scanner.compute_atr(h))
+    assert q["kind"] == "falling" and q["level"] == 178.54 and q["slope"] < 0 and 170 <= q["support"] <= 171 and q["since"] == "2026-12-31"
+    stretched = h.copy()
+    stretched.iloc[-1, stretched.columns.get_loc("Close")] *= 1.2                     # far above its 50-day average
+    stretched.iloc[-1, stretched.columns.get_loc("High")] *= 1.2
+    assert scanner.ready_setup(stretched, 170.0, scanner.compute_atr(h)) is None
+
+
+def test_v120_morning_scan_uses_the_finished_sessions(scanner):
+    """VLO, BTSG and PG (31.12.2026) were found only by the 10:00 scan: they have to enter the list too, by yesterday's close."""
+    src = (ROOT / "pipeline_a_scanner.py").read_text(encoding="utf-8")
+    assert "result.ready = ready_setup(finished, compute_support_resistance(finished)" in src
+    h = _hist("GH")
+    q = scanner.ready_setup(h, scanner.compute_support_resistance(h)["support_level"], scanner.compute_atr(h))
+    assert q["close"] == 174.37
+
+
+def test_v120_follow_counts_only_what_closed():
+    import setups
+    days = pd.bdate_range("2026-11-02", periods=40)
+    base = pd.DataFrame({"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Volume": 1000.0}, index=days)
+    row = {"since": "2026-11-30", "level": 105.0, "slope": 0.0, "support": 98.0, "s_slope": 0.0, "atr": 2.0}
+    k = [d.strftime("%Y-%m-%d") for d in days].index("2026-11-30")
+
+    def at(n, **bar):
+        h = base.iloc[:n + 1].copy()
+        for c, v in bar.items():
+            h.iloc[-1, h.columns.get_loc(c)] = v
+        return setups.follow(row, h)
+    assert at(k)["state"] == "ready" and at(k)["bars"] == 0
+    assert at(k + 2, High=107.0)["state"] == "ready"                                  # a wick over the level is not a close
+    s = at(k + 2, High=107.0, Close=106.0, Volume=1500.0)
+    assert (s["state"], s["happened"], s["volume_pct"], s["bars"]) == ("broke", days[k + 2].strftime("%Y-%m-%d"), 50, 0) and setups.shown(s)
+    assert at(k + 2, Low=96.0, Close=97.2)["state"] == "ready"                        # under the support, less than half an ATR
+    assert at(k + 2, Low=96.0, Close=96.9)["state"] == "broke_down" and not setups.shown(at(k + 2, Low=96.0, Close=96.9))
+    b = at(k + 2, Low=98.2, High=101.5, Close=101.0)
+    assert b["state"] == "ready" and b["bounced"] == b["day"]
+    row["slope"] = -1.0                                                               # a falling line comes down to the price
+    assert at(k + 4, High=101.6, Close=101.5)["state"] == "broke" and at(k + 3)["level"] == 102.0
+    row["slope"] = 0.0
+    full = base.copy()
+    full.iloc[k + 2, full.columns.get_loc("Close")] = 106.0
+    assert not setups.shown(setups.follow(row, full))                                 # it happened more than 5 sessions ago
+    quiet = pd.concat([base, base.set_axis(pd.bdate_range(days[-1] + pd.Timedelta(days=1), periods=40))])
+    assert setups.follow(row, quiet)["state"] == "expired"
+    half = base.iloc[:k + 1].copy()
+    half[["Open", "High", "Low", "Close"]] /= 2
+    assert setups.follow(row, half, split=2.0)["level"] == 52.5                       # a 2:1 split since
+    assert setups.follow({**row, "since": "2020-01-01"}, base) is None
+    assert setups.follow({**row, "level": None}, full)["state"] in ("ready", "expired")
+
+
+def test_v120_the_waiting_list_keeps_the_first_level(scanner, monkeypatch):
+    import datetime as _d
+    import econ_calendar as ec
+    store = {}
+    monkeypatch.setattr(ec, "snap_load", lambda g, k, max_age=None: (store[k], 1.0) if k in store else None)
+    monkeypatch.setattr(ec, "snap_save", lambda g, k, v: store.__setitem__(k, v))
+
+    def res(t, rs, level):
+        ready = {"since": "2026-12-31", "level": level, "slope": 0.0, "kind": "zone", "support": 95.0, "s_slope": 0.0, "s_kind": "low", "atr": 2.0}
+        r = scanner.ScanResult(t, "", "", 80, 100.0, 95.0, [], 0, 1e10, 1e6, 0, "NMS")
+        r.rs_rating, r.ready, r.pattern_type = rs, ready, "bull_flag"
+        return r
+    scanner.save_setups([], [res("AAA", 85, 105.0), res("BBB", 79, 105.0)], _d.date(2026, 12, 31))
+    assert [r["ticker"] for r in store["setups"]["rows"]] == ["AAA"] and "setups-log" not in store       # RS under 80 is not ready
+    rows = scanner.load_setups()
+    scanner.save_setups(rows, [res("AAA", 90, 109.0)], _d.date(2027, 1, 4))
+    assert [(r["ticker"], r["level"]) for r in store["setups"]["rows"]] == [("AAA", 105.0)]
+    rows[0]["state"] = {**rows[0]["state"], "state": "broke", "happened": "2027-01-04", "bars": 0, "volume_pct": 40, "day": "2027-01-04"}
+    scanner.save_setups(rows, [], _d.date(2027, 1, 4))
+    assert store["setups"]["rows"][0]["state"]["state"] == "broke" and store["setups-log"]["rows"][0]["end"] == "broke"
+    rows[0]["state"] = {**rows[0]["state"], "state": "broke_down"}
+    scanner.save_setups(rows, [], _d.date(2027, 1, 5))
+    assert store["setups"]["rows"] == [] and [r["end"] for r in store["setups-log"]["rows"]] == ["broke_down"]
+
+
+def test_v120_the_level_it_waits_for_is_on_the_chart(api):
+    h = _hist("GH")
+    s = {"state": "ready", "level": 178.54, "slope": 0.0, "since": "2026-12-31", "day": "2026-12-31"}
+    assert api._setup_mark(s, [{"type": "trend", "points": [["2026-10-06", 190.0], ["2026-12-31", 178.54]]}], h) is None
+    m = api._setup_mark(s, [], h)
+    assert m["type"] == "horizontal" and m["price"] == 178.54 and m["to"] == "2026-12-31"
+    assert api._setup_mark({**s, "slope": -0.2}, [], h)["points"][-1] == ["2026-12-31", 178.54]
+    assert api._setup_mark(None, [], h) is None and api._setup_mark({**s, "level": None}, [], h) is None
+
+
+def test_v120_health_line_and_page_wording():
+    import datetime as _d
+    import data_health as dh
+    day = _d.date(2026, 12, 31)
+    st = {"state": "ready", "level": 105.0, "close": 100.0, "day": "2026-12-31"}
+    ok = {"day": "2026-12-31", "rows": [{"ticker": "AAA", "state": st}]}
+    assert dh.setups_line(ok, day)["status"] == "ok" and dh.setups_line(None, day)["status"] == "info"
+    assert dh.setups_line(ok, day + _d.timedelta(days=9))["status"] == "warn"
+    bad = {"day": "2026-12-31", "rows": [{"ticker": "AAA", "state": {**st, "close": 106.0}}]}
+    assert "AAA" in dh.setups_line(bad, day)["detail"]
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "entries.sort((p, q) => p.anchorY - q.anchorY);" in html                   # numbered from the top down
+    part = html[html.index("function setupLineHtml("):html.index("// v58 (owner, 16.11.2026): giant")]
+    assert not any(w in part.lower() for w in ("stop", "entry", "buy", "סטופ", "כניסה", "קנ"))       # facts, no recommendation
+
+
 def test_v100_level_band_follows_the_daily_moves(api):
     df = _hist("KO")
     assert api._level_band(df) == api._ZONE_MAX_WIDTH          # a quiet stock keeps the 0.8% zones
@@ -1385,18 +1516,24 @@ def test_insider_asks_only_for_what_is_new(monkeypatch):
 
 
 def test_stocks_read_again_only_after_a_scan(api, monkeypatch):
+    import json as _json
     import datetime as _dt
     t1, t2 = _dt.datetime(2026, 11, 4, 20), _dt.datetime(2026, 11, 5, 14)
     stock = dict(ticker="KO", sector="Energy", resistance_targets="[]", timestamp=t1)
     get = api.get_stocks.__wrapped__
     monkeypatch.setattr(api, "_stocks_last", {})
     deals = {"payload": '{"tickers": {"PTC": "2026-11-04"}}'}       # v103: savepoint, list, release = 3 more statements at a real read
-    db = _FakeDb([{"t": t1}, deals, [stock], {"t": t1}, {"t": t2}, None, [stock]])
+    today = _dt.datetime.now(_dt.timezone.utc).date().isoformat()     # v120: the waiting stocks = 3 more
+    state = {"state": "ready", "happened": None, "volume_pct": None, "bounced": None, "bars": 2, "day": today, "close": 70.0, "level": 72.0, "support": 69.0}
+    waiting = {"payload": _json.dumps({"day": today, "rows": [{"ticker": "KO", "since": today, "kind": "zone", "slope": 0.0, "state": state}]})}
+    db = _FakeDb([{"t": t1}, deals, waiting, [stock], {"t": t1}, {"t": t2}, None, None, [stock]])
     monkeypatch.setattr(api, "db_cursor", db)
-    assert get(limit=150)[0]["ticker"] == "KO" and len(db.sql) == 5 and db.sql[4][1] == (["PTC"], 150)
-    assert get(limit=150)[0]["ticker"] == "KO" and len(db.sql) == 6      # same scan: only the small question
-    get(limit=150)
-    assert len(db.sql) == 11 and db.sql[-1][1] == ([], 150)                                              # a new scan: read
+    first = get(limit=150)[0]
+    assert first["ticker"] == "KO" and len(db.sql) == 8 and db.sql[7][1] == (["PTC"], ["KO"], 150)
+    assert first["setup"]["level"] == 72.0 and first["setup"]["since"] == today
+    assert get(limit=150)[0]["ticker"] == "KO" and len(db.sql) == 9      # same scan: only the small question
+    assert get(limit=150)[0]["setup"] is None
+    assert len(db.sql) == 17 and db.sql[-1][1] == ([], [], 150)                                              # a new scan: read
 
 
 def test_heatmap_read_again_only_after_new_prices(api, monkeypatch):

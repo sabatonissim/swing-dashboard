@@ -551,6 +551,9 @@
   .earn-soon-badge{display:table;margin-top:4px;font-size:10px;font-weight:600;padding:1px 7px;border-radius:20px;border:1px solid var(--line-hover);color:var(--text);white-space:nowrap;font-family:'Heebo',sans-serif;}
   html[lang="he"] .earn-soon-badge{margin-left:auto;}
   .below-ma-badge{border-color:var(--red);color:var(--red);}
+  .setup-line{color:var(--text);line-height:1.6;margin-bottom:2px;}
+  .setup-tag{display:inline-block;font-size:11px;font-weight:700;line-height:1.5;padding:0 8px;border-radius:20px;border:1px solid var(--struct);color:var(--struct);white-space:nowrap;}
+  .setup-tag.happened{border-color:var(--green);color:var(--green);}
   /* v22: insider buying tag on scanner rows, home-page row (market breadth + insider buys) */
   .insider-badge{display:table;margin-top:4px;font-size:10px;font-weight:600;padding:1px 7px;border-radius:20px;border:1px solid var(--green);color:var(--green);white-space:nowrap;font-family:'Heebo',sans-serif;}
   html[lang="he"] .insider-badge{margin-left:auto;}
@@ -1045,7 +1048,7 @@
   .fund-grid > .fund-card{margin-bottom:0;min-width:0;}
   .fund-grid > .fund-card.fund-wide{grid-column:1 / -1;}
   /* legend under the technical-setup chart: one entry per drawn line, numbered like its marker */
-  .ts-legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;margin:2px 0 12px;color:var(--text);line-height:1.4;}
+  .ts-legend{display:grid;justify-items:start;gap:6px;font-size:12px;margin:2px 0 12px;color:var(--text);line-height:1.4;}
   .ts-legend-item{display:inline-flex;align-items:center;gap:6px;}
   .ts-badge{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1.6px solid;font-size:10px;font-weight:700;flex:none;}
   .ts-lg-val{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
@@ -1896,16 +1899,54 @@ function winRateBadgeHtml(patternType){
 }
 
 function stockRowHtml(s,i){
+  const setupLine = scanFilters.sort === 'classic' ? '' : setupLineHtml(s.setup);      // v120
   return `
     <div class="stock-row" onclick="openScanStock(${i})">
       <div class="ticker">${s.ticker}${isNewScan(s) ? `<span class="new-dot" title="${lang==='en'?'New since your last visit':'חדש מאז הביקור האחרון שלך'}"></span>` : ''}</div>
       <div class="trend ${s.trend}">${s.trend==="up"?"▲":"▼"}</div>
-      <div class="trigger">${lang==='en'?(s.trigger_en||s.trigger||''):(s.trigger||s.trigger_he||'')}${earningsSoonBadgeHtml(s)}${afterReportBadgeHtml(s)}${belowMa150BadgeHtml(s)}${insiderBadgeHtml(s)}${themeBadgesHtml(s.ticker, true)}</div>
+      <div class="trigger">${setupLine}${setupLine ? '<div>' : ''}${lang==='en'?(s.trigger_en||s.trigger||''):(s.trigger||s.trigger_he||'')}${setupLine ? '</div>' : ''}${earningsSoonBadgeHtml(s)}${afterReportBadgeHtml(s)}${belowMa150BadgeHtml(s)}${insiderBadgeHtml(s)}${themeBadgesHtml(s.ticker, true)}</div>
       ${repeatBadgeHtml(s.repeatCount)}
       ${winRateBadgeHtml(s.patternType)}
       <div class="score-badge ${scoreClass(s.score)}">${s.score}</div>
     </div>
   `;
+}
+
+// v120 (owner, 1.1.2027): a scan result can be "ready" (what it waits for) and later "the move happened". The rules: setups.py;
+// only finished sessions count. The numbers are facts from the chart — never "entry" or "stop" (no recommendations).
+function setupDay(iso){
+  try { return new Date(iso + 'T00:00:00').toLocaleDateString(lang==='en' ? 'en-US' : 'he-IL', {day:'numeric', month:'numeric'}); } catch(e){ return iso; }
+}
+function setupRank(x){                 // the order of the list: the move happened, then a bounce on the last session, then waiting, then the rest
+  if(!x) return 9;
+  if(x.state === 'broke') return x.bars === 0 ? 0 : 2;
+  return x.bounced && x.bounced === x.day ? 1 : 3;
+}
+function setupGap(x){ return x && x.level && x.close ? x.level / x.close - 1 : 1; }      // waiting: the nearest to its level first
+function setupLineHtml(x){
+  if(!x || (x.state !== 'ready' && x.state !== 'broke')) return '';
+  const en = lang==='en', p = v => `<bdi dir="ltr">$${Number(v).toFixed(2)}</bdi>`;
+  let tag, text, cls = '';
+  if(x.state === 'broke'){
+    const vol = x.volume_pct == null ? '' : x.volume_pct >= 20
+      ? (en ? ` on volume <bdi dir="ltr">${x.volume_pct}%</bdi> above average` : ` במחזור גבוה ב-<bdi dir="ltr">${x.volume_pct}%</bdi> מהממוצע`)
+      : (en ? ' without high volume' : ' בלי מחזור גבוה');
+    const back = x.close < x.level;
+    cls = back ? '' : ' happened';
+    tag = en ? 'Happened' : 'קרה';
+    text = (en ? `closed above ${p(x.level)} on ${setupDay(x.happened)}${vol}` : `סגרה מעל ${p(x.level)} ב-${setupDay(x.happened)}${vol}`)
+         + (back ? (en ? ', and is back below it' : ', וחזרה מתחת לרמה') : '');
+  } else {
+    const bounced = x.bounced && x.bounced === x.day;
+    cls = bounced ? ' happened' : '';
+    tag = bounced ? (en ? 'Bounced' : 'קפצה מהתמיכה') : (en ? 'Ready' : 'מוכנה');
+    const under = x.close < x.support;      // less than half an ATR under it: still on the list
+    text = x.level ? (en ? `waits for a close above ${p(x.level)}, ${under ? 'slightly under the ' : ''}support ${p(x.support)}`
+                         : `מחכה לסגירה מעל ${p(x.level)}, ${under ? 'מעט מתחת לתמיכה' : 'תמיכה'} ${p(x.support)}`)
+                   : (en ? `${under ? 'slightly under' : 'on'} its support ${p(x.support)}, no resistance close above`
+                         : `${under ? 'מעט מתחת לתמיכה' : 'על התמיכה'} ${p(x.support)}, בלי התנגדות קרובה`);
+  }
+  return `<div class="setup-line"><span class="setup-tag${cls}">${tag}</span> ${text}</div>`;
 }
 
 // v58 (owner, 16.11.2026): giant companies (> $300B) may now be listed for a structure-repair pattern even below their
@@ -2034,8 +2075,11 @@ var SCAN_SORTS = {
   score:  s => s.score,
 };
 function scanSort(idx){
+  if(scanFilters.sort === 'rank')          // v120: what happened, then what is ready, then the rest in the list's own order
+    return idx.slice().sort((a, b) => setupRank(stocks[a].setup) - setupRank(stocks[b].setup)
+      || (setupRank(stocks[a].setup) === 3 ? setupGap(stocks[a].setup) - setupGap(stocks[b].setup) : 0) || a - b);
   const key = SCAN_SORTS[scanFilters.sort];
-  if(!key) return idx;                    // 'rank' = the list's own order (score blended with the pattern's track record)
+  if(!key) return idx;                    // 'classic' (the list before v120) = the list's own order (score blended with the pattern's track record)
   return idx.slice().sort((a, b) => {
     const va = key(stocks[a]), vb = key(stocks[b]);
     if(va == null && vb == null) return a - b;
@@ -2061,7 +2105,7 @@ function renderScanAdv(shown, total){
       ${sel('vol', en ? 'Volume on the signal day' : 'מחזור ביום הסריקה', [[0, any], [50, en ? '1.5× the 20-day average or more' : 'פי 1.5 מהממוצע ומעלה'], [100, en ? '2× the 20-day average or more' : 'פי 2 מהממוצע ומעלה']])}
       ${sel('move', en ? 'Change on the signal day' : 'שינוי ביום הסריקה', [['any', any], ['up', en ? 'Up' : 'עלתה'], ['down', en ? 'Down' : 'ירדה']])}
       ${sel('insider', en ? 'Insiders (30 days)' : 'בעלי עניין (30 יום)', [[false, any], [true, en ? 'Insiders bought shares' : 'בעלי עניין קנו מניות']])}
-      ${sel('sort', en ? 'Sort by' : 'מיון לפי', [['rank', en ? 'Default ranking' : 'דירוג רגיל'], ['rs', en ? 'RS rating' : 'דירוג RS'], ['change', en ? 'Change on the signal day' : 'שינוי ביום הסריקה'], ['vol', en ? 'Volume vs. average' : 'מחזור מול הממוצע'], ['cap', en ? 'Market cap' : 'שווי שוק'], ['score', en ? 'Signal score' : 'ציון הסריקה']])}
+      ${sel('sort', en ? 'Sort by' : 'מיון לפי', [['rank', en ? 'Happened and ready first' : 'קרה ומוכנה קודם'], ['classic', en ? 'The previous list' : 'הרשימה הקודמת'], ['rs', en ? 'RS rating' : 'דירוג RS'], ['change', en ? 'Change on the signal day' : 'שינוי ביום הסריקה'], ['vol', en ? 'Volume vs. average' : 'מחזור מול הממוצע'], ['cap', en ? 'Market cap' : 'שווי שוק'], ['score', en ? 'Signal score' : 'ציון הסריקה']])}
     </div>
     <div class="scan-adv-foot"><span>${en ? `${shown} of ${total} signals shown` : `מוצגות ${shown} מתוך ${total} סריקות`}</span><button onclick="resetScanFilters()">${en ? 'Clear' : 'ניקוי'}</button></div>`;
 }
@@ -2102,7 +2146,8 @@ function renderStocks(){
   if(!visibleIdx.length){ el.innerHTML=`<div style="color:var(--text-dim);padding:20px;text-align:center;">${!stocks.length && apiLoadState!=='ok' ? apiWaitMsg() : stocks.length ? (lang==='en' ? 'No signals match this filter.' : 'אין סריקות שמתאימות לסינון הזה.') : UI[lang].no_stocks}</div>`; return; }
 
   const recent = [], previous = [];
-  visibleIdx.forEach(i=>{ (stocks[i].isRecent===false ? previous : recent).push(i); });
+  const withSetups = scanFilters.sort !== 'classic';     // v120: a stock that still waits belongs with the latest scan, whatever day it was found
+  visibleIdx.forEach(i=>{ (stocks[i].isRecent===false && !(withSetups && stocks[i].setup) ? previous : recent).push(i); });
   // v19, phone: the list (up to 60 rows) pushed the news ~40 screens down — the first rows and a "show all" button
   // v43: on a computer too — the scanner no longer scrolls inside its own box, and the news comes right under it
   const SCAN_ROWS = window.matchMedia('(max-width:900px)').matches ? SCAN_PHONE_ROWS : SCAN_DESKTOP_ROWS;
@@ -7464,6 +7509,8 @@ function buildTechnicalSetupSvg(priceSeries, lines){
     }
     return '';
   }).join('');
+  // v120 (owner): numbered from the top of the chart down (the highest line = 1), and the legend in the same order
+  entries.sort((p, q) => p.anchorY - q.anchorY);
   entries.forEach((e, k) => { e.num = k + 1; });
 
   // ---- gutter markers, pushed apart so they never overlap ----
@@ -7567,6 +7614,7 @@ function renderTechnicalSetup(data, elId){
       <div class="dd-section-title">${t?'Current Technical Setup':'מבנה טכני נוכחי'}</div>
       ${scanSignalBannerHtml(data && data.scan_signal)}
       ${maHtml}
+      ${setupLineHtml(data && data.setup)}
       <div class="bt-empty" style="padding:10px 0;">${chart
         ? (t ? 'No named pattern is forming right now. The levels near the price are marked on the chart.'
              : 'אין כרגע תבנית מוגדרת שנבנית. הרמות הקרובות למחיר מסומנות בגרף.')
@@ -7576,6 +7624,7 @@ function renderTechnicalSetup(data, elId){
     `;
     return;
   }
+  const setupHtml = setupLineHtml(data.setup);
   const c = data.candidates[0];
   const nameMap = TECHNICAL_SETUP_PATTERN_NAMES[c.pattern];
   const name = nameMap ? (t?nameMap.en:nameMap.he) : c.pattern;
@@ -7662,6 +7711,7 @@ function renderTechnicalSetup(data, elId){
       <span style="font-size:11px;color:${stageColor};border:1px solid ${stageColor};border-radius:6px;padding:2px 8px;">${stageLabel}</span>
       ${scanMatchBadge}
     </div>
+    ${setupHtml ? `<div style="font-size:13px;margin-bottom:6px;">${setupHtml}</div>` : ''}
     <div style="font-size:13px;line-height:1.6;color:var(--text);margin-bottom:4px;">${explanation}</div>
     ${svg}
     ${statsHtml}
@@ -9418,6 +9468,7 @@ function mapDbRowToStock(r){
     daysSinceReport: r.days_since_report,     // v69
     repeatCount: r.repeat_count_14d || 1,
     marketCap: r.market_cap,                  // v23 filters (0 = Yahoo gave none)
+    setup: r.setup || null,                   // v120: ready / the move happened (setups.py)
     volPct: r.breakout_volume_pct,            // % above the 20-day average volume on the signal day (0 if below)
   };
 }

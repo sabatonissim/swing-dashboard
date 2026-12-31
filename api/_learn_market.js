@@ -126,6 +126,8 @@ module.exports = [
 <p>A stock needs at least 210 trading days of history to get a stage.</p>
 <h2>How it is used on the site</h2>
 <p>Stage 2 is part of the quality rule for most scans, and of the "Leading stocks" table. The stage also adjusts a scan's score: the same pattern scores higher in an uptrend than in a downtrend.</p>
+<h2>"Ready" and "Happened" in the scan list</h2>
+<p>A scan result in Stage 2 is marked "Ready" when its RS rating is 80 or more, the price is up to 3 <a href="/learn/atr">ATR</a> above its 50-day average, a support is within 1.5 ATR under the price, and no quarterly report is due in the next 7 days. The list names the level it waits for: the nearest of an unbroken line of falling highs, the top of a resistance zone, or the highest price of the last 20 sessions. "Happened" means that a session closed above that level; "Bounced" means that the price came down to the support and closed off it. A stock leaves the list when it closes more than half an ATR under the support, or after 20 sessions. Only finished sessions count. In a check on 2019 to 2026, about half of these stocks closed above their level and about half fell under their support first, and their average return was not reliably better than that of the other stocks in the scan.</p>
 <h2>What it does not tell you</h2>
 <p>The stage comes from a fixed rule, so it can differ from what a person would call the phase of a chart, particularly near a change between stages. It describes the present and says nothing about when a stage will end. A stock can remain in Stage 2 for a long time and still fall sharply within it, and averages move slowly, so a stage changes well after the turn.</p>`,
     },
@@ -152,6 +154,8 @@ module.exports = [
 <p>מניה צריכה לפחות 210 ימי מסחר של היסטוריה כדי לקבל שלב.</p>
 <h2>איך משתמשים בו באתר</h2>
 <p>שלב 2 הוא חלק מכלל האיכות של רוב הסריקות, ומהטבלה "מניות מובילות". השלב גם משנה את הציון של סריקה: אותה תבנית מקבלת ציון גבוה יותר במגמת עלייה מאשר במגמת ירידה.</p>
+<h2>"מוכנה" ו"קרה" ברשימת הסריקות</h2>
+<p>סריקה של מניה בשלב 2 מסומנת "מוכנה" כשדירוג ה-RS שלה 80 ומעלה, המחיר עד 3 <a href="/he/learn/atr">ATR</a> מעל ממוצע 50, יש תמיכה במרחק של עד 1.5 ATR מתחת למחיר, ואין דוח רבעוני ב-7 הימים הקרובים. הרשימה מציינת את הרמה שהמניה מחכה לה: הקרובה מבין קו שיאים יורדים שעוד לא נפרץ, ראש של אזור התנגדות, או המחיר הגבוה ב-20 ימי המסחר האחרונים. "קרה" פירושו שיום מסחר נסגר מעל הרמה הזו; "קפצה מהתמיכה" פירושו שהמחיר ירד עד התמיכה ונסגר רחוק ממנה. מניה יורדת מהרשימה כשהיא נסגרת יותר מחצי ATR מתחת לתמיכה, או אחרי 20 ימי מסחר. נספרים רק ימי מסחר שהסתיימו. בבדיקה על השנים 2019 עד 2026, כמחצית מהמניות האלה נסגרו מעל הרמה וכמחצית ירדו קודם מתחת לתמיכה, והתשואה הממוצעת שלהן לא הייתה טובה באופן מובהק מזו של שאר המניות בסריקה.</p>
 <h2>מה הוא לא אומר</h2>
 <p>השלב נובע מכלל קבוע, ולכן הוא יכול להיות שונה ממה שאדם היה קורא בגרף, בעיקר סמוך למעבר בין שלבים. הוא מתאר את ההווה ולא אומר דבר על מתי השלב יסתיים. מניה יכולה להישאר בשלב 2 זמן רב ועדיין לרדת בחדות בתוכו, והממוצעים זזים לאט, ולכן השלב מתחלף הרבה אחרי התפנית.</p>`,
     },
