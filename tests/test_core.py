@@ -931,7 +931,7 @@ def test_push_not_lost_on_temporary_failure():
             self.sql.append(" ".join(q.split()))
 
         def fetchall(self):
-            return [(1, "https://fcm.googleapis.com/x", "k", "a", "he", True, True, True, True, True, True)]
+            return [(1, "https://fcm.googleapis.com/x", "k", "a", "he", True, True, True, True, True, True, True)]
 
     def run(result):
         cur = Cur()
@@ -7910,3 +7910,279 @@ def test_v118_health_line_and_page():
     spx, vix = _gspc_vix()
     names = page.split("var MS_EVENTS = {")[1].split("\n};")[0]
     assert all(f"{k}:" in names for k in ms.find_events(spx, vix))
+
+
+# ------------------------------------------------------------------ v121 (1.1.2027)
+def test_v121_happened_before_ready_and_its_notification(api, scanner, monkeypatch):
+    """Owner: "a scan marked 'happened' must be first, before 'ready'"; and a push when a waiting stock makes its move."""
+    import push_alerts as pa
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "return x.bars === 0 ? 0 : 1;" in html and "x.bounced === x.day ? 2 : 3;" in html
+
+    def row(t, state="broke", bars=0, happened="2027-01-04", vol=40):
+        return {"ticker": t, "state": {"state": state, "bars": bars, "happened": happened, "volume_pct": vol, "close": 385.1, "level": 380.67}}
+    moves = scanner.setup_moves([row("AAA", vol=5), row("BBB"), row("CCC", bars=1, happened="2026-12-31"), row("DDD", state="ready", happened=None),
+                                 row("EEE", state="broke_down"), row("OLD", happened="2026-12-30")])
+    assert [r["ticker"] for r in moves] == ["BBB", "AAA"]
+    assert scanner.setup_moves([row("DDD", state="ready", happened=None)]) == [] and scanner.setup_moves([]) == []
+
+    one = pa.setup_moves_payload([{"ticker": "VLO", "close": 385.1, "level": 380.67, "volume_pct": 40}], "he")
+    assert one["title"].startswith("VLO") and "380.67" in one["body"] and "40%" in one["body"] and one["url"] == "/?ticker=VLO"
+    many = pa.setup_moves_payload([{"ticker": f"T{i}", "close": 10.0, "level": 9.5, "volume_pct": 3} for i in range(6)], "en")
+    assert many["title"].startswith("6 ") and many["body"].endswith("and 2 more") and "without high volume" in many["body"]
+    for p in (one, many):                                                  # facts, never a recommendation
+        assert not any(w in (p["title"] + p["body"]).lower() for w in ("stop", "entry", "buy", "סטופ", "כניסה", "קנ"))
+
+    calls = []
+
+    class Cur:
+        rowcount = 1
+
+        def execute(self, sql, args=None):
+            calls.append((sql, args))
+
+        def fetchall(self):
+            return [(7,)]
+
+        def close(self):
+            pass
+
+    class C:
+        def cursor(self):
+            return Cur()
+
+        def commit(self):
+            pass
+    sent = []
+    monkeypatch.setattr(pa, "ready", lambda: True)
+    monkeypatch.setattr(pa, "ensure_tables", lambda cur: None)
+    monkeypatch.setattr(pa, "_send_all", lambda cur, uid, mk, ref="", **only: (sent.append((uid, ref, only, mk("he"))), (1, 0))[1])
+    assert pa.notify_setup_moves(C(), "2027-01-04", []) == 0 and not sent           # a quiet day sends nothing
+    assert pa.notify_setup_moves(C(), "2027-01-04", [{"ticker": "VLO", "close": 385.1, "level": 380.67, "volume_pct": 40}]) == 1
+    assert sent[0][:3] == (7, "setup:2027-01-04", {"only_setups": True}) and pa.kind_of(sent[0][1]) == pa.KIND_HE["setup"]
+    assert "watch_setups" in api.AlertSettings.model_fields and "setWatchSetups(this.checked)" in html
+    assert "watch_setups BOOLEAN DEFAULT TRUE" in (ROOT / "push_alerts.py").read_text(encoding="utf-8")
+    assert "notify_setup_moves, check_price_alerts_job" in (ROOT / "pipeline_a_scanner.py").read_text(encoding="utf-8")
+
+
+_PCE_PAGE = """<p>Personal outlays increased $57.6 billion (0.3 percent at a monthly rate) in November.</p><p>From the preceding month, the
+<b>PCE price index</b> for November increased <b>0.1 percent</b>. Excluding food and energy, the PCE price index increased 0.2 percent.</p>
+<table><caption>Personal Income and Related Measures [Percent change from preceding month]</caption><tr><th>October</th><th>November</th></tr>
+<tr><td>Current-dollar personal income</td><td>0.8</td><td>0.3</td></tr><tr><td>Real PCE</td><td>-0.1</td><td>0.3</td></tr>
+<tr><td>PCE price index</td><td>0.3</td><td>0.1</td></tr><tr><td>PCE price index excluding food and energy</td><td>0.3</td><td>0.2</td></tr></table>
+<p>For definitions, statistical conventions ...</p>"""
+
+
+def test_v121_numbers_from_the_publishers_pages():
+    """PCE of 23.12, and every ISM / UMich / Conference Board release, had no number. The texts are from the real pages."""
+    import econ_refresh as er
+    from datetime import date
+    nov = date(2026, 11, 1)
+    assert er.pce_changes(_PCE_PAGE, nov) == {"PCEPI": 0.1, "PCEPILFE": 0.2}
+    assert er.pce_changes(_PCE_PAGE, date(2026, 12, 1)) == {}                         # last month's page is not this month's number
+    assert er.pce_changes(_PCE_PAGE.replace("<b>0.1 percent</b>", "0.4 percent"), nov) == {}        # the sentence and the table disagree
+    assert er.pce_changes(_PCE_PAGE.replace(">0.1<", ">-0.1<").replace("increased <b>0.1", "decreased <b>0.1"), nov)["PCEPI"] == -0.1
+    assert er.pce_page(nov).endswith("/news/2026/personal-income-and-outlays-november-2026")
+    assert er.pce_page(date(2026, 12, 1)).endswith("/news/2027/personal-income-and-outlays-december-2026")
+    assert er.gdp_quarters("<h2>Q3 2026 (3rd)</h2> <b>+4.3%</b> Q2 2026 +2.2%") == {date(2026, 7, 1): 4.3}
+    assert er.gdp_quarters("Q4 2026 (Adv) \u22120.5%") == {date(2026, 10, 1): -0.5} and er.gdp_quarters("GDP") == {}
+
+    page = "Final Results for December 2026 Dec Nov Dec M-M Y-Y 2026 2026 2025 Change Change Index of Consumer Sentiment 56.4 51.5 52.9 +9.5%"
+    assert er.umich_rows(page) == {date(2026, 12, 15): 56.4, date(2026, 11, 15): 51.5}
+    early = page.replace("Final", "Preliminary").replace("December", "January").replace("for January 2026", "for January 2027")
+    assert er.umich_rows(early) == {date(2027, 1, 1): 56.4, date(2026, 12, 15): 51.5}
+    past = er.umich_history('Month,YYYY,ICS_ALL\r\nOctober,2026,48\r\nNovember,2026,51.5\r\nDecember,2026,56.4\r\nMay,1998,106.5', date(2026, 12, 1))
+    assert past == {date(2026, 10, 15): 48.0, date(2026, 11, 15): 51.5}
+
+    cb = ("The Conference Board <b>Consumer Confidence Index</b><sup>®</sup> declined by 10.2 points to 92.2 (1985=100) in December, "
+          "down from 102.4 in November. The Present Situation Index")
+
+    class Jan(date):
+        @classmethod
+        def today(cls):
+            return date(2027, 1, 1)
+    real, er.date = er.date, Jan
+    try:
+        assert er.cb_rows(cb) == {date(2026, 12, 1): 92.2, date(2026, 11, 1): 102.4}
+        assert er.cb_rows("Consumer Confidence Index ® Labor Markets") == {}
+    finally:
+        er.date = real
+    ism = ("Services PMI\u00c2\u00ae at 55.8%; November 2026 ISM Services Report ... Manufacturing PMI\u00ae at 55.4%; November 2026 ... "
+           "ISM Names a New Chair ... Services PMI® at 54.5%; October 2026 ... Manufacturing PMI® at 55.5%; October 2026")
+    assert er.ism_rows(ism) == {"SW-ISM-SVC": {date(2026, 11, 1): 55.8, date(2026, 10, 1): 54.5},
+                                "SW-ISM-MFG": {date(2026, 11, 1): 55.4, date(2026, 10, 1): 55.5}}
+    assert er.ism_rows("nothing") == {}
+
+
+def test_v121_the_job_asks_only_for_what_is_missing(monkeypatch):
+    import econ_calendar as ec
+    import econ_refresh as er
+    from datetime import date
+    today = date(2026, 12, 31)
+    due = ec.expected_periods(today)
+    assert (due["pce"], due["gdp"], due["ism_mfg"], due["consumer_conf"], due["umich"]) == (
+        date(2026, 11, 1), date(2026, 7, 1), date(2026, 11, 1), date(2026, 12, 1), date(2026, 12, 15))
+    assert ec.expected_periods(date(2026, 12, 17))["umich"] == date(2026, 12, 1)
+    kept = {}
+    monkeypatch.setattr(er, "_kept", lambda s: kept.get(s, []))
+    asked = []
+
+    def pages(name, url, check):
+        asked.append(name)
+        if name == "gdp" or name == "cb":
+            raise RuntimeError("direct: HTTP 403; vercel: HTTP 502")
+        found = {"umich": {date(2026, 12, 15): 56.4, date(2026, 11, 15): 51.5}, "umich-csv": {date(2026, 10, 15): 48.0},
+                 "ism": {"SW-ISM-MFG": {date(2026, 11, 1): 55.4}, "SW-ISM-SVC": {date(2026, 11, 1): 55.8}}}
+        return (check(_PCE_PAGE) if name.startswith("pce") else found[name]), "direct"
+    monkeypatch.setattr(er, "page_text", pages)
+    mirror = [(date(2026, 9, 1), 128.0), (date(2026, 10, 1), 128.4)]
+    stored = {"PCEPI": ("DBnomics", list(mirror)), "PCEPILFE": ("DBnomics", list(mirror)), "A191RL1Q225SBEA": ("DBnomics", [(date(2026, 7, 1), 4.3)])}
+    status = er.official_pages(stored, today)
+    assert sorted(asked) == ["cb", "ism", "pce&month=2026-11", "umich", "umich-csv"]
+    assert ec.actual_from_rows("pce", today, date(2026, 11, 1), stored["PCEPI"][1]) == {"actual": "0.1%", "previous": "0.3%"}
+    assert ec.actual_from_rows("core_pce", today, date(2026, 11, 1), stored["PCEPILFE"][1])["actual"] == "0.2%"
+    assert status["pce"]["ok"] and not status["conference board"]["ok"] and "403" in status["conference board"]["error"] and "SW-CB" not in stored
+    # the next run: the mirror still does not have November: what was added stays, and nothing is asked again
+    kept.update({s: v[1] for s, v in stored.items()})
+    kept["SW-CB"] = [(date(2026, 12, 1), 92.2)]
+    asked.clear()
+    again = {"PCEPI": ("DBnomics", list(mirror)), "PCEPILFE": ("DBnomics", list(mirror)), "A191RL1Q225SBEA": ("DBnomics", [(date(2026, 7, 1), 4.3)])}
+    assert er.official_pages(again, today) == {} and not asked and again["PCEPI"][1] == stored["PCEPI"][1]
+    nobody = {}                                            # the mirror is down: the stored copies are not saved again as if new
+    assert er.official_pages(nobody, today) == {} and nobody == {}
+
+
+def test_v121_calendar_shows_them_and_the_right_previous(monkeypatch):
+    """The December releases showed the reading of two releases before as "previous" (NFP: +29K, the release before said +165K)."""
+    import econ_calendar as ec
+    from datetime import date
+    m = lambda k: date(2026, k, 1)
+    nfp = [(m(8), 158000.0), (m(9), 158029.0), (m(10), 158194.0), (m(11), 158188.0)]
+    assert ec.corrected_previous("nfp", m(11), "+29K", nfp) == "+165K"
+    assert ec.corrected_previous("nfp", m(11), "+165K", nfp) is None
+    later = nfp + [(date(2026, 12, 1), 158300.0)]
+    assert ec.corrected_previous("nfp", m(11), "+29K", later) == "+165K"                 # plainly an older reading
+    assert ec.corrected_previous("nfp", m(11), "+160K", later) is None                   # the revision of that day: left alone
+    assert ec.corrected_previous("nfp", date(2026, 7, 1), "+29K", nfp) is None and ec.corrected_previous("fomc", m(11), "4.00%", nfp) is None
+    um = [(date(2026, 11, 15), 51.5), (date(2026, 12, 15), 56.4)]
+    assert ec.actual_from_rows("umich", None, date(2026, 12, 15), um) == {"actual": "56.4", "previous": None}      # the preliminary one is missing
+    um.insert(1, (date(2026, 12, 1), 55.0))
+    assert ec.actual_from_rows("umich", None, date(2026, 12, 15), um)["previous"] == "55.0"
+    assert ec.actual_from_rows("umich", None, date(2026, 12, 1), um)["previous"] == "51.5"
+    rows = {(r["type"], r["date"]): r["period"] for r in ec.schedule_rules(date(2026, 12, 1), date(2027, 1, 31))}
+    assert rows[("umich", date(2026, 12, 18))] == date(2026, 12, 15) and ("umich", date(2026, 12, 25)) not in rows
+    assert rows[("ism_mfg", date(2026, 12, 1))] == m(11) and rows[("ism_mfg", date(2027, 1, 4))] == date(2026, 12, 1)
+    assert rows[("consumer_conf", date(2026, 12, 29))] == date(2026, 12, 1)
+    # a series of our own is only read from the database, never asked from FRED
+    monkeypatch.setattr(ec, "_cache", {})
+    monkeypatch.setattr(ec, "_series_from_db", lambda s, age: None)
+    monkeypatch.setattr(ec, "_http_text", lambda *a, **k: pytest.fail("asked the network"))
+    assert ec.fred_csv("SW-CB", 60) == [] and ec.fred_latest("consumer_conf") is None
+    assert all(c["fred"] for c in ec.CATALOG.values())
+
+
+def test_v121_health_tells_a_number_that_never_came():
+    import data_health as dh
+    import econ_calendar as ec
+    from datetime import date
+    today = date(2026, 12, 31)
+    have = ec.expected_periods(today)
+    assert dh.actuals_line(have, {}, today)["status"] == "ok"
+    late = dh.actuals_line({**have, "pce": date(2026, 10, 1)}, {"pce": {"ok": False, "error": "HTTP 403", "at": "2026-12-30T08:00"}}, today)
+    assert late["status"] == "warn" and "pce: 2026-11-01 is out, newest here 2026-10-01" in late["detail"] and "403" in late["detail"]
+    assert dh.actuals_line(have, {"ism": {"ok": False, "error": "HTTP 403"}}, today)["status"] == "info"
+
+
+def test_v121_month_and_year_inside_the_summary(monkeypatch):
+    """Owner: at a month's end what happened in the month, in a new year a very short summary, inside the daily summary."""
+    import ai_digest as d
+    from datetime import date, timedelta
+    assert d.recap_month(date(2026, 12, 31), "traded") == date(2026, 12, 1)
+    assert d.recap_month(date(2026, 12, 31), "open") is None                            # not before the close
+    assert d.recap_month(date(2027, 1, 1), "holiday") == date(2026, 12, 1)
+    assert d.recap_month(date(2027, 1, 2), "weekend") is None and d.recap_month(date(2026, 12, 30), "traded") is None
+    assert d.recap_month(date(2027, 1, 29), "traded") == date(2027, 1, 1)               # Friday, the month's last session
+    assert d.recap_month(date(2027, 2, 1), "pre_open") is None
+
+    days = [date(2025, 12, 24) + timedelta(days=i) for i in range(373)]
+    days = [x for x in days if x.weekday() < 5 and x <= date(2026, 12, 31)]
+
+    def closes(symbol, since):
+        step = {"XLE": 0.2, "XLU": -0.1}.get(symbol, 0.05)
+        bars = [[x, 100 + step * i] for i, x in enumerate(days) if x >= since - timedelta(days=12)]
+        if symbol == "^GSPC":
+            for b in bars:
+                if b[0] >= date(2026, 12, 11):
+                    b[1] *= 0.97                                                         # one large day
+        return [tuple(b) for b in bars]
+
+    class Cur:
+        def execute(self, sql, args):
+            assert args == ([date(2026, 12, 11)],) and "ai_daily_digests" in sql
+
+        def fetchall(self):
+            return [(date(2026, 12, 11), "Chip stocks fell", "מניות השבבים ירדו")]
+
+        def close(self):
+            pass
+
+    class C:
+        def cursor(self):
+            return Cur()
+    r = d.recap(C(), date(2026, 12, 31), "traded", closes)
+    assert r["month"]["from"] == "2026-12-01" and r["month"]["best"]["symbol"] == "XLE" and r["month"]["worst"]["symbol"] == "XLU"
+    assert [x["day"] for x in r["month"]["days"]] == ["2026-12-11"] and r["month"]["days"][0]["title_he"] == "מניות השבבים ירדו"
+    assert r["year"]["from"] == "2026-01-01" and r["year"]["worst_month"]["month"] == 12 and len(r["year"]["indices"]) == 4
+    assert r["month"]["indices"][0]["change_pct"] < 0 < r["year"]["indices"][0]["change_pct"]
+    assert d.recap(C(), date(2026, 12, 30), "traded", closes) is None
+    few = d.recap(C(), date(2026, 12, 31), "traded", lambda s, since: closes(s, since) if s in ("^GSPC", "XLE") else [])
+    assert "best" not in few["month"]                                                    # the best of one sector says nothing
+    assert d.recap(C(), date(2026, 12, 31), "traded", lambda s, since: []) is None
+    short = [(date(2026, 12, 10), 100.0), (date(2026, 12, 31), 101.0)]
+    assert d.span_change(short, date(2026, 12, 1), date(2026, 12, 31)) is None           # half a month is not the month
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert "${hasAi ? digestRecapHtml(ai) : ''}" in html
+
+
+def test_v121_sector_comparison_outside_the_sp500(api, monkeypatch):
+    """RBRK: no sector, so nothing to compare with. Its page also described the Rubik's Cube."""
+    assert api._niche_etf("RBRK", None) == "CIBR" and api._niche_etf("PANW", "Systems Software") == "CIBR"
+    assert api._niche_etf("NVDA", "Semiconductors") == "SOXX" and api._niche_etf("ZZZZ", None) is None
+    assert api._niche_etf("OKLO", None) == "URA"
+
+    class Cur:
+        def execute(self, sql, args):
+            self.args = args
+
+        def fetchone(self):
+            return ("Rubrik, Inc.", "Technology")
+
+    class Db:
+        def __enter__(self):
+            return None, Cur()
+
+        def __exit__(self, *a):
+            return False
+    asked = []
+    monkeypatch.setattr(api, "db_cursor", lambda *a, **k: (asked.append(1), Db())[1])
+    monkeypatch.setattr(api, "_STORED_COMPANY", {})
+    assert api._stored_company("RBRK") == {"name": "Rubrik, Inc.", "sector": "Information Technology"}
+    assert api._stored_company("RBRK")["sector"] and len(asked) == 1                     # once a day
+    assert api.YF_SECTOR_TO_ETF[api._stored_company("RBRK")["sector"]] == "XLK"
+    import company_profiles as cp
+    cube = "The Rubik's Cube is a 3D combination puzzle invented in 1974 by Hungarian sculptor and professor of architecture Erno Rubik."
+    assert not cp.is_company_article("Rubik's Cube", cube, cp.company_word("Rubrik, Inc."))
+    monkeypatch.setattr(cp, "wikipedia_summary", lambda name: (None, None))
+    assert api._wikipedia_summary("Rubrik, Inc.") is None
+    monkeypatch.setattr(cp, "wikipedia_summary", lambda name: ("Rubrik, Inc. is an American cloud data security company.\nHistory", "u"))
+    assert api._wikipedia_summary("Rubrik, Inc.") == "Rubrik, Inc. is an American cloud data security company."
+
+
+def test_v121_hebrew_legend_and_month_arrows():
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert 'html[lang="he"] .ts-legend, html[lang="he"] .ts-legend-item{direction:rtl;}' in html
+    assert "(first.getUTCDay() + (en ? 6 : 0)) % 7" in html and "Date.UTC(2026, 0, (en ? 5 : 4) + i)" in html   # the header and the cells move together
+    assert '<div class="cal-wd"${side}>' in html and '<div class="cal-grid"${side}>' in html
+    nav = html[html.index('const nav = `<div class="cal-nav">'):]
+    nav = nav[:nav.index("`;")]
+    assert nav.index("shiftEconMonth(${en?-1:1})") < nav.index("‹</button>") < nav.index("shiftEconMonth(${en?1:-1})") < nav.index("›</button>")

@@ -2985,6 +2985,46 @@ def _own_hist(future, ticker: str):
     return closes
 
 
+_STORED_COMPANY: dict = {}            # ticker -> (time, {"name", "sector"})
+
+
+def _stored_company(ticker: str) -> dict:
+    """v121: the name and the sector the scanner saved (from Yahoo, which answers it and refuses this server), for stocks outside
+    the S&P 500 list: RBRK's page had no name, no sector and nothing to compare with. One small read per stock and day."""
+    hit = _STORED_COMPANY.get(ticker)
+    if hit and time.time() - hit[0] < SP500_INFO_CACHE_TTL:
+        return hit[1]
+    out = {"name": None, "sector": None}
+    try:
+        with db_cursor() as (conn, cur):
+            cur.execute("""SELECT (SELECT name FROM stock_leaders WHERE ticker = %s),
+                                  COALESCE((SELECT sector FROM stock_leaders WHERE ticker = %s AND sector <> ''),
+                                           (SELECT sector FROM scanned_stocks WHERE ticker = %s AND sector <> '' ORDER BY timestamp DESC LIMIT 1))""",
+                        (ticker, ticker, ticker))
+            row = cur.fetchone()
+        if row:
+            out = {"name": row[0] or None, "sector": _norm_sector(row[1])}
+    except Exception as e:  # noqa: BLE001 — the page works without it
+        print(f"[warn] stored company {ticker}: {type(e).__name__}: {e}")
+        return out
+    if len(_STORED_COMPANY) > 3000:
+        _STORED_COMPANY.clear()
+    _STORED_COMPANY[ticker] = (time.time(), out)
+    return out
+
+
+def _niche_etf(ticker: str, sub_industry: Optional[str]) -> Optional[str]:
+    """The ETF of the stock's own niche: cybersecurity first (the S&P list calls those companies "Systems Software"), then the
+    sub-industry's, then the ETF of the market theme the stock belongs to (themes.py)."""
+    try:
+        from themes import THEMES
+        mine = {t["key"]: t["etf"] for t in THEMES if t.get("etf") and ticker in t["members"].split()}
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] niche ETF: {type(e).__name__}: {e}")
+        mine = {}
+    return mine.get("cyber") or YF_SUB_INDUSTRY_TO_ETF.get(sub_industry or "") or next(iter(mine.values()), None)
+
+
 @app.get("/api/sector-comparison/{ticker}")
 @_cached_answer(ttl_sec=600, max_keys=128)
 def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern="^(1M|3M|YTD|1Y)$")):
@@ -3012,6 +3052,8 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
     # (i.e. it's not in the S&P 500) — .info is unreliable from this
     # deployment, so it's a last resort, not a first choice.
     if not sector_name:
+        sector_name = _stored_company(ticker)["sector"]
+    if not sector_name:
         sector_name = _get_info_with_retry(tk, ticker, "sector-comparison").get("sector")
 
     etf_ticker = YF_SECTOR_TO_ETF.get(sector_name)
@@ -3020,7 +3062,11 @@ def get_sector_comparison(ticker: str, period: str = Query(default="1Y", pattern
     # alone — "how did this stock do vs. its actual niche" rather than
     # just "vs. tech broadly". YF_SUB_INDUSTRY_TO_ETF already existed in
     # this file but was never actually wired into this endpoint.
-    sub_industry_etf_ticker = YF_SUB_INDUSTRY_TO_ETF.get(sub_industry) if sub_industry else None
+    sub_industry_etf_ticker = _niche_etf(ticker, sub_industry)
+    if sub_industry_etf_ticker == etf_ticker:
+        sub_industry_etf_ticker = None                 # XLC twice
+    if not etf_ticker and not sub_industry_etf_ticker:
+        etf_ticker = "SPY"                             # v121: nothing known about the stock: the market itself, never an empty box
 
     peer_tickers = []
     if sub_industry:
@@ -3226,30 +3272,13 @@ def _wikipedia_summary(company_name: str) -> Optional[str]:
     via opensearch first since ticker-derived company names rarely match
     the exact page title (e.g. SEC's "Apple Inc." vs the page
     "Apple_Inc."), then pulls the REST summary extract."""
+    # v121: RBRK (Rubrik) was described as the Rubik's Cube: the first search result was taken as it came. The company
+    # profiles already had the check (v35: the article names the company and says it is one), so it is the same code now.
     try:
-        search_resp = requests.get(
-            "https://en.wikipedia.org/w/api.php",
-            params={"action": "opensearch", "search": company_name, "limit": 1, "namespace": 0, "format": "json"},
-            headers=SEC_HEADERS, timeout=8,
-        )
-        search_resp.raise_for_status()
-        results = search_resp.json()
-        titles = results[1] if len(results) > 1 else []
-        if not titles:
-            return None
-        title = titles[0]
-        summary_resp = requests.get(
-            f"https://en.wikipedia.org/api/rest_v1/page/summary/{requests.utils.quote(title)}",
-            headers=SEC_HEADERS, timeout=8,
-        )
-        summary_resp.raise_for_status()
-        extract = summary_resp.json().get("extract")
-        # Wikipedia's opensearch can match a same-named but unrelated
-        # page (a person, a place) for an obscure ticker — a disambig
-        # stub or clearly-off-topic result isn't worth showing.
-        if extract and len(extract) > 40:
-            return extract
-        return None
+        from company_profiles import wikipedia_summary      # late import: the server starts without it if it breaks
+        text, _url = wikipedia_summary(company_name)
+        first = (text or "").split("\n")[0].strip()
+        return first if len(first) > 40 else None
     except Exception as e:
         print(f"[info] Wikipedia fallback description unavailable for '{company_name}' (non-fatal): {e}")
         return None
@@ -5954,6 +5983,7 @@ def lookup_stock(ticker: str):
         f_fund = run(_fund_peek_safe, ticker)
         f_desc = run(_sec_fallback_description, ticker)
         f_sp = run(get_sp500_info_map)          # in memory for a day; a cold server downloads it meanwhile
+        f_own = run(_stored_company, ticker) if ticker not in (_sp500_info_cache["data"] or {}) else None     # v121
         hist, last_err = f_hist.result()
         if hist is None or hist.empty:
             if last_err is not None:
@@ -5966,6 +5996,7 @@ def lookup_stock(ticker: str):
             sp_map = f_sp.result() or {}
         except Exception:  # noqa: BLE001
             sp_map = {}
+        own = f_own.result() if f_own else {}
         try:
             description = f_desc.result(timeout=LOOKUP_DESCRIPTION_WAIT_SEC)
         except Exception:  # noqa: BLE001 — still running (kept in its cache when it ends) or failed
@@ -5993,7 +6024,7 @@ def lookup_stock(ticker: str):
     return {
         "ticker": ticker,
         "next_report": next_report,
-        "name": csv_info.get("name") or _known_names().get(ticker) or ticker,
+        "name": csv_info.get("name") or _known_names().get(ticker) or own.get("name") or ticker,
         "price": round(float(price), 2),
         "change_pct": change_pct,
         "market_cap": market_cap,
@@ -6007,7 +6038,7 @@ def lookup_stock(ticker: str):
         "description": description,
         "sub_industry": csv_info.get("sub_industry"),
         "exchange": info.get("exchange"),
-        "sector": info.get("sector") or csv_info.get("sector"),
+        "sector": info.get("sector") or csv_info.get("sector") or own.get("sector"),
         "industry": info.get("industry"),  # sub-sector — no reliable non-.info source, best-effort only
         "pe_ratio": pe_ratio,
         "business_summary": info.get("longBusinessSummary"),  # best-effort; blank when .info is blocked
@@ -6663,17 +6694,18 @@ def push_subscribe(body: PushSubscription, user_id: int = Depends(current_user_i
         # the same browser re-subscribing (or a device passed to another account) -> one row, owned by this user
         # v20e: a new device takes the account's economic-events choice (watch_macro is set per account in the panel)
         cur.execute("""INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, lang, watch_signals, watch_macro,
-                                                       watch_insider, watch_morning, watch_morning_list, watch_breaking)
+                                                       watch_insider, watch_morning, watch_morning_list, watch_breaking, watch_setups)
                        VALUES (%s, %s, %s, %s, %s, %s,
                                COALESCE((SELECT BOOL_OR(watch_macro) FROM push_subscriptions WHERE user_id = %s), FALSE),
                                COALESCE((SELECT BOOL_OR(watch_insider) FROM push_subscriptions WHERE user_id = %s), TRUE),
                                COALESCE((SELECT BOOL_OR(watch_morning) FROM push_subscriptions WHERE user_id = %s), FALSE),
                                (SELECT BOOL_OR(watch_morning_list) FROM push_subscriptions WHERE user_id = %s),
-                               COALESCE((SELECT BOOL_OR(COALESCE(watch_breaking, TRUE)) FROM push_subscriptions WHERE user_id = %s), TRUE))
+                               COALESCE((SELECT BOOL_OR(COALESCE(watch_breaking, TRUE)) FROM push_subscriptions WHERE user_id = %s), TRUE),
+                               COALESCE((SELECT BOOL_OR(COALESCE(watch_setups, TRUE)) FROM push_subscriptions WHERE user_id = %s), TRUE))
                        ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh,
                          auth = EXCLUDED.auth, lang = EXCLUDED.lang, watch_signals = EXCLUDED.watch_signals, fails = 0""",
                     (user_id, body.endpoint, body.p256dh, body.auth, lang, body.watch_signals, user_id, user_id, user_id,
-                     user_id, user_id))
+                     user_id, user_id, user_id))
         conn.commit()
     return {"subscribed": True}
 
@@ -6739,13 +6771,13 @@ def list_alerts(user_id: int = Depends(current_user_id)):
         cur.execute("""SELECT COUNT(*) AS n, BOOL_OR(watch_signals) AS sig, BOOL_OR(watch_macro) AS mac,
                               BOOL_OR(COALESCE(watch_insider, TRUE)) AS ins, BOOL_OR(watch_morning) AS mor,
                               BOOL_OR(COALESCE(watch_morning_list, watch_morning)) AS mlist,
-                              BOOL_OR(COALESCE(watch_breaking, TRUE)) AS brk
+                              BOOL_OR(COALESCE(watch_breaking, TRUE)) AS brk, BOOL_OR(COALESCE(watch_setups, TRUE)) AS setups
                        FROM push_subscriptions WHERE user_id = %s""", (user_id,))
         s = cur.fetchone()
     return {"alerts": alerts, "devices": s["n"] or 0, "watch_signals": bool(s["sig"]) if s["n"] else True,
             "watch_macro": bool(s["mac"]), "watch_insider": bool(s["ins"]) if s["n"] else True,
             "watch_morning": bool(s["mor"]), "watch_morning_list": bool(s["mlist"]),
-            "watch_breaking": bool(s["brk"]) if s["n"] else True}
+            "watch_breaking": bool(s["brk"]) if s["n"] else True, "watch_setups": bool(s["setups"]) if s["n"] else True}
 
 
 class PriceAlertIn(BaseModel):
@@ -6825,6 +6857,7 @@ class AlertSettings(BaseModel):
     watch_morning: Optional[bool] = None   # v23: morning brief before the US open
     watch_morning_list: Optional[bool] = None   # v84: "your stocks this morning", its own message
     watch_breaking: Optional[bool] = None   # v90: market-moving news
+    watch_setups: Optional[bool] = None     # v121: a "ready" stock made its move
 
 
 @app.post("/api/alerts/settings")
@@ -6846,10 +6879,12 @@ def alert_settings(body: AlertSettings, user_id: int = Depends(current_user_id))
             cur.execute("UPDATE push_subscriptions SET watch_insider = %s WHERE user_id = %s", (body.watch_insider, user_id))
         if body.watch_breaking is not None:
             cur.execute("UPDATE push_subscriptions SET watch_breaking = %s WHERE user_id = %s", (body.watch_breaking, user_id))
+        if body.watch_setups is not None:
+            cur.execute("UPDATE push_subscriptions SET watch_setups = %s WHERE user_id = %s", (body.watch_setups, user_id))
         conn.commit()
     return {"watch_signals": body.watch_signals, "watch_macro": body.watch_macro, "watch_insider": body.watch_insider,
             "watch_morning": body.watch_morning, "watch_morning_list": body.watch_morning_list,
-            "watch_breaking": body.watch_breaking}
+            "watch_breaking": body.watch_breaking, "watch_setups": body.watch_setups}
 
 
 # v20e: ~40 minutes before a major US economic release, a reminder to everyone who turned that on. Runs inside the

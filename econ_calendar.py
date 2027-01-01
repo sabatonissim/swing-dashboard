@@ -82,6 +82,13 @@ AFFECT_LABELS = {
     "consumer": ("Consumer stocks", "מניות צרכנים"),
 }
 
+# v121: numbers FRED never gave us for free, read by econ_refresh.py from whoever publishes them and kept only in our database
+# (no network call from the server). A series is listed by the month it describes; UMich has two a month: the preliminary one is
+# dated the 1st and the final one the 15th, so each is the other's "previous".
+OWN_SERIES = {"SW-ISM-MFG": "ism_mfg", "SW-ISM-SVC": "ism_services", "SW-CB": "consumer_conf", "SW-UMICH": "umich"}
+OWN_SERIES_MAX_AGE = 400 * 24 * 3600
+UMICH_FINAL_DAY = 15
+
 CATALOG = {
     "fomc": dict(
         name_en="Fed Interest Rate Decision (FOMC)", name_he="החלטת הריבית של הפד (FOMC)",
@@ -142,7 +149,7 @@ CATALOG = {
     "gdp": dict(
         name_en="GDP (q/q, annualized)", name_he="תוצר – GDP (רבעוני, בקצב שנתי)",
         impact="high", time_et="08:30", sched="bea",
-        fred=dict(series="A191RL1Q225SBEA", units="lin", fmt="pct1"),
+        fred=dict(series="A191RL1Q225SBEA", units="lin", fmt="pct1", gap=100),
         match=[r"^(Advance |Prelim |Second |Final )?GDP q/q$"],
         what_en="Growth rate of the whole US economy for the quarter. It frames the 'soft landing vs recession' debate.",
         what_he="קצב הצמיחה של כל המשק האמריקאי ברבעון. הוא מכתיב את הדיון \"נחיתה רכה או מיתון\".",
@@ -165,14 +172,14 @@ CATALOG = {
         affects=["fed", "yields", "usd", "sp500"]),
     "ism_mfg": dict(
         name_en="ISM Manufacturing PMI", name_he="מדד ISM תעשייה (PMI)",
-        impact="medium", time_et="10:00", sched="rule_ism_mfg", fred=None,
+        impact="medium", time_et="10:00", sched="rule_ism_mfg", fred=dict(series="SW-ISM-MFG", units="lin", fmt="idx1"),
         match=[r"^ISM Manufacturing PMI$"],
         what_en="Survey of factory managers. Above 50 = manufacturing expanding, below 50 = shrinking.",
         what_he="סקר מנהלי רכש בתעשייה. מעל 50 = התרחבות, מתחת ל-50 = התכווצות.",
         affects=["sp500", "cyclicals", "yields", "usd"]),
     "ism_services": dict(
         name_en="ISM Services PMI", name_he="מדד ISM שירותים (PMI)",
-        impact="medium", time_et="10:00", sched="rule_ism_svc", fred=None,
+        impact="medium", time_et="10:00", sched="rule_ism_svc", fred=dict(series="SW-ISM-SVC", units="lin", fmt="idx1"),
         match=[r"^ISM Services PMI$"],
         what_en="Survey of service-sector managers (most of the US economy). Above 50 = expanding.",
         what_he="סקר מנהלי רכש במגזר השירותים (רוב המשק). מעל 50 = התרחבות.",
@@ -188,21 +195,21 @@ CATALOG = {
     "claims": dict(
         name_en="Initial Jobless Claims", name_he="דרישות סיוע ראשוניות לאבטלה",
         impact="medium", time_et="08:30", sched="rule_claims",
-        fred=dict(series="ICSA", units="lin", fmt="claims"),
+        fred=dict(series="ICSA", units="lin", fmt="claims", gap=8),
         match=[r"^Unemployment Claims$"],
         what_en="Weekly count of people newly filing for unemployment benefits — the fastest read on layoffs.",
         what_he="מספר הפונים בשבוע לדמי אבטלה לראשונה — המדד המהיר ביותר לפיטורים.",
         affects=["yields", "usd", "sp500"]),
     "consumer_conf": dict(
         name_en="Consumer Confidence (Conference Board)", name_he="אמון הצרכנים (Conference Board)",
-        impact="medium", time_et="10:00", sched="rule_cb", fred=None,
+        impact="medium", time_et="10:00", sched="rule_cb", fred=dict(series="SW-CB", units="lin", fmt="idx1"),
         match=[r"^CB Consumer Confidence$"],
         what_en="How optimistic households feel about jobs and the economy. Confident consumers spend more.",
         what_he="עד כמה משקי הבית אופטימיים לגבי עבודה וכלכלה. צרכנים בטוחים מוציאים יותר.",
         affects=["sp500", "consumer", "usd"]),
     "umich": dict(
         name_en="UMich Consumer Sentiment", name_he="סנטימנט הצרכנים – מישיגן",
-        impact="medium", time_et="10:00", sched="rule_umich", fred=None,
+        impact="medium", time_et="10:00", sched="rule_umich", fred=dict(series="SW-UMICH", units="lin", fmt="idx1", gap=20),
         match=[r"^(Prelim |Revised |Final )?UoM Consumer Sentiment$"],
         what_en="University of Michigan survey of consumer mood, including inflation expectations the Fed watches closely.",
         what_he="סקר אוניברסיטת מישיגן על מצב הרוח של הצרכנים, כולל ציפיות אינפלציה שהפד עוקב אחריהן.",
@@ -773,13 +780,31 @@ def schedule_rules(start, end):
     y, m = start.year, start.month
     while date(y, m, 1) <= end:
         fridays = [date(y, m, k) for k in range(1, 29) if date(y, m, k).weekday() == 4]
-        rules = [("ism_mfg", _nth_business_day(y, m, 1)), ("ism_services", _nth_business_day(y, m, 3)),
-                 ("consumer_conf", _last_tuesday(y, m)), ("umich", fridays[1]), ("umich", fridays[3])]
-        for etype, dd in rules:
+        # v121: no release on a holiday (25.12.2026 was a Friday): the Friday before it. Each row says which month it describes.
+        final = fridays[2] if fridays[3] in _us_holidays(y) else fridays[3]
+        this, before = date(y, m, 1), (date(y, m, 1) - timedelta(days=1)).replace(day=1)
+        rules = [("ism_mfg", _nth_business_day(y, m, 1), before), ("ism_services", _nth_business_day(y, m, 3), before),
+                 ("consumer_conf", _last_tuesday(y, m), this), ("umich", fridays[1], this),
+                 ("umich", final, this.replace(day=UMICH_FINAL_DAY))]
+        for etype, dd, period in rules:
             if start <= dd <= end:
                 out.append(dict(type=etype, date=dd, when=_et_dt(dd, CATALOG[etype]["time_et"]),
-                                period=None, source="rule", estimated=True))
+                                period=period, source="rule", estimated=True))
         y, m = (y, m + 1) if m < 12 else (y + 1, 1)
+    return out
+
+
+def expected_periods(until):
+    """v121: {event type: the newest period that should be out by `until`}, from the rules and the official BEA / Census dates
+    (no network). econ_refresh.py fetches only what is missing; data_health.py reports what stayed missing."""
+    out = {}
+    for r in schedule_rules(until - timedelta(days=45), until):
+        if r["type"] != "claims":
+            out[r["type"]] = max(out.get(r["type"], r["period"]), r["period"])
+    for etype, table in (*BEA_STATIC.items(), ("retail", CENSUS_STATIC)):
+        due = [date.fromisoformat(p + "-01") for d, p in table if date.fromisoformat(d) <= until]
+        if due:
+            out[etype] = max(due)
     return out
 
 
@@ -979,6 +1004,9 @@ def fred_csv(series, ttl):
     hit = _cget(key, ttl)
     if hit is not None:
         return hit
+    if series in OWN_SERIES:                     # v121: only our own copy exists
+        own = _series_from_db(series, OWN_SERIES_MAX_AGE)
+        return _cset(key, own[0] if own else [])
     stored = _series_from_db(series, SERIES_FRESH_S)      # filled by the Actions job; no network call needed
     if stored:
         return _cset(key, stored[0])
@@ -1048,8 +1076,34 @@ def actual_from_rows(etype, d, period, rows):
     a = _transform(rows, idx, spec.get("units", "lin"))
     if a is None:
         return None
-    p = _transform(rows, idx - 1, spec.get("units", "lin")) if idx >= 1 else None
-    return dict(actual=format_value(a, spec["fmt"]), previous=format_value(p, spec["fmt"]))
+    return dict(actual=format_value(a, spec["fmt"]), previous=_previous_at(spec, rows, idx))
+
+
+def _previous_at(spec, rows, idx):
+    """The reading before rows[idx]; None when the row before it is not the release before it (a period is missing)."""
+    if idx < 1 or (rows[idx][0] - rows[idx - 1][0]).days > spec.get("gap", 45):
+        return None
+    return format_value(_transform(rows, idx - 1, spec.get("units", "lin")), spec["fmt"])
+
+
+def corrected_previous(etype, period, shown, rows):
+    """v121 (1.1.2027): the "previous" of most December releases was two releases old (NFP: +29K, the release before said +165K).
+    It had been saved while the event was still ahead, before the last release was out, and once the actual was there nobody
+    worked it out again. -> the right one, or None to leave what is shown. The newest release: always what the series says.
+    An older one: only when what is shown is an even earlier reading (the series is revised later, so it is not always right)."""
+    spec = CATALOG[etype]["fred"]
+    pos = {r[0]: i for i, r in enumerate(rows)}
+    if not spec or spec.get("kind") == "daily_level" or period not in pos:
+        return None
+    idx = pos[period]
+    right = _previous_at(spec, rows, idx)
+    if not right or right == shown:
+        return None
+    if idx == len(rows) - 1:
+        return right
+    units = spec.get("units", "lin")
+    earlier = {format_value(_transform(rows, k, units), spec["fmt"]) for k in range(max(0, idx - 6), idx - 1)}
+    return right if shown in earlier else None
 
 
 def fred_latest(etype, ttl=FRED_LATEST_TTL):
@@ -1058,6 +1112,8 @@ def fred_latest(etype, ttl=FRED_LATEST_TTL):
     if not spec:
         return None
     rows = fred_csv(spec["series"], ttl)
+    if not rows:                                   # v121: one of our own series before its first number
+        return None
     if spec.get("kind") == "daily_level":
         return format_value(rows[-1][1], spec["fmt"])
     v = _transform(rows, len(rows) - 1, spec.get("units", "lin"))
@@ -1417,6 +1473,14 @@ def _build_range(get_conn, start, end, lookback_days, limit=None):
                     if res.get("previous"):
                         o["previous"] = res["previous"]   # vintage-consistent revised previous
                     o["sources"]["actual"] = "fred"
+            elif when <= now_utc <= when + timedelta(days=lookback_days) and o.get("period"):
+                ck = ("previous", o["type"], o["date"])          # v121: once per event every 6 hours, from the series in memory
+                fix = _cget(ck, FRED_LATEST_TTL)
+                if fix is None:
+                    fix = _cset(ck, {"p": corrected_previous(o["type"], o["period"], o.get("previous"),
+                                                             fred_csv(c["fred"]["series"], FRED_LATEST_TTL))})
+                if fix["p"]:
+                    o["previous"] = fix["p"]
             elif when > now_utc and not o.get("previous"):
                 latest = fred_latest(o["type"])
                 if latest:

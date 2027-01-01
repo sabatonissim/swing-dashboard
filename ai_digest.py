@@ -771,6 +771,119 @@ def market_facts(conn, day, now=None):
     return market
 
 
+# ------------------------------------------------------------------ v121: the month, and the year, that just ended
+# The owner, 1.1.2027, liked that the summary of 1.1 had a word about the year (a headline of that day told it): "in a new year a
+# very short summary, and at a month's end what happened in the month — inside the daily summary, no new screens". Numbers and the
+# site's own titles only, put together by the code: the model does not write it, so nothing in it can be invented, and an
+# answer is never rejected because of it. It is in the summary of the month's last session (after the close), and in the one of the
+# 1st when there is no trading that day. Cost: 15 small Yahoo requests and one read of up to 3 titles, on ~1-2 days a month.
+RECAP_SECTORS = (("XLK", "Technology", "טכנולוגיה"), ("XLC", "Communication services", "תקשורת"), ("XLY", "Consumer discretionary", "צריכה מחזורית"),
+                 ("XLP", "Consumer staples", "צריכה בסיסית"), ("XLE", "Energy", "אנרגיה"), ("XLF", "Financials", "פיננסים"),
+                 ("XLV", "Health care", "בריאות"), ("XLI", "Industrials", "תעשייה"), ("XLB", "Materials", "חומרי גלם"),
+                 ("XLRE", "Real estate", 'נדל"ן'), ("XLU", "Utilities", "תשתיות"))
+RECAP_DAYS = 3
+RECAP_DAY_MIN = 1.0             # a day of the month worth naming: the S&P 500 moved this much (%)
+
+
+def recap_month(day, status):
+    """The first day of the month that the summary of `day` closes, or None."""
+    if status == "traded":
+        d = day + timedelta(days=1)
+        while d.weekday() >= 5 or d in nyse_holidays(d.year):
+            d += timedelta(days=1)
+        return day.replace(day=1) if d.month != day.month else None
+    return (day - timedelta(days=1)).replace(day=1) if day.day == 1 and status in ("weekend", "holiday") else None
+
+
+def _closes_since(symbol, since):
+    """[(date, close)] from a little before `since` until now."""
+    start = datetime.combine(since - timedelta(days=12), dtime.min, tzinfo=timezone.utc)
+    r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}",
+                     params={"period1": int(start.timestamp()), "period2": int(time.time()), "interval": "1d"}, headers=_YAHOO_HEADERS, timeout=20)
+    r.raise_for_status()
+    data = r.json()
+    fill_missing_close(data["chart"]["result"][0])
+    return bars_from_chart(data)
+
+
+def span_change(bars, first, last):
+    """% from the last close before `first` to the last close up to `last`. None when either end is not really there (a start more
+    than a week before, an end more than 5 days early): half a month is not a month."""
+    before, upto = [b for b in bars if b[0] < first], [b for b in bars if first <= b[0] <= last]
+    if not before or not upto or not before[-1][1] or (first - before[-1][0]).days > 7 or (last - upto[-1][0]).days > 5:
+        return None
+    return round((upto[-1][1] / before[-1][1] - 1) * 100, 2)
+
+
+def _recap_part(series, first, last):
+    """{"from", "to", "indices", "best", "worst"} of one span; None without the S&P 500."""
+    names = {s: (en, he) for s, en, he in MARKET_SYMBOLS}
+    row = lambda s, en, he: {"symbol": s, "name_en": en, "name_he": he, "change_pct": span_change(series.get(s) or [], first, last)}
+    indices = [r for r in (row(s, *names[s]) for s in WEEK_SYMBOLS) if r["change_pct"] is not None]
+    if not indices or indices[0]["symbol"] != "^GSPC":
+        return None
+    out = {"from": first.isoformat(), "to": last.isoformat(), "indices": indices}
+    sectors = [r for r in (row(*s) for s in RECAP_SECTORS) if r["change_pct"] is not None]
+    if len(sectors) >= 9:                                   # "the best sector" of a few is not the best sector
+        sectors.sort(key=lambda r: r["change_pct"])
+        out["best"], out["worst"] = sectors[-1], sectors[0]
+    return out
+
+
+def month_days(bars, first, last):
+    """The month's largest days of the S&P 500, by date: [{"day", "pct"}]."""
+    moves = [(bars[k][0], (bars[k][1] / bars[k - 1][1] - 1) * 100) for k in range(1, len(bars)) if first <= bars[k][0] <= last and bars[k - 1][1]]
+    big = sorted((m for m in moves if abs(m[1]) >= RECAP_DAY_MIN), key=lambda m: -abs(m[1]))[:RECAP_DAYS]
+    return [{"day": d.isoformat(), "pct": round(p, 2)} for d, p in sorted(big)]
+
+
+def recap(conn, day, status, closes=None):
+    """{"month": {...}, "year": {...} at a year's end} or None. `closes` = _closes_since (given by the tests)."""
+    first = recap_month(day, status)
+    if not first:
+        return None
+    closes = closes or _closes_since
+    last = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    year = first.replace(month=1) if first.month == 12 else None
+    series = {}
+    for s in list(WEEK_SYMBOLS) + [x[0] for x in RECAP_SECTORS]:
+        try:
+            series[s] = closes(s, year or first)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] month recap, {s}: {type(e).__name__}: {e}")
+    month = _recap_part(series, first, last)
+    if not month:
+        return None
+    month["days"] = month_days(series["^GSPC"], first, last)
+    titles = {}
+    if month["days"]:
+        cur = conn.cursor()
+        try:                                  # what the site's own summary of that day opened with
+            cur.execute("""SELECT day, payload::json -> 'topics' -> 0 ->> 'title_en', payload::json -> 'topics' -> 0 ->> 'title_he'
+                           FROM ai_daily_digests WHERE day = ANY(%s)""", ([date.fromisoformat(d["day"]) for d in month["days"]],))
+            titles = {r[0].isoformat(): r[1:] for r in cur.fetchall()}
+        except Exception as e:  # noqa: BLE001
+            conn.rollback()
+            print(f"[warn] month recap, titles: {type(e).__name__}: {e}")
+        finally:
+            cur.close()
+    for d in month["days"]:
+        en, he = titles.get(d["day"]) or (None, None)
+        if en:
+            d["title_en"], d["title_he"] = en, he or en
+    out = {"month": month}
+    if year:
+        whole = _recap_part(series, year, last)
+        if whole:
+            months = [(m, span_change(series["^GSPC"], date(year.year, m, 1), (date(year.year, m, 1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)))
+                      for m in range(1, 13)]
+            if all(p is not None for _, p in months):
+                best, worst = max(months, key=lambda x: x[1]), min(months, key=lambda x: x[1])
+                whole["best_month"], whole["worst_month"] = ({"month": m, "pct": p} for m, p in (best, worst))
+            out["year"] = whole
+    return out
+
+
 def _signed(x):
     return f"{x:+.2f}"
 
@@ -2321,6 +2434,13 @@ def _update_day(get_conn, day, translate_fn, force=False, final=False):
         market = market_facts(conn, day) or kept_market(row, day)
         if market and market.get("same_day"):
             market["alerts"] = alerts_of_day(conn, day)             # v96: told to the model, not saved with the market
+        if market:
+            try:
+                ended = recap(conn, day, market.get("status"))      # v121
+                if ended:
+                    market["recap"] = ended
+            except Exception as e:  # noqa: BLE001 — never at the price of the summary
+                print(f"[warn] month recap: {type(e).__name__}: {e}")
         # v79: the day's notable earnings (shown by the site as data; before the open the model is told them too)
         earn = notable_earnings(earnings_rows(conn, day)) if market and market.get("status") in ("pre_open", "open", "traded") else None
     if earn:

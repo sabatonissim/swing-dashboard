@@ -100,6 +100,7 @@ def ensure_tables(cur):
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_morning BOOLEAN DEFAULT FALSE;
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_morning_list BOOLEAN;
         ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_breaking BOOLEAN DEFAULT TRUE;
+        ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS watch_setups BOOLEAN DEFAULT TRUE;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS line_kind TEXT;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS anchor_date DATE;
         ALTER TABLE price_alerts ADD COLUMN IF NOT EXISTS slope REAL;
@@ -186,7 +187,7 @@ def _send_one(sub: dict, payload: dict) -> str:
     return "retry"
 
 
-KIND_HE = {"sig": "סריקה על מניה במעקב", "earn": "דוח של מניה במעקב", "ins": "בעלי עניין במניה במעקב",
+KIND_HE = {"sig": "סריקה על מניה במעקב", "setup": "מניה מוכנה עשתה את המהלך", "earn": "דוח של מניה במעקב", "ins": "בעלי עניין במניה במעקב",
            "macro": "נתון כלכלי", "morning": "תדריך בוקר", "mylist": "הרשימה שלך בבוקר", "brk": "חדשות שמזיזות שוק", "price": "התראת מחיר / קו", "test": "התראת ניסיון"}
 RESULT_HE = {"ok": "נשלח", "retry": "נכשל זמנית (ינסו שוב)", "error": "נדחה", "gone": "המכשיר כבר לא רשום"}
 SENT_KEEP_DAYS = PUSH_LOG_KEEP_DAYS = 200      # (push_log: the insider sweep goes back 6 months; nothing older comes up again)
@@ -222,20 +223,20 @@ def _log_sent(cur, user_id: int, kind: str, ref: str, payload: dict, results: li
 
 def _send_all(cur, user_id: int, make_payload, only_signals: bool = False, only_macro: bool = False,
               only_insider: bool = False, only_morning: bool = False, ref: str = "", kind: str = "",
-              only_morning_list: bool = False, only_breaking: bool = False) -> tuple:
+              only_morning_list: bool = False, only_breaking: bool = False, only_setups: bool = False) -> tuple:
     """Sends to every device of one user. Returns (delivered, devices that failed temporarily). The caller commits.
     ref / kind = what the row in push_sent says (kind is taken from ref when not given)."""
     cur.execute("""SELECT id, endpoint, p256dh, auth, lang, watch_signals, COALESCE(watch_macro, FALSE),
                           COALESCE(watch_insider, TRUE), COALESCE(watch_morning, FALSE),
-                          COALESCE(watch_morning_list, watch_morning, FALSE), COALESCE(watch_breaking, TRUE)
+                          COALESCE(watch_morning_list, watch_morning, FALSE), COALESCE(watch_breaking, TRUE), COALESCE(watch_setups, TRUE)
                    FROM push_subscriptions WHERE user_id = %s""", (user_id,))
     sent = waiting = 0
     results, shown = [], None
     for (sid, endpoint, p256dh, auth, lang, watch_signals, watch_macro, watch_insider, watch_morning,
-         watch_morning_list, watch_breaking) in cur.fetchall():
+         watch_morning_list, watch_breaking, watch_setups) in cur.fetchall():
         if ((only_signals and not watch_signals) or (only_macro and not watch_macro) or (only_insider and not watch_insider)
                 or (only_morning and not watch_morning) or (only_morning_list and not watch_morning_list)
-                or (only_breaking and not watch_breaking)):
+                or (only_breaking and not watch_breaking) or (only_setups and not watch_setups)):
             continue
         payload = make_payload(lang or "he")
         if shown is None or (lang or "he") == "he":     # the row keeps the Hebrew text when there is one
@@ -547,6 +548,49 @@ def notify_macro_events(conn, slot_utc: datetime, events: list) -> int:
     conn.commit()
     cur.close()
     print(f"[push] macro events at {t_et} ET ({names_en}): {len(users)} user(s), {sent} delivered")
+    return sent
+
+
+SETUP_LINES = 4          # stocks named in one message; the rest are counted
+
+
+def setup_moves_payload(moves: list, lang: str) -> dict:
+    """v121: the text of "a ready stock made its move". moves = [{ticker, close, level, volume_pct}] of one session. Facts from
+    the chart only, like the line on the site: never "entry", "stop" or "buy"."""
+    en = lang == "en"
+
+    def line(m):
+        vol = m.get("volume_pct")
+        high = vol is not None and vol >= 20
+        if en:
+            return f"{m['ticker']} closed at ${m['close']:.2f}, above ${m['level']:.2f}" + (f", volume {vol}% above average" if high else ", without high volume")
+        return f"{m['ticker']} נסגרה ב-${m['close']:.2f}, מעל ${m['level']:.2f}" + (f", במחזור גבוה ב-{vol}% מהממוצע" if high else ", בלי מחזור גבוה")
+    lines = [line(m) for m in moves[:SETUP_LINES]]
+    if len(moves) > SETUP_LINES:
+        lines.append(f"and {len(moves) - SETUP_LINES} more" if en else f"ועוד {len(moves) - SETUP_LINES}")
+    one = moves[0]["ticker"] if len(moves) == 1 else None
+    title = ((f"{one}: the move happened" if one else f"{len(moves)} waiting stocks made their move") if en
+             else (f"{one}: המהלך שחיכינו לו קרה" if one else f"{len(moves)} מניות מוכנות עשו את המהלך"))
+    return {"title": title, "body": "\n".join(lines), "url": f"/?ticker={one}" if one else "/", "tag": "setup"}
+
+
+def notify_setup_moves(conn, day: str, moves: list) -> int:
+    """v121 (owner, 1.1.2027): one message per user and session, and none on a session without a move. Measured on 2019-2026:
+    about one move a session. Called by the closing scan; the next morning's scan sends it only if the evening one did not."""
+    if not ready() or not moves:
+        return 0
+    global last_unsent
+    last_unsent = 0
+    cur = conn.cursor()
+    ensure_tables(cur)
+    cur.execute("SELECT DISTINCT user_id FROM push_subscriptions WHERE COALESCE(watch_setups, TRUE)")
+    users = [r[0] for r in cur.fetchall()]
+    sent = 0
+    for user_id in users:
+        sent += _push_once(cur, user_id, f"setup:{day}", lambda lang: setup_moves_payload(moves, lang), only_setups=True)
+    conn.commit()
+    cur.close()
+    print(f"[push] ready stocks that made their move on {day}: {', '.join(m['ticker'] for m in moves)}; {len(users)} user(s), {sent} delivered")
     return sent
 
 

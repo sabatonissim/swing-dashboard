@@ -59,8 +59,8 @@ DB_SIZE_WARN_MB, DB_SIZE_FAIL_MB = 700, 900   # the free Neon plan: 1 GB per pro
 BIG_COMPANY_CAP = 10e9          # a company this large with under PROFILE_MIN_STAFF employees: the figure is wrong
 PROFILE_MIN_STAFF = 500
 # read in the annual reports, really this few: Royal Gold owns royalties, 39 (6.11.2026); Healthpeak 411 and Host Hotels 162 own
-# buildings others run, Spyre 102 has no product yet (28.12.2026)
-PROFILE_STAFF_CHECKED = {"RGLD", "DOC", "HST", "SYRE"}
+# buildings others run, Spyre 102 has no product yet (28.12.2026); Krystal Biotech 295, one product (1.1.2027)
+PROFILE_STAFF_CHECKED = {"RGLD", "DOC", "HST", "SYRE", "KRYS"}
 KEEP_DAYS = 60
 # v38: db_meter.py counts what each part reads; a connection's handshake is not counted there (~5 KB, an estimate: the
 # server certificates + login). 5 GB a month = ~160 MB a day; a day over 100 = more than 3 GB a month at that pace.
@@ -796,6 +796,34 @@ def check_claims(cur) -> List[dict]:
     return [claims_line(week, status, date.today(), claims_spike(weeks))]
 
 
+ACTUALS_LATE_DAYS = 4          # the surveys' dates are estimates, and a mirror needs a day
+
+
+def actuals_line(newest: dict, sources: Optional[dict], today: date) -> dict:
+    """v121: releases whose number never came (1.1.2027: PCE of 23.12, and every ISM, UMich and Conference Board release, for
+    weeks, with nothing to notice it). newest = {event type: the newest stored period}."""
+    import econ_calendar as ec
+    due = ec.expected_periods(today - timedelta(days=ACTUALS_LATE_DAYS))
+    late = [f"{k}: {v:%Y-%m-%d} is out, newest here {newest.get(k) or 'none'}" for k, v in sorted(due.items())
+            if not newest.get(k) or newest[k] < v]
+    said = [f"{k} ({str(v.get('at', ''))[:10]}): {v.get('error')}" for k, v in sorted((sources or {}).items()) if not v.get("ok")]
+    text = "; ".join(late + [f"last try failed, {s}" for s in said]) or f"{len(due)} kinds of releases have their latest number"
+    return _line("econ.actuals", "warn" if late else "info" if said else "ok", text[:600], len(late))
+
+
+def check_actuals(cur, today: date) -> List[dict]:
+    import econ_calendar as ec
+    cur.execute("SELECT to_regclass('econ_snapshots') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        return []
+    kinds = {f"series-{ec.CATALOG[k]['fred']['series']}": k for k in ec.expected_periods(today)}
+    cur.execute("""SELECT skey, CASE WHEN skey = 'econ-sources' THEN payload ELSE payload::jsonb -> -1 ->> 0 END AS v
+                   FROM econ_snapshots WHERE skey = ANY(%s)""", (list(kinds) + ["econ-sources"],))
+    got = {r["skey"]: r["v"] for r in cur.fetchall()}
+    newest = {k: date.fromisoformat(got[s]) for s, k in kinds.items() if got.get(s)}
+    return [actuals_line(newest, json.loads(got["econ-sources"]) if got.get("econ-sources") else None, today)]
+
+
 DEAL_STOCKS_MANY = 40     # ~10 of the ~2,000 scanned at a time are normal; many more = the rule hides ordinary stocks
 
 
@@ -1057,6 +1085,7 @@ def main() -> int:
                           ("reactions", lambda: check_reactions(cur)),
                           ("ai models", lambda: check_llm_probe(cur)),
                           ("claims", lambda: check_claims(cur)),
+                          ("actuals", lambda: check_actuals(cur, now.astimezone(ET).date())),
                           ("deal_stocks", lambda: check_deal_stocks(cur)),
                           ("extras", lambda: check_extras(cur)),
                           ("scan returns", lambda: check_scan_returns(cur, now.date())),

@@ -1027,6 +1027,7 @@
   .dg-next:last-child{border-bottom:none;}
   .dg-next .econ-dot{margin:0;flex:none;}
   .dg-next-name{flex:1;min-width:0;}
+  .dg-recap{font-size:13.5px;line-height:1.7;color:var(--text);margin-bottom:6px;}   /* v121: the month / year that ended */
   .dg-rating{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13.5px;}
   .dg-rating-tk{font-weight:700;color:var(--teal);text-decoration:none;flex:0 0 auto;}
   .dg-rating-what{flex:1;min-width:0;color:var(--text);}
@@ -1050,6 +1051,7 @@
   /* legend under the technical-setup chart: one entry per drawn line, numbered like its marker */
   .ts-legend{display:grid;justify-items:start;gap:6px;font-size:12px;margin:2px 0 12px;color:var(--text);line-height:1.4;}
   .ts-legend-item{display:inline-flex;align-items:center;gap:6px;}
+  html[lang="he"] .ts-legend, html[lang="he"] .ts-legend-item{direction:rtl;}   /* v121 (owner): the bell is a button, so these lines never became text rows */
   .ts-badge{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:1.6px solid;font-size:10px;font-weight:700;flex:none;}
   .ts-lg-val{font-family:'JetBrains Mono','Heebo',monospace;font-weight:600;}
   .ts-lg-note{color:var(--text-dim);font-size:11px;}
@@ -1917,10 +1919,10 @@ function stockRowHtml(s,i){
 function setupDay(iso){
   try { return new Date(iso + 'T00:00:00').toLocaleDateString(lang==='en' ? 'en-US' : 'he-IL', {day:'numeric', month:'numeric'}); } catch(e){ return iso; }
 }
-function setupRank(x){                 // the order of the list: the move happened, then a bounce on the last session, then waiting, then the rest
+function setupRank(x){                 // the order of the list: the move happened (the latest first), then a bounce on the last session, then waiting, then the rest
   if(!x) return 9;
-  if(x.state === 'broke') return x.bars === 0 ? 0 : 2;
-  return x.bounced && x.bounced === x.day ? 1 : 3;
+  if(x.state === 'broke') return x.bars === 0 ? 0 : 1;      // v121 (owner): every "happened" comes before every "ready"
+  return x.bounced && x.bounced === x.day ? 2 : 3;
 }
 function setupGap(x){ return x && x.level && x.close ? x.level / x.close - 1 : 1; }      // waiting: the nearest to its level first
 function setupLineHtml(x){
@@ -4852,6 +4854,29 @@ function digestSessionHtml(ai){
   return lines.length ? `<div class="dg-session">${lines.join('<br>')}</div>` : '';
 }
 
+// v121 (owner): the month, and in January the year, that just ended: a few lines inside the day's summary (ai_digest.py -> market.recap)
+function digestRecapHtml(ai){
+  const r = ai && ai.market && ai.market.recap;
+  if(!r || !r.month) return '';
+  const t = lang==='en', loc = t ? 'en-US' : 'he-IL';
+  const pct = (x) => `<span dir="ltr" class="dg-nowrap ${x >= 0 ? 'pct-up' : 'pct-down'}">${x > 0 ? '+' : ''}${Number(x).toFixed(1)}%</span>`;
+  const monthName = (m) => new Date(Date.UTC(2026, m - 1, 15)).toLocaleDateString(loc, {month:'long', timeZone:'UTC'});
+  const part = (p, title, extra) => {
+    const lines = [(p.indices || []).map(i => `<bdi dir="ltr" class="dg-nowrap">${escH(t ? i.name_en : i.name_he)} ${pct(i.change_pct)}</bdi>`).join(' · ')];
+    if(p.best && p.worst) lines.push(`${t ? 'Strongest sector' : 'הסקטור החזק'}: ${escH(t ? p.best.name_en : p.best.name_he)} ${pct(p.best.change_pct)} · ${t ? 'weakest' : 'החלש'}: ${escH(t ? p.worst.name_en : p.worst.name_he)} ${pct(p.worst.change_pct)}`);
+    return `<div class="dg-h">${title}</div><div class="dg-recap" dir="${t ? 'ltr' : 'rtl'}">${lines.concat(extra).map(x => `<div dir="${t ? 'ltr' : 'rtl'}">${x}</div>`).join('')}</div>`;
+  };
+  const days = (r.month.days || []).map(d =>
+    `<bdi dir="ltr">${+d.day.slice(8, 10)}.${+d.day.slice(5, 7)}</bdi> · S&amp;P 500 ${pct(d.pct)}${d.title_en ? ` · ${escH(t ? d.title_en : (d.title_he || d.title_en))}` : ''}`);
+  let html = '';
+  if(r.year){
+    const y = r.year, x = [];
+    if(y.best_month && y.worst_month) x.push(`${t ? 'Best month of the S&amp;P 500' : 'החודש החזק של S&amp;P 500'}: ${monthName(y.best_month.month)} ${pct(y.best_month.pct)} · ${t ? 'worst' : 'החלש'}: ${monthName(y.worst_month.month)} ${pct(y.worst_month.pct)}`);
+    html += part(y, `${t ? 'The year' : 'השנה שהייתה'}: <bdi dir="ltr">${escH(y.from.slice(0, 4))}</bdi>`, x);
+  }
+  return html + part(r.month, `${t ? 'The month' : 'החודש שהיה'}: ${monthName(+r.month.from.slice(5, 7))}`, days);
+}
+
 // "what's next": the next important events of the economic calendar (real dates), in the viewer's own time zone
 async function digestNextHtml(){
   const t = lang==='en';
@@ -4981,7 +5006,8 @@ function renderDailyDigest(data, picked){
     <div id="digest-body">
       ${picked ? `<div class="digest-note" style="margin:0 0 10px;"><a href="#" onclick="openDailyDigest();return false;" style="color:var(--teal);">${t?'Back to the latest summary':'חזרה לסיכום האחרון'}</a></div>` : ''}
       ${hasAi ? aiSummaryHtml(ai, {marketHtml: data.is_today ? digestMarketHtml(ai) : digestStoredMarketHtml(ai)}) : (data.is_today ? digestMarketHtml(ai) : '') + fallback}
-      ${hasAi ? digestEarningsHtml(ai.earnings) : ''}
+      ${hasAi ? digestRecapHtml(ai) : ''}
+    ${hasAi ? digestEarningsHtml(ai.earnings) : ''}
       <div id="digest-next"></div>
       ${digestThemesHtml(data.theme_changes)}
       ${digestRatingsHtml(data.analyst_ratings)}
@@ -5103,8 +5129,8 @@ function renderEconFoot(meta){
   if(Object.keys(prov).some(k => k.startsWith('schedule') && prov[k].ok === false)) notes.push(en ? 'The official release calendar is partly unavailable — some dates are estimates.' : 'לוח הפרסומים הרשמי זמין חלקית — חלק מהמועדים הם הערכה.');
   document.getElementById('econ-foot').innerHTML =
     (notes.length ? notes.join(' ') + '<br>' : '') +
-    (en ? `Release dates: BLS, BEA, Census, Federal Reserve. Actuals: the same agencies' public data, the New York Fed and DBnomics.${econHasForecast ? ' Forecasts: third-party market consensus (may differ from other sources).' : ''} Informational only — not investment advice.`
-        : `מועדי פרסום: BLS, BEA, Census והפד. נתוני בפועל: הנתונים הציבוריים של אותם גופים, הפד של ניו יורק ו-DBnomics.${econHasForecast ? ' הצפי: קונצנזוס שוק ממקור חיצוני (עשוי להיות שונה ממקורות אחרים).' : ''} למידע בלבד — לא ייעוץ השקעות.`);
+    (en ? `Release dates: BLS, BEA, Census, Federal Reserve. Actuals: the same agencies' public data, the New York Fed, DBnomics, the University of Michigan, The Conference Board and ISM.${econHasForecast ? ' Forecasts: third-party market consensus (may differ from other sources).' : ''} Informational only — not investment advice.`
+        : `מועדי פרסום: BLS, BEA, Census והפד. נתוני בפועל: הנתונים הציבוריים של אותם גופים, הפד של ניו יורק, DBnomics, אוניברסיטת מישיגן, The Conference Board ו-ISM.${econHasForecast ? ' הצפי: קונצנזוס שוק ממקור חיצוני (עשוי להיות שונה ממקורות אחרים).' : ''} למידע בלבד — לא ייעוץ השקעות.`);
 }
 
 function econCardHtml(e, isNext){
@@ -5390,17 +5416,20 @@ function renderEconMonth(){
   const data = econMonthCache[econMonth];
   const [y, m] = econMonth.split('-').map(Number);
   const first = new Date(Date.UTC(y, m - 1, 1));
-  const lead = (first.getUTCDay() + 6) % 7;                        // weeks start on Monday, like the US market week (0 = Monday)
+  // weeks start on Monday, like the US market week; in Hebrew on Sunday, and the days run from right to left (owner, v121)
+  const lead = (first.getUTCDay() + (en ? 6 : 0)) % 7;
+  const side = en ? '' : ' style="direction:rtl"';
   const dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const loc = en ? 'en-US' : 'he-IL';
   const monthName = new Intl.DateTimeFormat(loc, {month:'long', year:'numeric', timeZone:'UTC'}).format(first);
   const todayStr = econEtDateStr(new Date());
 
+  // v121 (owner): in Hebrew "back" is on the right and "next" on the left, and each arrow points outward (they pointed at each other)
   const nav = `<div class="cal-nav">
-      <button class="cal-nav-btn" onclick="shiftEconMonth(-1)">${en?'‹':'›'}</button>
+      <button class="cal-nav-btn" dir="ltr" onclick="shiftEconMonth(${en?-1:1})" aria-label="${en?'Previous month':'החודש הבא'}">‹</button>
       <div style="text-align:center;"><div class="cal-nav-title">${monthName}</div>
         <button class="cal-nav-btn" style="margin-top:4px;font-size:11.5px;padding:2px 10px;" onclick="econGoToday()">${en?'Today':'היום'}</button></div>
-      <button class="cal-nav-btn" onclick="shiftEconMonth(1)">${en?'›':'‹'}</button>
+      <button class="cal-nav-btn" dir="ltr" onclick="shiftEconMonth(${en?1:-1})" aria-label="${en?'Next month':'החודש הקודם'}">›</button>
     </div>`;
   if(!data){ wrap.innerHTML = nav + skWrap(`<div class="cal-grid" style="margin-top:46px">${'<div class="cal-cell empty" style="cursor:default"></div>'.repeat(35)}</div>`); return; }
 
@@ -5419,8 +5448,8 @@ function renderEconMonth(){
       ? `<b>${events.length}</b> market events this month, <b>${highN}</b> of them high-impact. Tap a day for details.`
       : `<b>${events.length}</b> אירועי שוק החודש, <b>${highN}</b> מהם בהשפעה גבוהה. לחץ על יום לפרטים.`}${nextTxt ? '<br>' + nextTxt : ''}</div>`;
 
-  // weekday header (a known Monday-first week: 5 Jan 2026 is a Monday) and day cells
-  const wd = Array.from({length: 7}, (_, i) => new Intl.DateTimeFormat(loc, {weekday: en ? 'short' : 'narrow', timeZone:'UTC'}).format(new Date(Date.UTC(2026, 0, 5 + i))));
+  // weekday header (5 Jan 2026 is a Monday, 4 Jan a Sunday) and day cells
+  const wd = Array.from({length: 7}, (_, i) => new Intl.DateTimeFormat(loc, {weekday: en ? 'short' : 'narrow', timeZone:'UTC'}).format(new Date(Date.UTC(2026, 0, (en ? 5 : 4) + i))));
   let cells = '';
   for(let i = 0; i < lead; i++) cells += '<div class="cal-cell empty"></div>';
   for(let d = 1; d <= dim; d++){
@@ -5450,7 +5479,7 @@ function renderEconMonth(){
       : `<div class="movers-empty">${en?'No major market events on this day.':'אין אירועי שוק מרכזיים ביום הזה.'}</div>`);
   }
 
-  wrap.innerHTML = nav + summary + `<div class="cal-wd">${wd.map(x => `<div>${x}</div>`).join('')}</div><div class="cal-grid">${cells}</div>` + legend + detail;
+  wrap.innerHTML = nav + summary + `<div class="cal-wd"${side}>${wd.map(x => `<div>${x}</div>`).join('')}</div><div class="cal-grid"${side}>${cells}</div>` + legend + detail;
   renderEconFoot(data.meta);
 }
 
@@ -12639,6 +12668,9 @@ async function setWatchInsider(on){   // v22b
 async function setWatchMorning(on){   // v23
   try { await authFetch(`${API_BASE}/api/alerts/settings`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({watch_morning: !!on})}); } catch(e){}
 }
+async function setWatchSetups(on){   // v121: a stock from the "ready" list made its move
+  try { await authFetch(`${API_BASE}/api/alerts/settings`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({watch_setups: !!on})}); } catch(e){}
+}
 async function setWatchMorningList(on){   // v84: "your stocks this morning" — its own message and switch
   try { await authFetch(`${API_BASE}/api/alerts/settings`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({watch_morning_list: !!on})}); } catch(e){}
 }
@@ -12944,6 +12976,9 @@ async function renderAlertsPanel(){
     <label class="al-check"><input type="checkbox" ${data && data.watch_signals ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchSignals(this.checked)">
       <span>${en?'Stocks in my watchlist: a new scanner signal, and earnings reports (a reminder before the report and the results after it)'
                  :'מניות מרשימת המעקב שלי: מופיעה בסריקה חדשה, ודוחות רבעוניים (תזכורת לפני הדוח והתוצאות אחריו)'}</span></label>
+    <label class="al-check"><input type="checkbox" ${!data || data.watch_setups !== false ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchSetups(this.checked)">
+      <span>${en?'A stock marked "ready" in the scans made its move: it closed above the level it was waiting for (one message, after the closing scan, only on days it happened)'
+                 :'מניה שסומנה "מוכנה" בסריקות עשתה את המהלך: נסגרה מעל הרמה שחיכתה לה (הודעה אחת, אחרי סריקת הסגירה, רק בימים שזה קרה)'}</span></label>
     <label class="al-check"><input type="checkbox" ${!data || data.watch_insider !== false ? 'checked' : ''} ${data && data.devices ? '' : 'disabled'} onchange="setWatchInsider(this.checked)">
       <span>${en?'Stocks in my watchlist: insider trades — an officer, director or 10% owner bought shares in the open market, or sold outside a pre-arranged plan (from $50K, SEC Form 4)'
                  :'מניות מרשימת המעקב שלי: עסקאות בעלי עניין — מנהל, דירקטור או בעל 10% קנה מניות בשוק, או מכר שלא לפי תוכנית שנקבעה מראש (מעל <bdi dir="ltr">$50K</bdi>, דיווח <bdi dir="ltr">Form 4</bdi> ל-SEC)'}</span></label>

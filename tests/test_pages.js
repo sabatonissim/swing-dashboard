@@ -450,6 +450,36 @@ async function run() {
   ok(lastC === 429, 'claims: a flood is stopped');
   claims._reset();
 
+  // v121: api/econ.js (the publishers' pages for econ_refresh.py): a closed list of addresses, passed on as plain text
+  const econ = require('../api/econ.js');
+  let pub = { ok: true, status: 200, body: '<html>Services PMI at 55.8%; November 2026</html>' };
+  asked = [];
+  global.fetch = async (url) => { asked.push(url); return { ok: pub.ok, status: pub.status, text: async () => pub.body }; };
+  const askE = async (url) => {
+    const res = { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, end(b) { this.body = b || ''; } };
+    await econ({ url }, res);
+    return res;
+  };
+  for (const bad of ['/api/econ', '/api/econ?src=https://evil', '/api/econ?src=evil', '/api/econ?src=constructor', '/api/econ?src=pce', '/api/econ?src=pce&month=2026-13',
+    '/api/econ?src=pce&month=2026-11/../x', '/api/econ?src=ism&x=1']) {
+    ok((await askE(bad)).statusCode === 400, `econ refuses ${bad}`);
+  }
+  ok(asked.length === 0, 'econ: a refused request asks nobody');
+  const ismOk = await askE('/api/econ?src=ism');
+  ok(ismOk.statusCode === 200 && /^text\/plain/.test(ismOk.headers['content-type']) && ismOk.headers['x-content-type-options'] === 'nosniff'
+    && /s-maxage/.test(ismOk.headers['cache-control']) && /^https:\/\/www\.prnewswire\.com\//.test(asked[0]), 'econ: the page as plain text, kept a few minutes');
+  await askE('/api/econ?src=pce&month=2026-11');
+  await askE('/api/econ?src=pce&month=2026-12');
+  ok(asked[1] === 'https://www.bea.gov/news/2026/personal-income-and-outlays-november-2026'
+    && asked[2] === 'https://www.bea.gov/news/2027/personal-income-and-outlays-december-2026', "econ: BEA's page of the month");
+  pub = { ok: false, status: 403, body: '' };
+  const noE = await askE('/api/econ?src=cb');
+  ok(noE.statusCode === 502 && /403/.test(noE.body) && noE.headers['cache-control'] === 'no-store', 'econ: a refusal is told, not kept');
+  let lastE = 0;
+  for (let i = 0; i < 50 && lastE !== 429; i += 1) lastE = (await askE('/api/econ?src=umich')).statusCode;
+  ok(lastE === 429, 'econ: a flood is stopped');
+  econ._reset();
+
   // v113: api/translate.js (headlines for api_server.py when Google refuses its address)
   const translate = require('../api/translate.js');
   let google = { gtx: 429, dict: 200, he: 'המניות עלו' };

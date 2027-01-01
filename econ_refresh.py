@@ -12,6 +12,8 @@ Order of work (fast and bounded — a hanging source can never stall the run):
   3. Keyless stand-ins for what FRED did not deliver: NY Fed (Fed rate), DBnomics (PCE, core PCE, GDP), the Labor
      Department (jobless claims) and the Census release page (retail sales).
 A series that cannot be downloaded keeps its previous stored copy. The run fails (red) only if NOTHING refreshed.
+  4-5. The number of the day when a mirror is late or there is none (v98, v121): the claims release, BEA's own release pages,
+     and the pages of the University of Michigan, The Conference Board and ISM.
 Needs only the DATABASE_URL secret (FRED_API_KEY / BLS_API_KEY optional).     Manual run: python -u econ_refresh.py
 """
 import os
@@ -308,8 +310,246 @@ def census_retail():
     return rows
 
 
+# --------------------------------------------------------------------------
+# v121 (owner, 1.1.2027: "many events have no numbers, like the PCE of 23.12"):
+#   * PCE / core PCE / GDP: the DBnomics mirror was last read on 24.12 and did not have the release of 23.12. Now BEA's own
+#     release page is read on the day, only while the month / quarter is missing. It gives the % change, which is what the
+#     calendar shows, so the month's index level is worked out from the level before it (like census_retail).
+#   * UMich, The Conference Board and ISM had no source at all. Each one's own page gives the headline number: the University
+#     of Michigan (home page + its CSV), The Conference Board (the topic page), ISM (its press releases at PR Newswire).
+# A page that refuses GitHub is asked through our Vercel server (api/econ.js, a closed list of addresses). What happened is
+# saved in econ_snapshots 'econ-sources' and shown by the health check (econ.actuals). A number outside a sane range, or of
+# another month, is not taken: an empty cell is better than a wrong one.
+# --------------------------------------------------------------------------
+PAGE_VIA = "https://swing-desk-tau.vercel.app/api/econ?src="
+PAGES = {
+    "umich": "https://www.sca.isr.umich.edu/",
+    "umich-csv": "https://www.sca.isr.umich.edu/files/tbmics.csv",
+    "cb": "https://www.conference-board.org/topics/consumer-confidence",
+    "ism": "https://www.prnewswire.com/news/institute-for-supply-management/",
+    "gdp": "https://www.bea.gov/data/gdp/gross-domestic-product",
+}
+PCE_PAGE = "https://www.bea.gov/news/{released}/personal-income-and-outlays-{month}-{year}"
+MINUS = "-\u2212\u2013"
+
+
+def pce_page(period: date) -> str:
+    return PCE_PAGE.format(released=period.year + (period.month == 12), month=_MONTH_NAMES[period.month - 1].lower(), year=period.year)
+
+
+def page_text(name: str, url: str, check) -> tuple:
+    """(what check(text) found, which way answered). `check` returns something empty when the page does not read as expected."""
+    import requests
+    errors = []
+    for via, u in (("direct", url), ("vercel", PAGE_VIA + name)):
+        try:
+            r = requests.get(u, headers=ec.HTTP_HEADERS_ALT, timeout=30)
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code}")
+            r.encoding = "utf-8"
+            found = check(r.text)
+            if not found:
+                raise RuntimeError("the page did not read as expected")
+            return found, via
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{via}: {type(e).__name__}: {str(e)[:80]}")
+    raise RuntimeError("; ".join(errors))
+
+
+def plain(page: str) -> str:
+    import html
+    import re
+    page = re.sub(r"(?s)<script.*?</script>|<style.*?</style>|<[^>]+>", " ", page)
+    return re.sub(r"\s+", " ", html.unescape(page))
+
+
+def _num(s: str) -> float:
+    return float(s.translate({ord(c): "-" for c in MINUS}).replace("+", ""))
+
+
+def _month_of(name: str, year) -> date:
+    return date(int(year), _MONTHS[name.lower()], 1)
+
+
+def _before(month: date) -> date:
+    return (month - timedelta(days=1)).replace(day=1)
+
+
+def pce_changes(page: str, period: date) -> dict:
+    """{"PCEPI": % on the month, "PCEPILFE": ...} of `period` from BEA's "Personal Income and Outlays" release. The table and the
+    sentence above it have to say the same."""
+    import re
+    t = plain(page)
+    table = re.search(r"\[Percent change from preceding month\]\s*((?:" + "|".join(_MONTH_NAMES) + r"|\s)+)Current-dollar", t)
+    if not table or table.group(1).split()[-1:] != [_MONTH_NAMES[period.month - 1]]:
+        return {}
+    n, rest, out = len(table.group(1).split()), t[table.end():], {}
+    for s, label in (("PCEPI", "PCE price index"), ("PCEPILFE", "PCE price index excluding food and energy")):
+        m = re.search(re.escape(label) + r"((?:\s+[" + MINUS + r"]?\d+\.\d+){" + str(n) + r"})(?!\.?\d)", rest)
+        if not m:
+            return {}
+        out[s] = _num(m.group(1).split()[-1])
+    said = re.search(r"the PCE price index for " + _MONTH_NAMES[period.month - 1] + r" (increased|decreased|was unchanged|rose|fell)(?: (\d+\.\d+) percent)?", t)
+    if said:
+        v = 0.0 if "unchanged" in said.group(1) else float(said.group(2) or 99) * (-1 if said.group(1) in ("decreased", "fell") else 1)
+        if abs(v - out["PCEPI"]) > 0.001:
+            return {}
+    return out if all(abs(v) <= 3 for v in out.values()) else {}
+
+
+def gdp_quarters(page: str) -> dict:
+    """{first day of the quarter: % at an annual rate} of the headline on BEA's GDP page: "Q3 2026 (3rd) +4.3%"."""
+    import re
+    m = re.search(r"Q([1-4]) (20\d\d) \((?:Adv|1st|2nd|3rd)[^)]{0,12}\)\s*([+" + MINUS + r"]?\d+\.\d+)%", plain(page))
+    return {date(int(m.group(2)), int(m.group(1)) * 3 - 2, 1): _num(m.group(3))} if m and abs(_num(m.group(3))) <= 40 else {}
+
+
+def umich_rows(page: str) -> dict:
+    """{date: index} from the survey's home page: "Final Results for December 2026 ... Index of Consumer Sentiment 56.4 51.5
+    52.9" (this month, the last one, a year ago). Preliminary = the 1st of the month, final = the 15th (ec.UMICH_FINAL_DAY)."""
+    import re
+    m = re.search(r"(Preliminary|Final) Results for " + _MONTH_ALT + r" (20\d\d).{0,200}?Index of Consumer Sentiment (\d+\.\d) (\d+\.\d)", plain(page))
+    if not m:
+        return {}
+    month = _month_of(m.group(2), m.group(3))
+    day = 1 if m.group(1) == "Preliminary" else ec.UMICH_FINAL_DAY
+    out = {month.replace(day=day): float(m.group(4)), _before(month).replace(day=ec.UMICH_FINAL_DAY): float(m.group(5))}
+    return out if all(30 <= v <= 130 for v in out.values()) else {}
+
+
+def umich_history(csv: str, before: date) -> dict:
+    """The final index of every month of the last ~2 years before `before` (the month the home page tells)."""
+    out = {}
+    for ln in csv.splitlines():
+        p = [x.strip().strip('"') for x in ln.split(",")]
+        try:
+            month, v = _month_of(p[0], p[1]), float(p[2])
+        except (ValueError, KeyError, IndexError):
+            continue
+        if 30 <= v <= 130 and before - timedelta(days=760) <= month < before:
+            out[month.replace(day=ec.UMICH_FINAL_DAY)] = v
+    return out
+
+
+def cb_rows(page: str) -> dict:
+    """{month: index} from "declined by 10.2 points to 92.2 (1985=100) in December, down from 102.4 in November"."""
+    import re
+    t = plain(page)
+    m = re.search(r"Consumer Confidence Index\s*®?\s[^.]{0,80}?(?:\.\d[^.]{0,40}?)?\bto (\d+\.\d) \(1985=100\) in " + _MONTH_ALT
+                  + r"(?:,? (?:up|down) from (?:a[n]? \w+(?: \w+)? )?(\d+\.\d) in " + _MONTH_ALT + r")?", t)
+    if not m:
+        return {}
+    today = date.today()
+    num = _MONTHS[m.group(2).lower()]
+    month = date(today.year - (num > today.month), num, 1)
+    out = {month: float(m.group(1))}
+    if m.group(3) and _MONTHS[m.group(4).lower()] == _before(month).month:
+        out[_before(month)] = float(m.group(3))
+    return out if all(20 <= v <= 160 for v in out.values()) else {}
+
+
+def ism_rows(page: str) -> dict:
+    """{"SW-ISM-MFG": {month: index}, "SW-ISM-SVC": {...}} from the titles of ISM's press releases: "Services PMI® at 55.8%;
+    November 2026". A title of another kind is not read."""
+    import re
+    out = {"SW-ISM-MFG": {}, "SW-ISM-SVC": {}}
+    for kind, v, month, year in re.findall(r"(Manufacturing|Services) PMI\S{0,3} at (\d\d(?:\.\d)?)%;? " + _MONTH_ALT + r" (20\d\d)", plain(page)):
+        if 25 <= float(v) <= 75:
+            out["SW-ISM-MFG" if kind == "Manufacturing" else "SW-ISM-SVC"].setdefault(_month_of(month, year), float(v))
+    return out if out["SW-ISM-MFG"] and out["SW-ISM-SVC"] else {}
+
+
+def with_change(rows, period: date, pct: float):
+    """`rows` (index levels) with `period` added: the level a month before it, moved by the official % change. None when that
+    month is not there."""
+    base = dict(rows)
+    last = base.get(_before(period))
+    if not last:
+        return None
+    base[period] = last * (1 + pct / 100)
+    return sorted(base.items())
+
+
+def _kept(series: str):
+    got = ec.snap_load(get_conn, f"series-{series}", max_age=10 ** 9)
+    return [(date.fromisoformat(d), float(v)) for d, v in got[0]] if got else []
+
+
+def official_pages(stored: dict, today: date) -> dict:
+    """Step 5: what the steps above do not have, from the publishers' own pages. Adds to `stored`; -> {source: what happened}."""
+    status = {}
+
+    def run(name, fn):
+        try:
+            status[name] = {"ok": True, **fn()}
+        except Exception as e:  # noqa: BLE001 — one source never stops the others
+            status[name] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:260]}"}
+        log(f"{name}: {status[name]}")
+
+    # BEA: on top of DBnomics. What an earlier run added is kept until the mirror has it too.
+    due = ec.expected_periods(today)
+    bea = {s: merge_rows([r for r in _kept(s) if not stored.get(s) or r[0] > stored[s][1][-1][0]], stored[s][1] if stored.get(s) else [])
+           for s in ("PCEPI", "PCEPILFE", "A191RL1Q225SBEA")}
+    for s, rows in bea.items():
+        if stored.get(s):                  # a series nobody answered for keeps its stored copy, and its age
+            stored[s] = (stored[s][0], rows)
+
+    def pce():
+        month = due["pce"]
+        found, via = page_text(f"pce&month={month:%Y-%m}", pce_page(month), lambda t: pce_changes(t, month))
+        for s, pct in found.items():
+            rows = with_change(bea[s], month, pct)
+            if rows is None:
+                raise RuntimeError(f"{s}: the month before {month:%Y-%m} is missing")
+            stored[s] = (f"{stored[s][0] if stored.get(s) else 'stored'} + BEA release ({via})", rows)
+        return {"via": via, "period": f"{month:%Y-%m}", "value": found}
+
+    def gdp():
+        found, via = page_text("gdp", PAGES["gdp"], gdp_quarters)
+        if due["gdp"] not in found:
+            raise RuntimeError(f"the page tells {min(found):%Y-%m}, not the quarter from {due['gdp']:%Y-%m}")
+        stored["A191RL1Q225SBEA"] = ("BEA page", merge_rows(bea["A191RL1Q225SBEA"], found))
+        return {"via": via, "period": f"{due['gdp']:%Y-%m}", "value": found[due["gdp"]]}
+
+    def missing(s, kind):
+        return kind in due and (not bea[s] or bea[s][-1][0] < due[kind])
+    if missing("PCEPI", "pce") or missing("PCEPILFE", "core_pce"):
+        run("pce", pce)
+    if missing("A191RL1Q225SBEA", "gdp"):
+        run("gdp", gdp)
+
+    # the three surveys: their dates here are estimates, so a page is asked from 3 days before, until it has the number
+    soon = ec.expected_periods(today + timedelta(days=3))
+    own = {s: _kept(s) for s in ec.OWN_SERIES}
+
+    def lacks(s):
+        return not own[s] or own[s][-1][0] < soon.get(ec.OWN_SERIES[s], date.min)
+
+    def save(found, via):
+        for s, rows in found.items():
+            stored[s] = (f"the publisher's page ({via})", merge_rows(own[s], rows))
+        return {"via": via, "latest": {s: [stored[s][1][-1][0].isoformat(), stored[s][1][-1][1]] for s in found}}
+
+    def umich():
+        found, via = page_text("umich", PAGES["umich"], umich_rows)
+        if len(own["SW-UMICH"]) < 12:
+            try:
+                past, _ = page_text("umich-csv", PAGES["umich-csv"], lambda t: umich_history(t, max(found).replace(day=1)))
+                found = {**past, **found}
+            except Exception as e:  # noqa: BLE001 — the new number is what matters
+                log(f"umich history: {e}")
+        return save({"SW-UMICH": found}, via)
+    if lacks("SW-UMICH"):
+        run("umich", umich)
+    if lacks("SW-CB"):
+        run("conference board", lambda: (lambda f, via: save({"SW-CB": f}, via))(*page_text("cb", PAGES["cb"], cb_rows)))
+    if lacks("SW-ISM-MFG") or lacks("SW-ISM-SVC"):
+        run("ism", lambda: save(*page_text("ism", PAGES["ism"], ism_rows)))
+    return status
+
+
 def main():
-    series = sorted({v["fred"]["series"] for v in ec.CATALOG.values() if v.get("fred")})
+    series = sorted({v["fred"]["series"] for v in ec.CATALOG.values() if v.get("fred")} - set(ec.OWN_SERIES))
     stored = {}
 
     # 1) BLS public API — one request covers every BLS-owned series
@@ -390,6 +630,16 @@ def main():
         if status is not None:
             status["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             ec.snap_save(get_conn, "claims-release", status)
+
+    # 5) v121: what is still missing, from the publishers' own pages
+    try:
+        status = official_pages(stored, datetime.now(ec.ET).date())
+        if status:
+            old = ec.snap_load(get_conn, "econ-sources", max_age=10 ** 9)
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            ec.snap_save(get_conn, "econ-sources", {**(old[0] if old else {}), **{k: {**v, "at": now} for k, v in status.items()}})
+    except Exception as e:  # noqa: BLE001 — the rest of the series is still saved
+        log(f"official pages: failed — {type(e).__name__}: {str(e)[:300]}")
 
     for s, (src, rows) in sorted(stored.items()):
         ec.series_to_db(get_conn, s, rows)

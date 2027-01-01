@@ -2422,6 +2422,32 @@ def log_endings(log: List[dict], rows: List[dict]) -> List[dict]:
     return ([r for r in log if key(r) not in seen] + list(ended.values()))[-SETUPS_LOG_MAX:]
 
 
+_last_setup_moves: List[dict] = []          # v121: the rows of this scan whose move came on the last session (for the notification)
+
+
+def setup_moves(rows: List[dict]) -> List[dict]:
+    """The waiting stocks that closed above their level on the last session of this scan, the highest volume first."""
+    now = [r for r in rows if r["state"]["state"] == "broke" and r["state"]["bars"] == 0 and r["state"]["level"]]
+    last = max((r["state"]["happened"] for r in now), default=None)
+    return sorted((r for r in now if r["state"]["happened"] == last), key=lambda r: -(r["state"]["volume_pct"] or 0))
+
+
+def notify_setup_moves():
+    """v121: the push "a ready stock made its move". The list itself was saved before (save_setups)."""
+    import push_alerts
+    if not _last_setup_moves or not push_alerts.ready():
+        return
+    day = _last_setup_moves[0]["state"]["happened"]
+    if (datetime.now(ZoneInfo("America/New_York")).date() - date.fromisoformat(day)).days > 5:
+        return                              # prices that stopped coming: not news
+    conn = get_conn()
+    try:
+        push_alerts.notify_setup_moves(conn, day, [{"ticker": r["ticker"], **{k: r["state"][k] for k in ("close", "level", "volume_pct")}}
+                                                   for r in _last_setup_moves])
+    finally:
+        conn.close()
+
+
 def save_setups(old: List[dict], results: List["ScanResult"], day: Optional[date]):
     """v120: what the site shows (econ_snapshots 'setups') and how the earlier ones ended ('setups-log')."""
     try:
@@ -2433,6 +2459,7 @@ def save_setups(old: List[dict], results: List["ScanResult"], day: Optional[date
             ec.snap_save(get_conn, "setups-log", {"rows": log_endings((stored[0] if stored else {}).get("rows") or [], old)})
         rows = setups.merge_setups([r for r in old if setups.shown(r["state"])], new_setups(results))
         ec.snap_save(get_conn, "setups", {"day": today.isoformat(), "rows": rows})
+        _last_setup_moves[:] = setup_moves(rows)
         print(f"[info] setups {today}: {sum(r['state']['state'] == 'ready' for r in rows)} waiting, "
               f"{sum(r['state']['state'] == 'broke' for r in rows)} made the move")
     except Exception as e:  # noqa: BLE001 — never at the price of the scan itself
@@ -5020,7 +5047,7 @@ def main():
     finally:
         conn.close()
     for job in (lambda: save_focus_picks(results), backfill_focus_returns,   # v27 focus + its track record
-                lambda: notify_new_signals(results), check_price_alerts_job):   # v19 alerts — never fail the scan
+                lambda: notify_new_signals(results), notify_setup_moves, check_price_alerts_job):   # v19 alerts — never fail the scan
         try:
             job()
         except Exception:
